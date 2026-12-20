@@ -307,7 +307,7 @@ def cmd_info(link, _args):
     pressed = [name for bit, name in enumerate(BUTTON_NAMES) if ((buttons >> bit) & 1) != (bit == 0)]
     print(f"ID       0x{ident:08x}  {'ok' if ident == ID_VALUE else 'UNEXPECTED, wanted 0x%08x' % ID_VALUE}")
     print(f"SCRATCH  0x{scratch:08x}")
-    print(f"LED      0x{led:03x}       {'driven by the PC' if led & LED_OVERRIDE else 'counting'}")
+    print(f"LED      0x{led:03x}       {'driven by the PC' if led & LED_OVERRIDE else 'off'}")
     print(f"BUTTONS  0b{buttons:07b}   pressed: {', '.join(pressed) or 'none'}")
     print(f"FRAMES   {frames}  ({frames / 59.52 / 60:.1f} min of video since reset)")
     print(f"STATUS   0x{status:x}         {'a received byte was dropped' if status & 1 else 'ok'}")
@@ -377,7 +377,7 @@ def cmd_test(link, args):
     rate = (f1 - f0) / (t1 - t0)
     check("video frame rate", abs(rate - 59.52) < 0.5, f"{rate:.2f} frames/s")
 
-    # A light runs across the LEDs and back, then they return to counting.
+    # A light runs across the LEDs and back, then they go dark again.
     for bit in list(range(8)) + list(range(6, -1, -1)):
         link.write(LED, LED_OVERRIDE | (1 << bit))
         time.sleep(0.04)

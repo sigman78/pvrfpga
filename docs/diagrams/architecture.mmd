@@ -1,0 +1,111 @@
+---
+title: pvrfpga - blocks grouped by clock, a frame's way through the tile renderer
+---
+flowchart TB
+    pc["PC<br/>sw/host/hostlink.py"]
+    ftdi["FT231X<br/>USB serial<br/>3 Mbaud"]
+    osc["25 MHz<br/>oscillator"]
+    btn["Buttons"]
+    leds["8 LEDs"]
+    sdram[("SDRAM, 16M x 16 bit<br/>triangle records, tile lists,<br/>textures, framebuffer")]
+    monitor["Monitor<br/>640x480, 60 Hz"]
+
+    subgraph fpga["ECP5-85F - boards/ulx3s/top_ulx3s.sv"]
+        pll["pll_sys<br/>PLL"]
+
+        subgraph sys["clk_sys 83.3 MHz - rtl/pvr_core.sv"]
+            host["host_uart<br/>serial bytes<br/>to register bus"]
+            sysregs["sys_regs<br/>ID, LEDs, buttons,<br/>frame counter"]
+            memregs["mem_regs<br/>word access<br/>for the PC"]
+            bist["mem_bist<br/>self-test"]
+            fbregs["fb_regs<br/>on/off, address<br/>of the picture"]
+
+            subgraph render["tile_render - 300 tiles of 32x32 pixels"]
+                rregs["registers<br/>and the tile loop"]
+                binner["Pass 1: tile_binner<br/>triangle numbers into<br/>the tiles' lists"]
+                hsr["Pass 2A: tile_hsr<br/>which triangle shows<br/>at each pixel, 4 a clock"]
+                shade["Pass 2B: tile_shade<br/>the pixel's values from its<br/>triangle's second record"]
+                pipe["shade_pipe<br/>perspective, texture,<br/>fog, dither: the colour"]
+                cache["rast_cache<br/>texture blocks<br/>in block RAM"]
+                flush["Pass 2C: flush<br/>the tile's 1,024 colours,<br/>32 words a row"]
+            end
+
+            fetch["fb_fetch<br/>reads one line<br/>of 640 pixels"]
+            arb["mem_arbiter<br/>6 users,<br/>display first"]
+            ctrl["sdram_ctrl<br/>a word per clock<br/>within a row"]
+            sync["sync_ff<br/>synchronisers"]
+        end
+
+        pads["sdram_pads<br/>registers in<br/>the I/O cells"]
+        linebuf["line buffer<br/>RAM with<br/>two clocks"]
+
+        subgraph pix["clk_pix 25 MHz"]
+            timing["video_timing<br/>x, y, sync"]
+            pattern["test_pattern"]
+            display["fb_display<br/>RGB565 to 888"]
+            enc["tmds_encoder<br/>x3"]
+        end
+
+        subgraph shift["clk_shift 125 MHz"]
+            ser["tmds_serializer"]
+            gpdi["gpdi_out<br/>DDR output cells"]
+        end
+    end
+
+    pc <-->|USB| ftdi
+    ftdi <-->|rxd / txd| host
+    host -->|register bus| sysregs
+    host -->|register bus| memregs
+    host -->|register bus| bist
+    host -->|register bus| fbregs
+    host -->|register bus| rregs
+
+    rregs --> binner
+    binner -->|"how long<br/>each list is"| hsr
+    hsr -->|"a tag<br/>a pixel"| shade
+    shade -->|"pixels"| pipe
+    pipe <-->|"4 texels<br/>a clock"| cache
+    pipe -->|"colours"| flush
+
+    binner <-->|"bounding boxes in,<br/>lists out"| arb
+    hsr <-->|"lists, first<br/>records"| arb
+    shade <-->|"second<br/>records"| arb
+    cache <-->|"blocks of<br/>64 words"| arb
+    flush -->|"framebuffer<br/>or a texture"| arb
+
+    fbregs --> fetch
+    memregs <-->|requests| arb
+    bist <-->|requests| arb
+    fetch <-->|requests| arb
+    arb <--> ctrl
+    fetch -->|pixels| linebuf
+    linebuf -->|pixels| display
+    display -.->|"which line<br/>to fetch"| fetch
+    ctrl <--> pads
+    pads <-->|"command, address,<br/>16 data lines"| sdram
+
+    osc --> pll
+    pll -.->|"clk_sdram<br/>83.3 MHz, delayed"| pads
+
+    timing --> pattern --> display --> enc --> ser --> gpdi
+    gpdi -->|"GPDI: 3 data lanes<br/>+ clock, 250 Mbit/s"| monitor
+
+    timing -.->|vsync| sync
+    btn -.-> sync
+    sync --> sysregs
+    sysregs --> leds
+
+    classDef sysd fill:#dbeafe,stroke:#1d4ed8,color:#0f172a
+    classDef rend fill:#ede9fe,stroke:#6d28d9,color:#0f172a
+    classDef pixd fill:#dcfce7,stroke:#15803d,color:#0f172a
+    classDef shiftd fill:#fef3c7,stroke:#b45309,color:#0f172a
+    classDef board fill:#f1f5f9,stroke:#475569,color:#0f172a
+    classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
+    classDef both fill:#e0f2f1,stroke:#0f766e,color:#0f172a
+    class host,sysregs,memregs,bist,fbregs,fetch,arb,ctrl,sync sysd
+    class rregs,binner,hsr,shade,pipe,cache,flush rend
+    class timing,pattern,display,enc pixd
+    class ser,gpdi shiftd
+    class pll,pads board
+    class linebuf both
+    class pc,ftdi,osc,btn,leds,sdram,monitor ext

@@ -141,8 +141,6 @@ module top_ulx3s #(
         .sdram_d   (sdram_d)
     );
 
-    // ---- life sign: LEDs count on the pixel clock, unless the PC takes them over --
-    logic [7:0] led_count;
-    blinky u_blinky (.clk(clk_pix), .rst(rst_pix), .led(led_count));
-    assign led = led_override ? led_value : led_count;
+    // ---- LEDs: dark unless the PC drives them (the LED register) -----------------
+    assign led = led_override ? led_value : 8'h00;
 endmodule

@@ -45,7 +45,7 @@ SEED ?= 7
 # How many lint runs, test files and formal jobs to run side by side.
 JOBS ?= $(shell nproc)
 
-.PHONY: help bootstrap docs lint synth pnr seeds bit prog flash sim sim-render view ref test formal check clean
+.PHONY: help bootstrap docs diagrams lint synth pnr seeds bit prog flash sim sim-render view ref test formal check clean
 
 # A recipe that fails leaves no target behind. Without this, place and route
 # that misses the clock frequency still writes its result, and the next
@@ -54,6 +54,7 @@ JOBS ?= $(shell nproc)
 
 help:
 	@echo "setup:   bootstrap  docs (vendor PDFs into docs/vendor/)"
+	@echo "         diagrams (render docs/diagrams/*.mmd, see scripts/bootstrap_diagrams.sh)"
 	@echo "checks:  lint  sim  ref  test  formal  check (= all five); run side by side, JOBS=N to limit"
 	@echo "         ref builds the reference model (build/ref/pvr_ref) and runs its own checks"
 	@echo "         test and formal pass over what has not changed since it passed; FRESH=1 runs all"
@@ -67,6 +68,22 @@ bootstrap:
 
 docs:
 	./scripts/fetch_docs.sh
+
+# Block diagrams: Mermaid sources rendered to SVG. The SVG files are committed;
+# the renderer is only needed to change one (scripts/bootstrap_diagrams.sh).
+MMDC     := $(TOOLS)/mermaid/node_modules/.bin/mmdc
+DIAGRAMS := $(patsubst %.mmd,%.svg,$(sort $(wildcard docs/diagrams/*.mmd)))
+
+diagrams: $(DIAGRAMS)
+
+docs/diagrams/%.svg: docs/diagrams/%.mmd docs/diagrams/mermaid.json
+	@test -x $(MMDC) || { echo "Mermaid renderer not installed: run scripts/bootstrap_diagrams.sh"; exit 1; }
+	PATH="$(TOOLS)/node/bin:$$PATH" PUPPETEER_CACHE_DIR=$(TOOLS)/cache/puppeteer \
+	    $(MMDC) -q -c docs/diagrams/mermaid.json -b white -i $< -o $@
+	@# Labels are plain SVG text (htmlLabels off in mermaid.json), one element
+	@# per word with the space in front. Viewers other than browsers drop that
+	@# space unless the file asks for white space to be kept.
+	sed -i '0,/<svg /s//<svg xml:space="preserve" /' $@
 
 # --- host-side checks ---------------------------------------------------------
 
@@ -90,11 +107,7 @@ SIM_VIDEO_SRC  := sim/verilator/top_sim.sv $(RTL) sim/verilator/main_sdl.cpp
 VERILATE_VIDEO := verilator --cc --exe --build -j 0 -Wall -O3 --top-module top_sim -o sim_video
 
 sim:
-	@mkdir -p $(BUILD)/sim/blinky $(BUILD)/sim/video
-	verilator --cc --exe --build -j 0 -Wall --trace-fst -GWIDTH=12 \
-	    --top-module blinky -Mdir $(BUILD)/sim/blinky -o tb_blinky \
-	    rtl/blinky.sv sim/verilator/tb_blinky.cpp
-	$(BUILD)/sim/blinky/tb_blinky
+	@mkdir -p $(BUILD)/sim/video
 	$(VERILATE_VIDEO) -Mdir $(BUILD)/sim/video -CFLAGS "-O2" $(SIM_VIDEO_SRC)
 	$(BUILD)/sim/video/sim_video --headless --frames 2 --dump $(BUILD)/sim/video/frame.ppm
 	$(MAKE) sim-render
