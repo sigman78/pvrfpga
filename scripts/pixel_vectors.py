@@ -10,7 +10,7 @@ board, and are to be taken over as they are; so the model here must not
 drift from them. The file is committed; this script is only needed to make
 it again:
 
-    python scripts/pixel_vectors.py [path to vgafpga]
+    python scripts/pixel_vectors.py 
 
 Lines (whole numbers):
     E word r g b                          expand565
@@ -19,10 +19,11 @@ Lines (whole numbers):
     P s t q u v                           perspective
     L q base last own next frac level     mip_levels and mip_level
     T nu nv levels level filter u v r g b the texture's colour at u, v
-    X mode nu nv levels base table fog_colour x y depth r g b s t q word
+    X mode nu nv levels base table fog_colour x y depth r g b s t q word address
                                           a whole pixel: the word written. `mode` is that
                                           model's (shading and perspective always on, no
-                                          depth test); r, g, b are 0 .. 255
+                                          depth test); r, g, b are 0 .. 255; `address` is
+                                          the texture's, for this case
 The texture memory holds memory_word(address) everywhere; the texture is at
 TEX_BASE.
 """
@@ -31,7 +32,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sibling = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT.parent / "vgafpga"
+sibling = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT
 sys.path.insert(0, str(sibling / "sim" / "models"))
 import raster_model as m  # noqa: E402
 
@@ -40,6 +41,9 @@ TEX_BASE = 0x4C0
 
 def memory_word(addr):
     return ((addr * 0x9E37 + 0x1234) ^ (addr >> 5)) & 0xFFFF
+
+
+FOG_COLOURS = [0x0000, 0xFFFF, 0x9D58, 0xF81F, 0x2DEB]
 
 
 def fog_table(k):
@@ -107,11 +111,14 @@ def main():
             mode |= bit if rng.random() < 0.6 else 0
         nu, nv, levels = rng.randrange(9), rng.randrange(9), int(rng.random() < 0.7)
         base = rng.randrange(-700, 100) & 0xFFFF
-        k, fog_colour = rng.randrange(5), rng.getrandbits(16)
+        k = rng.randrange(5)
+        fog_colour = FOG_COLOURS[k]      # one for each table: they are the frame's, not the pixel's
         x, y, depth = rng.randrange(640), rng.randrange(480), rng.randrange(65536)
         r, g, b = (rng.choice([0, 255, rng.randrange(256)]) for _ in range(3))
         q = rng.randrange(1 << 19, 1 << 32)
         s, t = (rng.randrange(-(1 << 30), 1 << 30) & m.M32 for _ in range(2))
+        address = rng.choice([TEX_BASE, TEX_BASE + 64, 0x15540, 0x30000])
+        model.write(m.TEX_BASE, address)
         model.write(m.MODE, mode)
         model.write(m.TEX_SIZE, nu | nv << 4 | (m.TEX_LEVELS if levels else 0))
         model.write(m.FOG_COLOR, fog_colour)
@@ -122,7 +129,7 @@ def main():
         here = [depth << 16 | rng.getrandbits(16)] + [c << 16 | rng.getrandbits(16) for c in (r, g, b)] + [s, t, q]
         model._pixel(x, y, here, True, bool(mode & m.MODE_TEXTURE))
         (word,) = mem.written.values()
-        out.append(("X", mode, nu, nv, levels, base, k, fog_colour, x, y, depth, r, g, b, s, t, q, word))
+        out.append(("X", mode, nu, nv, levels, base, k, fog_colour, x, y, depth, r, g, b, s, t, q, word, address))
     path = ROOT / "sim" / "ref_model" / "golden" / "pixel_vectors.txt"
     path.write_text("".join(" ".join(str(x) for x in line) + "\n" for line in out))
     print(f"{len(out)} lines to {path}")

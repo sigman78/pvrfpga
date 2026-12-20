@@ -1,0 +1,184 @@
+// The division for perspective: a pixel's place in the texture, u = S / Q
+// and v = T / Q, for a new pixel in every clock; and which of the texture's
+// smaller copies the pixel is drawn from.
+//
+// S, T and Q are what the rasteriser steps across a triangle: u/w, v/w and
+// 1/w, which change evenly on the screen where u and v themselves do not
+// (w is the distance from the eye). The result is 4096 * S / Q texels, in
+// sixteenths of a texel, of which the lowest 12 bits come out: 8 bits of
+// texel (the largest texture is 256 wide and repeats) and 4 of fraction.
+// sim/models/raster_model.py has the same steps as `perspective`.
+//
+// Dividing is slow and multiplying is not, so there is one division, for
+// 1 / Q, and two multiplications by it. And the division is kept small by
+// first bringing Q to a fixed size:
+//
+//   clock 1       n: the number of zero bits above Q's first 1 (31 if Q
+//                 has no 1 at all, or only the last)
+//   clock 2       Q, S and T shifted left by n. Of Q that leaves a 1 and
+//                 the 15 bits below it, the rest is dropped; of S and T
+//                 the 18 bits from bit 32 down (they are signed, and
+//                 their sign is bit 32).
+//   clocks 3..18  r = 2**31 / (the 16 bits of Q), rtl/shade/rast_recip.sv:
+//                 32768 .. 65536
+//   clock 19      S's and T's 18 bits times r, one multiplier block each.
+//                 Bits 27..16 of the products are u and v.
+//   clock 20      u and v shifted right by the level (below): from here on
+//                 they count in texels of that level
+//
+// Shifting Q and S by the same n changes nothing about S / Q, which is why
+// that is free. It is also what a floating point number does: n is the
+// exponent, the 16 bits are the mantissa.
+//
+// The level. A texture drawn small is drawn from a smaller copy of itself
+// ("MIP level": level 1 is half as wide, level 2 a quarter), the one whose
+// texels are about a pixel large on the screen. How many texels a pixel
+// covers goes with 1 / Q**2 across a triangle, so the level is minus twice
+// the log2 of Q, plus a number for the whole triangle that the PC works
+// out (`base`). And log2 of Q is nearly there: n is its whole part (31 - n
+// is), and the mantissa's bits below the first are close to its fraction.
+// In sixteenths of a level, while the reciprocal is being divided out:
+//
+//   clock 3       32 * n less the 5 bits below the mantissa's first
+//   clock 4       plus `base`
+//   clock 5       the whole levels of that, but at least 0 and at most `last`
+//
+// For a pixel that is a mix of two levels, its own and the next, the
+// rasteriser sends it through here twice, the second time with `up`: that
+// gives the level after its own. Both times `frac` is how far the pixel is
+// from its own level towards the next, the sixteenths that the whole levels
+// leave over; 0 where there is no next level (at the last one, and below
+// level 0), and then `up` changes nothing.
+//
+// How good: exact when Q is a power of two (r is then 65536, everything
+// else is shifts), which is so for every triangle without perspective, as
+// the rasteriser then sets Q to 2**28. Otherwise up to a sixteenth of a
+// texel too small, and one part in 32768 of the result off either way.
+// The result must be below 4096 texels either way, or it wraps around.
+module rast_persp (
+    input  logic        clk,
+
+    input  logic [31:0] s,        // signed
+    input  logic [31:0] t,        // signed
+    input  logic [31:0] q,        // not signed; 0 is taken as 1
+    input  logic [15:0] base,     // signed, sixteenths of a level: the level where Q is 2**31
+    input  logic [3:0]  last,     // the last level there is; 0: there are no smaller copies
+    input  logic        up,       // the level after the pixel's own, if there is one
+
+    output logic [11:0] u,        // 20 clocks later: sixteenths of a texel of the level
+    output logic [11:0] v,
+    output logic [3:0]  level,    // with them: 0 .. last
+    output logic [3:0]  frac      // sixteenths of the way from the pixel's own level to the next
+);
+    localparam int unsigned DIV = 16;   // clocks the reciprocal takes
+
+    // The number of zero bits above the first 1: 31 if there is none.
+    function automatic logic [4:0] leading_zeros(input logic [31:0] x);
+        logic [4:0] n;
+        n = 5'd31;
+        for (int i = 1; i < 32; i++) if (x[i]) n = 5'(31 - i);
+        return n;
+    endfunction
+
+    // A signed 32-bit number shifted left by n, bits 32..15 of it.
+    /* verilator lint_off UNUSEDSIGNAL */
+    function automatic logic signed [17:0] window(input logic [31:0] x, input logic [4:0] n);
+        logic [63:0] shifted;
+        shifted = {{32{x[31]}}, x} << n;
+        return shifted[32:15];
+    endfunction
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    // Clock 1.
+    logic [4:0]  n_1;
+    logic [31:0] s_1, t_1, q_1;
+
+    // Clock 2.
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire  [31:0] q_shifted = q_1 << n_1;     // its top bit is 1, unless Q is 0: taken as 1 either way
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [14:0] mantissa_2;
+    logic [4:0]  n_2;
+
+    // Clocks 3 to 5: the level; then it waits for the division, [k] in clock k.
+    // `base` and `last` go along with their pixel until they are used.
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [15:0]        base_w [1:3];
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [3:0]         last_w [1:4];
+    logic               up_w [1:4];
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic signed [10:0] far_3;    // -31 .. 992
+    logic signed [16:0] lod_4;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [3:0]         lw [5:19];
+    logic [3:0]         fw [5:19];
+
+    // S and T wait for the reciprocal: [k] is k clocks after clock 2.
+    logic signed [17:0] sw [0:DIV];
+    logic signed [17:0] tw [0:DIV];
+
+    logic [16:0] r;
+
+    rast_recip u_recip (
+        .clk     (clk),
+        .mantissa(mantissa_2),
+        .r       (r)
+    );
+
+    // Clock 19.
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire signed [35:0] su = sw[DIV] * $signed({1'b0, r});
+    wire signed [35:0] tv = tw[DIV] * $signed({1'b0, r});
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [11:0] u_19, v_19;
+
+    always_ff @(posedge clk) begin
+        n_1 <= leading_zeros(q);
+        s_1 <= s;
+        t_1 <= t;
+        q_1 <= q;
+
+        mantissa_2 <= q_shifted[30:16];
+        sw[0]      <= window(s_1, n_1);
+        tw[0]      <= window(t_1, n_1);
+        for (int k = 1; k <= DIV; k++) begin
+            sw[k] <= sw[k-1];
+            tw[k] <= tw[k-1];
+        end
+
+        n_2   <= n_1;
+        far_3 <= $signed({1'b0, n_2, 5'd0}) - $signed({6'd0, mantissa_2[14:10]});
+        base_w[1] <= base;
+        last_w[1] <= last;
+        up_w[1]   <= up;
+        for (int k = 2; k <= 3; k++) base_w[k] <= base_w[k-1];
+        for (int k = 2; k <= 4; k++) begin
+            last_w[k] <= last_w[k-1];
+            up_w[k]   <= up_w[k-1];
+        end
+        lod_4 <= $signed({base_w[3][15], base_w[3]}) + 17'(far_3);
+        if (lod_4[16]) begin                                 // below 0
+            lw[5] <= 4'd0;
+            fw[5] <= 4'd0;
+        end else if (lod_4[15:4] >= 12'(last_w[4])) begin    // the last level, or beyond it
+            lw[5] <= last_w[4];
+            fw[5] <= 4'd0;
+        end else begin
+            lw[5] <= lod_4[7:4] + 4'(up_w[4]);
+            fw[5] <= lod_4[3:0];
+        end
+        for (int k = 6; k <= 19; k++) begin
+            lw[k] <= lw[k-1];
+            fw[k] <= fw[k-1];
+        end
+
+        u_19 <= su[27:16];
+        v_19 <= tv[27:16];
+
+        u     <= u_19 >> lw[19];
+        v     <= v_19 >> lw[19];
+        level <= lw[19];
+        frac  <= fw[19];
+    end
+endmodule

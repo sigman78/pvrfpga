@@ -1,0 +1,519 @@
+// Pass 2B's pixel pipeline: a pixel's colour from what its triangle says
+// about it.
+//
+// What comes out is defined by sim/ref_model/pipeline.cpp, shade_pixel(),
+// and that is the Voodoo-class project's arithmetic (sim/ref_model/pixel.hpp).
+// So is this: the stages below are that project's rast_engine.sv from the
+// division to the 16-bit colour, with its units as they are (rast_persp,
+// rast_fog, rast_queue, and rast_cache beside this module). What is different
+// here:
+//
+//   - The modes and the texture belong to the pixel, not to registers: in a
+//     deferred renderer neighbouring pixels are of different triangles. They
+//     travel with the pixel as far as they are needed.
+//   - No depth test and no memory address: the pixel is known to show, and
+//     goes to its place in the tile (`id`, passed through).
+//   - A colour part comes in with ten bits, signed, and is cut to 0..255
+//     here (format.hpp, Record::channel).
+//   - Nothing waits at the end: who takes the pixels always can. So the
+//     count of pixels on their way only guards the queue.
+//
+// Stages (a pixel is in each for one clock; the numbers are the sibling's):
+//
+//   0       taken. S, T and Q go into the division
+//   1..19   ... rast_persp, 20 clocks; the rest waits in two delay lines
+//   20      u and v, less half a texel if filtered; the level's size
+//   21      whole part and fraction, wrapped at the level's sides. Into the queue
+//   22..23  ... rast_queue
+//   24      out of the queue
+//   25      the four texels' places in the level; where the level begins
+//   26      the cache is asked
+//   27..28  ... rast_cache, three clocks
+//   29      the texels are there, or the cache has to fetch: then this pixel
+//           and those behind it up to the queue are dropped from the stages
+//           and the queue gives them again
+//   30      the four in order
+//   31, 32  mixed by the fractions of u and of v
+//   33      with two levels: mixed with the colour from the other level
+//   34      times the pixel's own colour
+//   35, 36  towards the fog's colour by the amount of fog at its depth
+//   37      the dithering pattern's number added
+//   38      cut to 16 bits: out
+//
+// Two levels: such a pixel goes through twice, one clock after the other;
+// `in_ready` is low for its first clock. The first time it leaves its own
+// level's colour at stage 33 and ends there; the second time it brings the
+// next level's and is mixed.
+//
+// The pixels come out in the order in which they went in.
+module shade_pipe #(
+    parameter int unsigned AW    = 24,
+    parameter int unsigned IW    = 10,          // bits of `id`
+    parameter int unsigned TB    = 8,           // the largest texture is 2**TB texels a side
+    parameter int unsigned BLOCK = 6,           // the texture cache's blocks are 2**BLOCK words
+    parameter int unsigned DEPTH = 64           // pixels on their way at most; the queue's size
+) (
+    input  logic                 clk,
+    input  logic                 rst,           // synchronous, active high
+
+    // The frame's: these do not change while pixels are on their way.
+    input  logic [15:0]          fog_color,
+    input  logic                 fog_we,        // one clock: an entry of the fog table
+    input  logic [5:0]           fog_at,
+    input  logic [7:0]           fog_value,
+
+    // A pixel. It is taken in the clock in which in_valid and in_ready are
+    // both high; everything else must hold until then.
+    input  logic                 in_valid,
+    output logic                 in_ready,
+    input  logic [IW-1:0]        in_id,
+    input  logic [1:0]           in_x,          // the lowest bits of its place on the screen, for dithering
+    input  logic [1:0]           in_y,
+    input  logic [15:0]          in_depth,
+    input  logic [2:0][9:0]      in_rgb,        // blue, green, red (red highest); signed
+    input  logic [31:0]          in_s,
+    input  logic [31:0]          in_t,
+    input  logic [31:0]          in_q,
+    input  logic [15:0]          in_lod,        // where among the texture's smaller copies
+    input  logic                 in_texture,
+    input  logic                 in_filter,
+    input  logic                 in_mip,
+    input  logic                 in_two,        // a mix of two levels
+    input  logic                 in_fog,
+    input  logic                 in_dither,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [AW-1:0]        in_tex_base,   // a multiple of 2**BLOCK
+    /* verilator lint_on UNUSEDSIGNAL */
+    input  logic [3:0]           in_tex_nu,
+    input  logic [3:0]           in_tex_nv,
+    input  logic                 in_tex_levels,
+
+    output logic                 out_valid,
+    output logic [IW-1:0]        out_id,
+    output logic [15:0]          out_color,
+    output logic                 busy,          // pixels are on their way
+
+    // To the texture cache (rast_cache.sv).
+    output logic                      lk_valid,
+    output logic [3:0]                lk_need,
+    output logic [3:0][AW-BLOCK-1:0]  lk_block,
+    output logic [3:0][BLOCK-3:0]     lk_word,
+    input  logic                      lk_hit,
+    input  logic [3:0][15:0]          lk_data,
+    input  logic                      lk_miss,
+    input  logic                      cache_busy
+);
+    localparam int unsigned BKW = AW - BLOCK;
+
+    // ---- taking a pixel ---------------------------------------------------------
+    localparam int unsigned CW = $clog2(DEPTH + 1);
+    logic [CW-1:0] on_the_way;
+    wire           room = (on_the_way != CW'(DEPTH));
+
+    wire  two = in_two && in_texture && in_mip && in_tex_levels;
+    logic again;                      // a pixel of two levels has gone in once
+
+    wire  emit = in_valid && room;
+    assign in_ready = room && (!two || again);
+
+    always_ff @(posedge clk) begin
+        if (rst)       again <= 1'b0;
+        else if (emit) again <= two && !again;
+    end
+
+    // A colour part cut to 0..255.
+    function automatic logic [7:0] cut(input logic [9:0] part);
+        return part[9] ? 8'd0 : part[8] ? 8'd255 : part[7:0];
+    endfunction
+
+    function automatic logic [3:0] bayer(input logic [1:0] row, input logic [1:0] col);
+        unique case ({row, col})
+            4'h0: return 4'd0;   4'h1: return 4'd8;   4'h2: return 4'd2;   4'h3: return 4'd10;
+            4'h4: return 4'd12;  4'h5: return 4'd4;   4'h6: return 4'd14;  4'h7: return 4'd6;
+            4'h8: return 4'd3;   4'h9: return 4'd11;  4'hA: return 4'd1;   4'hB: return 4'd9;
+            4'hC: return 4'd15;  4'hD: return 4'd7;   4'hE: return 4'd13;  4'hF: return 4'd5;
+        endcase
+    endfunction
+
+    // ---- the place in the texture -----------------------------------------------
+    localparam int unsigned DIV = 20;
+
+    logic [11:0] u_div, v_div;
+    logic [3:0]  level_div;
+    logic [3:0]  frac_div;
+
+    rast_persp u_persp (
+        .clk  (clk),
+        .s    (in_s),
+        .t    (in_t),
+        .q    (in_q),
+        .base (in_lod),
+        .last ((in_mip && in_tex_levels) ? ((in_tex_nu > in_tex_nv) ? in_tex_nu : in_tex_nv) : 4'd0),
+        .up   (again),
+        .u    (u_div),
+        .v    (v_div),
+        .level(level_div),
+        .frac (frac_div)
+    );
+
+    // ---- small sums (the sibling's) ---------------------------------------------
+    function automatic logic [7:0] plus(input logic [7:0] part, input logic [2:0] less, input logic [2:0] little);
+        return part - {5'd0, less} + {5'd0, little};
+    endfunction
+
+    function automatic logic [23:0] wide(input logic [15:0] c);
+        return {c[15:11], c[15:13], c[10:5], c[10:9], c[4:0], c[4:2]};
+    endfunction
+
+    function automatic logic signed [17:0] times(input logic signed [13:0] d, input logic [3:0] f);
+        return (f[0] ? 18'(d)       : 18'sd0) + (f[1] ? 18'(d) <<< 1 : 18'sd0)
+             + (f[2] ? 18'(d) <<< 2 : 18'sd0) + (f[3] ? 18'(d) <<< 3 : 18'sd0);
+    endfunction
+
+    /* verilator lint_off UNUSEDSIGNAL */
+    function automatic logic [11:0] across(input logic [7:0] from, input logic [7:0] to, input logic [3:0] f);
+        logic signed [17:0] sum;
+        sum = 18'({from, 4'd0}) + times($signed({6'd0, to}) - $signed({6'd0, from}), f);
+        return sum[11:0];
+    endfunction
+
+    function automatic logic [11:0] rest(input logic [7:0] from, input logic [3:0] f);
+        logic signed [17:0] share;
+        share = times($signed({6'd0, from}), f);
+        return {from, 4'd0} - share[11:0];
+    endfunction
+
+    function automatic logic [7:0] with_rest(input logic [11:0] kept, input logic [7:0] to, input logic [3:0] f);
+        logic signed [17:0] share;
+        logic [11:0]        sixteenths;
+        share    = times($signed({6'd0, to}), f);
+        sixteenths = kept + share[11:0];
+        return sixteenths[11:4];
+    endfunction
+
+    function automatic logic [7:0] down(input logic [11:0] from, input logic [11:0] to, input logic [3:0] f);
+        logic signed [17:0] sum;
+        sum = 18'({from, 4'd0}) + times($signed({2'd0, to}) - $signed({2'd0, from}), f) + 18'sd128;
+        return sum[15:8];
+    endfunction
+
+    function automatic logic [7:0] lit(input logic [7:0] part, input logic [7:0] by);
+        logic [16:0] times_by;
+        times_by = {9'd0, part} * ({9'd0, by} + 17'd1);
+        return times_by[15:8];
+    endfunction
+
+    function automatic logic [7:0] towards(input logic [7:0] part, input logic signed [8:0] step,
+                                           input logic [8:0] weight);
+        logic signed [18:0] share;
+        logic signed [10:0] sum;
+        share = step * $signed({1'b0, weight});
+        sum   = $signed({3'b000, part}) + 11'(share >>> 8);
+        return sum[7:0];
+    endfunction
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    // ---- the stages -------------------------------------------------------------
+    localparam int unsigned QIN = DIV + 1;    // 21: the stage that goes into the queue
+    localparam int unsigned QO  = DIV + 4;    // 24: out of the queue
+    localparam int unsigned HIT = QO + 5;     // 29: the cache's answer
+    localparam int unsigned MIX = HIT + 3;    // 32: has the texture's colour, from one level
+    localparam int unsigned TEX = MIX + 1;    // 33: has it from both
+    localparam int unsigned FOG = TEX + 2;    // 35: has the amount of fog
+    localparam int unsigned OUT = FOG + 3;    // 38: the 16-bit colour
+
+    // What goes with the pixel all the way, as one word.
+    typedef struct packed {
+        logic [15:0]    z;        // depth, for the fog
+        logic [IW-1:0]  id;
+        logic [23:0]    c;        // its own colour: red, green, blue
+        logic [2:0]     t;        // half the dithering pattern's number here
+        logic           dither;
+        logic           h;        // with two levels: it is here for the first time
+        logic           two;      // it is of two levels
+        logic           texture;
+        logic           filter;
+        logic           fog;
+        logic [BKW-1:0] base;     // the texture's address, in blocks
+        logic [3:0]     nu;
+        logic [3:0]     nv;
+    } along_t;
+
+    along_t along_in, along_21;
+    assign along_in = '{z: in_depth, id: in_id, c: {cut(in_rgb[2]), cut(in_rgb[1]), cut(in_rgb[0])},
+                        t: 3'(bayer(in_y, in_x) >> 1), dither: in_dither, h: two && !again, two: two,
+                        texture: in_texture, filter: in_filter, fog: in_fog, base: in_tex_base[AW-1:BLOCK],
+                        nu: in_tex_nu, nv: in_tex_nv};
+
+    delay_line #(.WIDTH($bits(along_t)), .DELAY(QIN + 1)) u_wait (
+        .clk, .in(along_in), .out(along_21)
+    );
+
+    // What the stages around the division's end need of it, two clocks earlier.
+    logic [3:0] nu_19, nv_19;
+    logic       filter_19, filter_20;
+
+    delay_line #(.WIDTH(9), .DELAY(QIN - 1)) u_early (
+        .clk, .in({in_tex_nu, in_tex_nv, in_filter}), .out({nu_19, nv_19, filter_19})
+    );
+
+    logic           pv [0:QIN];        // there is a pixel in the stage
+
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [11:0]    uq_20, vq_20;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [3:0]     ku_20, kv_20;
+    logic [TB-1:0]  across_20;
+    logic [TB-1:0]  down_20;
+    logic [3:0]     ku_21, kv_21;
+    logic [3:0]     turns_21;
+    logic [3:0]     fl_20, fl_21;
+    logic [TB-1:0]  u0_21, v0_21;
+    logic [3:0]     fu_21, fv_21;
+
+    wire [3:0]      ku_div = (nu_19 > level_div) ? nu_19 - level_div : 4'd0;
+    wire [3:0]      kv_div = (nv_19 > level_div) ? nv_19 - level_div : 4'd0;
+
+    // The queue, and what comes out of it.
+    localparam int unsigned QW = $bits(along_t) + 4 + 12 + 2 * TB + 8;
+
+    logic           v_24;
+    along_t         along_24;
+    logic [3:0]     fl_24;
+    logic [3:0]     ku_24, kv_24, turns_24;
+    logic [TB-1:0]  u0_24, v0_24;
+    logic [3:0]     fu_24, fv_24;
+
+    // After the queue.
+    logic           sv [QO+1:OUT];     // there is a pixel in the stage
+    /* verilator lint_off UNUSEDSIGNAL */
+    along_t         sa [QO+1:OUT];     // what goes with it (each part is used as far as it is needed,
+                                       //   and the registers after that are left out by the tools)
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [3:0]     fl [QO+1:MIX];
+    logic [3:0]     fu [QO+1:HIT+1];
+    logic [3:0]     fv [QO+1:HIT+2];
+
+    logic [2*TB-1:0] su0_25, su1_25;
+    logic [2*TB-1:0] sv0_25, sv1_25;
+    logic [2*TB+1:0] start_25;
+    logic [7:0]      from [QO+2:HIT];
+    logic [15:0]    t00_30, t01_30, t10_30, t11_30;
+    logic [11:0]    upper_31 [3];
+    logic [11:0]    lower_31 [3];
+    logic [7:0]     tex_32 [3];
+    logic [11:0]    own_33 [3];
+    logic           merged;
+    logic [7:0]     tex_33 [3];
+    logic [23:0]       c_34, c_35;
+    logic signed [8:0] step_35 [3];
+    logic [8:0]        weight_35;
+    logic [23:0]       c_36;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [23:0]       c_37;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [15:0]       c_38;
+
+    wire [23:0]        fog_wide = wide(fog_color);
+
+    // The amount of fog at the pixel's depth; none for a pixel without fog.
+    rast_fog u_fog (
+        .clk   (clk),
+        .we    (fog_we),
+        .at    (fog_at),
+        .value (fog_value),
+        .on    (1'b1),
+        .depth (sa[HIT+2].z),
+        .weight(weight_35)
+    );
+    wire [8:0] fog_35 = sa[FOG].fog ? weight_35 : 9'd0;
+
+    rast_queue #(.WIDTH(QW), .DEPTH(DEPTH)) u_queue (
+        .clk      (clk),
+        .rst      (rst),
+        .in_valid (pv[QIN]),
+        .in_data  ({along_21, fl_21, ku_21, kv_21, turns_21, u0_21, v0_21, fu_21, fv_21}),
+        .hold     (cache_busy),
+        .back     (lk_miss),
+        .out_valid(v_24),
+        .out_data ({along_24, fl_24, ku_24, kv_24, turns_24, u0_24, v0_24, fu_24, fv_24}),
+        .done     (sv[HIT] && lk_hit)
+    );
+
+    // Where a texel is in the memory (the sibling's functions; see there).
+    function automatic logic [2*TB-1:0] share(input logic [TB-1:0] x, input logic [3:0] turns, input logic is_v);
+        logic [2*TB-1:0] out;
+        for (int i = 0; i < 2 * TB; i++) begin
+            if (5'(i) < {turns, 1'b0})     out[i] = (i[0] == is_v) && x[i/2];
+            else if (i - int'(turns) < TB) out[i] = x[i - int'(turns)];
+            else                           out[i] = 1'b0;
+        end
+        return out;
+    endfunction
+
+    function automatic logic [2*TB+1:0] starts(input logic [3:0] nu, input logic [3:0] nv);
+        logic [2*TB+1:0] out;
+        logic [3:0]      apart;
+        logic [4:0]      sum;
+        apart = (nu > nv) ? nu - nv : nv - nu;
+        sum   = 5'(nu) + 5'(nv);
+        for (int i = 0; i <= 2 * TB + 1; i++)
+            out[i] = (i < int'(apart)) || (i <= int'(sum) && i[0] == apart[0]);
+        return out;
+    endfunction
+
+    function automatic logic [2*TB+1:0] above(input logic [4:0] size);
+        logic [2*TB+1:0] out;
+        for (int i = 0; i <= 2 * TB + 1; i++) out[i] = (i > int'(size));
+        return out;
+    endfunction
+
+    wire [TB-1:0] across_24 = TB'((9'd1 << ku_24) - 9'd1);
+    wire [TB-1:0] down_24   = TB'((9'd1 << kv_24) - 9'd1);
+    wire [TB-1:0] u1_24     = (u0_24 + TB'(1)) & across_24;
+    wire [TB-1:0] v1_24     = (v0_24 + TB'(1)) & down_24;
+
+    logic [3:0]               need_25;
+    logic [3:0][2*TB+1:0]     place_25;
+    wire  [1:0]               q00_25 = su0_25[1:0] | sv0_25[1:0] | start_25[1:0];
+    wire  [1:0]               q01_25 = su1_25[1:0] | sv0_25[1:0] | start_25[1:0];
+    wire  [1:0]               q10_25 = su0_25[1:0] | sv1_25[1:0] | start_25[1:0];
+    wire  [1:0]               q11_25 = su1_25[1:0] | sv1_25[1:0] | start_25[1:0];
+
+    always_comb begin
+        for (int qt = 0; qt < 4; qt++) begin
+            place_25[qt] = start_25 | (2*TB+2)'(((su0_25[0] == qt[0]) ? su0_25 : su1_25)
+                                              | ((sv0_25[1] == qt[1]) ? sv0_25 : sv1_25));
+        end
+        if (!sa[QO+1].texture)     need_25 = 4'b0000;
+        else if (!sa[QO+1].filter) need_25 = 4'b0001 << q00_25;
+        else                       need_25 = 4'b1111;
+    end
+
+    wire [23:0]     t00 = wide(t00_30);
+    wire [23:0]     t01 = wide(t01_30);
+    wire [23:0]     t10 = wide(t10_30);
+    wire [23:0]     t11 = wide(t11_30);
+
+    always_ff @(posedge clk) begin
+        pv[0] <= emit && !rst;
+        for (int i = 1; i <= QIN; i++) pv[i] <= pv[i-1] && !rst;
+
+        // 20
+        uq_20     <= filter_19 ? u_div - 12'd8 : u_div;
+        vq_20     <= filter_19 ? v_div - 12'd8 : v_div;
+        filter_20 <= filter_19;
+        ku_20     <= ku_div;
+        kv_20     <= kv_div;
+        fl_20     <= frac_div;
+        across_20 <= TB'((9'd1 << ku_div) - 9'd1);
+        down_20   <= TB'((9'd1 << kv_div) - 9'd1);
+
+        // 21
+        ku_21    <= ku_20;
+        kv_21    <= kv_20;
+        turns_21 <= (ku_20 < kv_20) ? ku_20 : kv_20;
+        fl_21    <= fl_20;
+        u0_21    <= TB'(uq_20[11:4]) & across_20;
+        v0_21    <= TB'(vq_20[11:4]) & down_20;
+        fu_21    <= filter_20 ? uq_20[3:0] : 4'd0;
+        fv_21    <= filter_20 ? vq_20[3:0] : 4'd0;
+
+        // After the queue. A miss empties stages 25 to 29: the queue gives
+        // those pixels again.
+        sv[QO+1] <= v_24 && !lk_miss && !rst;
+        sa[QO+1] <= along_24;
+        fl[QO+1] <= fl_24;
+        fu[QO+1] <= fu_24;
+        fv[QO+1] <= fv_24;
+        for (int i = QO + 2; i <= OUT; i++) begin
+            if (i <= HIT)          sv[i] <= sv[i-1] && !lk_miss && !rst;
+            else if (i == HIT + 1) sv[i] <= sv[i-1] && lk_hit && !rst;
+            else if (i == TEX)     sv[i] <= sv[i-1] && !sa[MIX].h && !rst;   // the first time ends here
+            else                   sv[i] <= sv[i-1] && !rst;
+            sa[i] <= sa[i-1];
+        end
+        for (int i = QO + 2; i <= MIX; i++)     fl[i] <= fl[i-1];
+        for (int i = QO + 2; i <= HIT + 1; i++) fu[i] <= fu[i-1];
+        for (int i = QO + 2; i <= HIT + 2; i++) fv[i] <= fv[i-1];
+
+        // 25
+        su0_25   <= share(u0_24, turns_24, 1'b0);
+        su1_25   <= share(u1_24, turns_24, 1'b0);
+        sv0_25   <= share(v0_24, turns_24, 1'b1);
+        sv1_25   <= share(v1_24, turns_24, 1'b1);
+        start_25 <= starts(along_24.nu, along_24.nv) & above(5'(ku_24) + 5'(kv_24));
+
+        // 26: the cache is asked.
+        lk_valid <= sv[QO+1] && !lk_miss && !rst;
+        lk_need  <= need_25;
+        for (int qt = 0; qt < 4; qt++) begin
+            lk_block[qt] <= sa[QO+1].base + BKW'(place_25[qt][2*TB+1:BLOCK]);
+            lk_word[qt]  <= place_25[qt][BLOCK-1:2];
+        end
+        from[QO+2] <= {q11_25, q10_25, q01_25, q00_25};
+        for (int i = QO + 3; i <= HIT; i++) from[i] <= from[i-1];
+
+        // 30
+        t00_30 <= lk_data[from[HIT][1:0]];
+        t01_30 <= lk_data[from[HIT][3:2]];
+        t10_30 <= lk_data[from[HIT][5:4]];
+        t11_30 <= lk_data[from[HIT][7:6]];
+
+        // 31, 32
+        for (int part = 0; part < 3; part++) begin
+            upper_31[part] <= across(t00[8*part +: 8], t01[8*part +: 8], fu[HIT+1]);
+            lower_31[part] <= across(t10[8*part +: 8], t11[8*part +: 8], fu[HIT+1]);
+            tex_32[part]   <= down(upper_31[part], lower_31[part], fv[HIT+2]);
+        end
+
+        // 33
+        for (int part = 0; part < 3; part++) begin
+            if (sv[MIX] && sa[MIX].h) own_33[part] <= rest(tex_32[part], fl[MIX]);
+            tex_33[part] <= sa[MIX].two ? with_rest(own_33[part], tex_32[part], fl[MIX]) : tex_32[part];
+        end
+        merged <= sv[MIX] && sa[MIX].h && !rst;
+
+        // 34
+        c_34 <= sa[TEX].texture ? {lit(tex_33[2], sa[TEX].c[23:16]), lit(tex_33[1], sa[TEX].c[15:8]),
+                                   lit(tex_33[0], sa[TEX].c[7:0])}
+                                : sa[TEX].c;
+
+        // 35, 36: the fog
+        c_35 <= c_34;
+        for (int part = 0; part < 3; part++) begin
+            step_35[part]      <= $signed({1'b0, fog_wide[8*part +: 8]}) - $signed({1'b0, c_34[8*part +: 8]});
+            c_36[8*part +: 8]  <= towards(c_35[8*part +: 8], step_35[part], fog_35);
+        end
+
+        // 37, 38
+        c_37 <= {plus(c_36[23:16], sa[FOG+1].dither ? c_36[23:21] : 3'd0,         sa[FOG+1].dither ? sa[FOG+1].t : 3'd0),
+                 plus(c_36[15:8],  sa[FOG+1].dither ? {1'b0, c_36[15:14]} : 3'd0, sa[FOG+1].dither ? {1'b0, sa[FOG+1].t[2:1]} : 3'd0),
+                 plus(c_36[7:0],   sa[FOG+1].dither ? c_36[7:5] : 3'd0,           sa[FOG+1].dither ? sa[FOG+1].t : 3'd0)};
+        c_38 <= {c_37[23:19], c_37[15:10], c_37[7:3]};
+    end
+
+    assign out_valid = sv[OUT];
+    assign out_id    = sa[OUT].id;
+    assign out_color = c_38;
+
+    always_ff @(posedge clk) begin
+        if (rst) on_the_way <= '0;
+        else     on_the_way <= on_the_way + CW'(emit) - CW'(merged) - CW'(out_valid);
+    end
+
+    assign busy = (on_the_way != '0);
+
+    // ---- the pipeline's own claims, checked in simulation -------------------------
+`ifndef SYNTHESIS
+    logic [3:0] f_first;
+    always_ff @(posedge clk) if (sv[MIX] && sa[MIX].h) f_first <= fl[MIX];
+
+    always_ff @(posedge clk) begin
+        if (!rst) begin
+            assert (!(sv[MIX] && sa[MIX].two && !sa[MIX].h && fl[MIX] != f_first))
+                else $error("with two levels, a pixel's second visit has another fraction than its first");
+        end
+    end
+`endif
+endmodule

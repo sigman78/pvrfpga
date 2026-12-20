@@ -227,7 +227,7 @@ void test_pixel(const std::string& golden) {
         return t;
     };
     World whole;   // for the whole pixels: the memory as the script has it
-    whole.mem.resize(0x4C0 + 90000);
+    whole.mem.resize(0x30000 + 90000);
     for (size_t a = 0; a < whole.mem.size(); a++) whole.mem[a] = memory_word(uint32_t(a));
     std::string line;
     long lines = 0;
@@ -268,7 +268,7 @@ void test_pixel(const std::string& golden) {
             r.g[18] = (uint32_t(v[4]) & 0xFFFF) | uint32_t(mode >> 4 & 1) << 16 | uint32_t(mode >> 5 & 1) << 17 |
                       uint32_t(mode >> 7 & 1) << 18 | uint32_t(mode >> 10 & 1) << 19 | uint32_t(mode >> 9 & 1) << 20 |
                       uint32_t(mode >> 3 & 1) << 21 | uint32_t(v[3]) << 22;
-            r.g[19] = 0x4C0 | uint32_t(v[1]) << 24 | uint32_t(v[2]) << 28;
+            r.g[19] = uint32_t(v[17]) | uint32_t(v[1]) << 24 | uint32_t(v[2]) << 28;
             whole.fog = fog_table(int(v[5]));
             whole.fog_colour = uint16_t(v[6]);
             uint32_t value[Record::PLANES] = {uint32_t(v[10]) << 16 | 0x1234, uint32_t(v[11]) << 16 | 0xFEDC, uint32_t(v[12]) << 16,
