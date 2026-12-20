@@ -20,6 +20,7 @@ From the shell (after `source scripts/env.sh`):
     python sw/host/hostlink.py fb scroll         # move the picture with FB_BASE
     python sw/host/hostlink.py fb off            # back to the built-in test pattern
     python sw/host/hostlink.py render build/scenes/town.pvrs   # the tile renderer draws a scene
+    python sw/host/hostlink.py play build/scenes/demo600.pvrm  # frames of a moving scene, from the board's memory
 
 The wire format is in rtl/host/host_bridge.sv and the register tables in
 rtl/host/sys_regs.sv, rtl/mem/mem_regs.sv, rtl/mem/mem_bist.sv and
@@ -612,6 +613,128 @@ def cmd_render(link, args):
     return 1 if failed or lost else 0
 
 
+class FramesFile:
+    """Frames of a moving scene as `build/ref/pvr_ref frames` writes them."""
+
+    def __init__(self, path):
+        data = open(path, "rb").read()
+        if data[:4] != b"PVRM" or struct.unpack_from("<I", data, 4)[0] != 1:
+            raise HostLinkError(f"{path} is no file of frames, version 1")
+        count, self.background, self.fog_colour, texture_words = struct.unpack_from("<4I", data, 8)
+        at = 24
+        self.fog = list(data[at : at + 64])
+        at += 64
+
+        def words(n):
+            nonlocal at
+            out = list(struct.unpack_from(f"<{n}H", data, at))
+            at += 2 * n
+            return out
+
+        self.textures = words(texture_words)
+        self.frames = []           # (triangles, quads, records, first records, second records)
+        for _ in range(count):
+            triangles, quads, records = struct.unpack_from("<3I", data, at)
+            at += 12
+            self.frames.append((triangles, quads, records, words(32 * triangles), words(64 * triangles)))
+        self.first_picture = words(SCREEN_W * SCREEN_H)
+        self.last_picture = words(SCREEN_W * SCREEN_H)
+        if at != len(data):
+            raise HostLinkError(f"{path}: {len(data) - at} bytes too many")
+
+
+PLAY_PAGES = (0x080000, 0x100000)      # two framebuffers: one shown, one drawn into
+PLAY_LISTS, PLAY_RECORDS = 0x180000, 0x200000
+
+
+def cmd_play(link, args):
+    """A moving scene from the board's own memory: every frame's records are
+    put there once, then each frame is a handful of register writes. Drawn
+    into the page that is not shown, shown from the next display frame on."""
+    movie = FramesFile(args.file)
+    if len(movie.textures) > PLAY_PAGES[0]:
+        raise HostLinkError("the textures do not fit below the framebuffers")
+    started = time.perf_counter()
+    memory, places = [], []
+    for triangles, _quads, _records, first, second in movie.frames:
+        places.append((PLAY_RECORDS + len(memory), PLAY_RECORDS + len(memory) + len(first)))
+        memory += first + second
+    if PLAY_RECORDS + len(memory) > MEM_WORDS:
+        raise HostLinkError("the frames do not fit into the memory")
+    if movie.textures:
+        link.mem_write(0, movie.textures)
+    link.mem_write(PLAY_RECORDS, memory)
+    link.write_many([(PVR_LIST_BASE, PLAY_LISTS), (PVR_BACKGROUND, movie.background), (PVR_FOG_COLOR, movie.fog_colour)]
+                    + [(PVR_FOG_TABLE, i << 8 | v) for i, v in enumerate(movie.fog)])
+    if link.read(PVR_LIST_BASE) != PLAY_LISTS:
+        print("this bitstream has no tile renderer")
+        return 1
+    seconds = time.perf_counter() - started
+    print(f"{args.file}: {len(movie.frames)} frames, {sum(f[0] for f in movie.frames) / len(movie.frames):.1f} triangles a frame, "
+          f"{len(memory) + len(movie.textures)} words loaded in {seconds:.1f} s")
+
+    def draw(n, page, forget=False):
+        """Frame n into the page; returns (clocks, quads counted, dropped)."""
+        geom, shade = places[n]
+        link.write_many([(PVR_TRIANGLES, movie.frames[n][0]), (PVR_GEOM_BASE, geom), (PVR_SHADE_BASE, shade),
+                         (PVR_FB_BASE, page), (PVR_CTRL, 3 if forget else 1)])
+        deadline = time.monotonic() + 5.0
+        while link.read(PVR_CTRL) & 1:
+            if time.monotonic() > deadline:
+                raise HostLinkError("a frame did not finish in 5 s")
+        return link.read_many([PVR_CLOCKS, PVR_QUADS, PVR_DROPPED])
+
+    # There and back, so that the last frame shown is next to the first.
+    order = list(range(len(movie.frames)))
+    order = (order + order[::-1]) * args.loops
+    link.write(FB_STATUS, 1)
+    link.fb_show(PLAY_PAGES[0])
+    back, wrong, clocks_sum, clocks_most = 1, 0, 0, 0
+    _c, quads_before, _d = draw(order[0], PLAY_PAGES[back], forget=True)
+    shown_first = link.read(FRAMES)
+    started = time.perf_counter()
+    for n in order:
+        clocks, quads, dropped = draw(n, PLAY_PAGES[back])
+        if (quads - quads_before) & 0xFFFFFFFF != movie.frames[n][1] or dropped:
+            wrong += 1
+        quads_before = quads
+        clocks_sum += clocks
+        clocks_most = max(clocks_most, clocks)
+        # Shown from the display's next frame on; the other page is free then.
+        link.write(FB_BASE, PLAY_PAGES[back])
+        frame = link.read(FRAMES)
+        while link.read(FRAMES) == frame:
+            pass
+        back ^= 1
+    seconds = time.perf_counter() - started
+    shown = (link.read(FRAMES) - shown_first) & 0xFFFFFFFF
+    hz = args.clock * 1e6
+    print(f"{len(order)} frames drawn in {seconds:.1f} s: {len(order) / seconds:.1f} a second; the display showed {shown} meanwhile")
+    print(f"a frame's drawing: {clocks_sum / len(order):.0f} clocks on average ({1000 * clocks_sum / len(order) / hz:.1f} ms), "
+          f"{clocks_most} the longest ({1000 * clocks_most / hz:.1f} ms)")
+    print(f"frames whose count of quads was not the model's, or with list entries dropped: {wrong}")
+
+    # The first and the last frame once more, read back and compared.
+    stride = link.fb_stride()
+    failed = wrong != 0
+    for n, right in ((0, movie.first_picture), (len(movie.frames) - 1, movie.last_picture)):
+        draw(n, PLAY_PAGES[back])
+        got = []
+        for line in range(SCREEN_H):
+            got += link.mem_read(PLAY_PAGES[back] + line * stride, SCREEN_W)
+        differ = sum(1 for a, b in zip(got, right) if a != b)
+        print(f"frame {n} read back: " + ("the model's picture, every pixel" if not differ else f"{differ} pixels DIFFER"))
+        failed |= bool(differ)
+    link.write(FB_BASE, PLAY_PAGES[back])
+    late = link.read(FB_STATUS) & 1
+    lost = link.read(STATUS) & 1
+    if late:
+        print("a display line arrived too late")
+    if lost:
+        print("a byte from the PC was lost")
+    return 1 if failed or lost else 0
+
+
 def test_picture(width, height):
     """A picture that shows at a glance whether every pixel is where it should
     be: a white outline one pixel wide, colour ramps, colour bars, a patch of
@@ -728,6 +851,12 @@ def main():
     p.add_argument("--save", help="write the board's picture to this file (PNG)")
     p.add_argument("--clock", type=float, default=500 / 6, help="the system clock in MHz, for frames a second")
     p.set_defaults(func=cmd_render)
+
+    p = sub.add_parser("play", help="frames of a moving scene (build/ref/pvr_ref frames), drawn from the board's memory")
+    p.add_argument("file")
+    p.add_argument("--loops", type=int, default=1, help="times through the frames, there and back")
+    p.add_argument("--clock", type=float, default=500 / 6, help="the system clock in MHz")
+    p.set_defaults(func=cmd_play)
 
     p = sub.add_parser("fb", help="framebuffer: load and show a picture")
     p.add_argument("action", choices=["pattern", "image", "fill", "scroll", "on", "off"])

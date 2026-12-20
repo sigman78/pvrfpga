@@ -81,7 +81,14 @@ module tile_render #(
     input  logic          tex_req_ready,
     output logic [AW-1:0] tex_req_addr,
     input  logic          tex_rsp_valid,
-    input  logic [15:0]   tex_rsp_rdata
+    input  logic [15:0]   tex_rsp_rdata,
+
+    // and Pass 2C's (writes only): it writes a tile to the framebuffer while
+    // the passes are at the next.
+    output logic          fl_req_valid,
+    input  logic          fl_req_ready,
+    output logic [AW-1:0] fl_req_addr,
+    output logic [15:0]   fl_req_wdata
 );
     localparam int unsigned BLOCK = 6;
 
@@ -157,7 +164,7 @@ module tile_render #(
     end
 
     // ---- the frame ------------------------------------------------------------------
-    typedef enum logic [3:0] {S_IDLE, S_BIN, S_COUNT, S_HERE, S_HSR, S_HSR_WAIT, S_SHADE, S_SHADE_WAIT, S_FLUSH, S_NEXT} state_t;
+    typedef enum logic [3:0] {S_IDLE, S_BIN, S_COUNT, S_HERE, S_HSR, S_HSR_WAIT, S_SHADE, S_SHADE_WAIT, S_FLUSH, S_NEXT, S_LAST} state_t;
     state_t state;
 
     logic [4:0] tx;
@@ -200,7 +207,6 @@ module tile_render #(
     wire in_bin   = (state == S_BIN);
     wire in_hsr   = (state == S_HSR || state == S_HSR_WAIT);
     wire in_shade = (state == S_SHADE || state == S_SHADE_WAIT);
-    wire in_flush = (state == S_FLUSH);
 
     tile_binner #(.AW(AW), .LIST_BITS(LIST_BITS)) u_binner (
         .clk, .rst,
@@ -351,35 +357,63 @@ module tile_render #(
     );
     /* verilator lint_on PINCONNECTEMPTY */
 
-    // ---- the tile's colours, and Pass 2C ----------------------------------------------
-    logic [15:0] colours [1024];
+    // ---- the tiles' colours, and Pass 2C ---------------------------------------------
+    // Two tiles of colours: Pass 2B fills one while Pass 2C writes the other
+    // to the framebuffer, 32 runs of 32 words, through a memory port of its
+    // own. A tile's flush starts when its last pixel is in and the flush of
+    // the tile before is done; the passes go on to the next tile at once.
+    logic [15:0] colours [2048];
     logic [15:0] colour_q;
+    logic        fill_half;        // the half Pass 2B fills
+    logic        fl_start;         // one clock: flush the half just filled, the tile at tx, ty
+    logic        fl_run, fl_half;
+    logic [4:0]  fl_tx;
+    logic [3:0]  fl_ty;
     logic [10:0] fl_next;          // the next colour to read
     logic        fl_valid;         // a word is offered to the memory
     logic [AW-1:0] fl_addr;
-    wire         fl_go = in_flush && (!fl_valid || mux_ready);
+    logic        fl_ready;
+    wire         fl_go = fl_run && (!fl_valid || fl_ready);
 
     always_ff @(posedge clk) begin
-        if (out_valid) colours[out_id] <= out_color;
-        if (fl_go)     colour_q <= colours[fl_next[9:0]];
+        if (out_valid) colours[{fill_half, out_id}] <= out_color;
+        if (fl_go)     colour_q <= colours[{fl_half, fl_next[9:0]}];
     end
 
-    wire [8:0] line   = {ty, fl_next[9:5]};
-    wire [9:0] column = {tx, fl_next[4:0]};
+    wire [8:0] line   = {fl_ty, fl_next[9:5]};
+    wire [9:0] column = {fl_tx, fl_next[4:0]};
 
     always_ff @(posedge clk) begin
         if (fl_go) begin
             fl_valid <= !fl_next[10];
             fl_addr  <= fb_base + AW'({line, STRIDE_BITS'(0)}) + AW'(column);
             if (!fl_next[10]) fl_next <= fl_next + 11'd1;
+            else              fl_run  <= 1'b0;       // the last word has been taken
         end
-        if (!in_flush) begin
+        if (fl_start) begin
+            fl_run  <= 1'b1;
+            fl_half <= fill_half;
+            fl_tx   <= tx;
+            fl_ty   <= ty;
+            fl_next <= 11'd0;
+        end
+        if (rst) begin
+            fl_run   <= 1'b0;
             fl_valid <= 1'b0;
-            fl_next  <= 11'd0;
         end
     end
 
-    assign flushing = fl_valid || !fl_next[10] || req_valid;
+    pipe_reg #(.WIDTH(AW + 16), .REGISTER_READY(1'b1)) u_fl_pipe (
+        .clk, .rst,
+        .in_data  ({fl_addr, colour_q}),
+        .in_valid (fl_valid),
+        .in_ready (fl_ready),
+        .out_data ({fl_req_addr, fl_req_wdata}),
+        .out_valid(fl_req_valid),
+        .out_ready(fl_req_ready)
+    );
+
+    assign flushing = fl_start || fl_run || fl_valid || fl_req_valid;
 
     // ---- the memory port: whose turn it is ---------------------------------------------
     // The passes' requests go through a register stage (both ways) before
@@ -410,11 +444,6 @@ module tile_render #(
         end else if (in_shade) begin
             mux_valid = sh_req_valid;
             mux_addr  = sh_req_addr;
-        end else if (in_flush) begin
-            mux_valid = fl_valid;
-            mux_write = 1'b1;
-            mux_addr  = fl_addr;
-            mux_wdata = colour_q;
         end
     end
 
@@ -423,6 +452,7 @@ module tile_render #(
         bin_start <= 1'b0;
         hsr_start <= 1'b0;
         sh_start  <= 1'b0;
+        fl_start  <= 1'b0;
         frame_timer <= frame_timer + 32'd1;
         tile_timer  <= tile_timer + 32'd1;
 
@@ -470,10 +500,14 @@ module tile_render #(
             S_SHADE_WAIT: begin
                 if (!sh_start && !sh_busy && !pipe_busy && written[10]) state <= S_FLUSH;
             end
-            S_FLUSH: begin
-                if (!flushing) state <= S_NEXT;
+            S_FLUSH: begin                 // the tile before has been written: this one's turn
+                if (!flushing) begin
+                    fl_start <= 1'b1;
+                    state    <= S_NEXT;
+                end
             end
             S_NEXT: begin
+                fill_half <= !fill_half;
                 if (tile_timer > tile_clocks)    tile_clocks <= tile_timer;
                 if (tile_timer > 32'(BUDGET))    over <= over + 32'd1;
                 tile <= tile + 9'd1;
@@ -485,6 +519,11 @@ module tile_render #(
                     ty    <= ty + 4'd1;
                     state <= S_COUNT;
                 end else begin
+                    state  <= S_LAST;
+                end
+            end
+            S_LAST: begin                  // the last tile's colours on their way
+                if (!flushing) begin
                     clocks <= frame_timer;
                     state  <= S_IDLE;
                 end
@@ -494,6 +533,7 @@ module tile_render #(
 
         if (rst) begin
             state   <= S_IDLE;
+            fill_half <= 1'b0;
             clocks  <= 32'd0;
             written <= 11'd0;
         end
@@ -501,7 +541,7 @@ module tile_render #(
 `ifndef SYNTHESIS
     // When the frame is done nothing of it is still on its way to the memory.
     always_ff @(posedge clk) begin
-        if (!rst) assert (!(state == S_IDLE && req_valid))
+        if (!rst) assert (!(state == S_IDLE && (req_valid || flushing)))
             else $error("tile_render: done, with a word still to be written");
     end
 `endif

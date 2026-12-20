@@ -7,6 +7,9 @@
 //                                        the scene as the board takes it (sw/host/hostlink.py render):
 //                                        textures, both records of each triangle, fog, and the picture
 //                                        and counters that are right
+//   pvr_ref frames SCENE FIRST COUNT -o FILE
+//                                        COUNT frames of a scene that moves with its seed (demo), seeds
+//                                        FIRST, FIRST + 1, ...: for hostlink.py play
 //   pvr_ref test [VECTORS]               the model's own checks (test.cpp); VECTORS is
 //                                        golden/pixel_vectors.txt, found by itself from the repository's top
 #include <algorithm>
@@ -138,6 +141,54 @@ int export_scene(const Scene& scene, unsigned seed, const std::string& path) {
     return out ? 0 : 1;
 }
 
+// Frames of a moving scene for the board, to be put into its memory all at
+// once. All numbers little-endian:
+//   "PVRM", u32 version (1)
+//   u32 frames, background, fog colour, texture words
+//   64 bytes: the fog table
+//   u16 x texture words (the same for every frame)
+//   for each frame: u32 triangles, quads, second records fetched;
+//                   u16 x 32 a triangle: first records;  u16 x 64 a triangle: second records
+//   u16 x 640 x 480, twice: the first frame's picture and the last's
+int export_frames(const Scene& scene, unsigned first, unsigned count, const std::string& path) {
+    std::ofstream out(path, std::ios::binary);
+    auto u32 = [&](uint32_t v) { out.put(char(v)).put(char(v >> 8)).put(char(v >> 16)).put(char(v >> 24)); };
+    auto u16 = [&](uint32_t v) { out.put(char(v)).put(char(v >> 8)); };
+    World world0;
+    Frame first_picture, last_picture;
+    size_t triangles = 0;
+    for (unsigned n = 0; n < count; n++) {
+        World world;
+        auto pb = scene.make(first + n, world);
+        if (n == 0) {
+            world0 = world;
+            out << "PVRM";
+            u32(1), u32(count), u32(world.background), u32(world.fog_colour), u32(uint32_t(world.mem.size()));
+            for (int i = 0; i < 64; i++) out.put(char(world.fog[i]));
+            for (uint16_t w : world.mem) u16(w);
+        } else if (world.mem != world0.mem || world.fog != world0.fog || world.background != world0.background ||
+                   world.fog_colour != world0.fog_colour) {
+            std::fprintf(stderr, "frames: frame %u has other textures or fog than the first\n", n);
+            return 1;
+        }
+        Stats s;
+        Frame frame = render(pb, world, &s);
+        if (n == 0) first_picture = frame;
+        if (n == count - 1) last_picture = frame;
+        u32(uint32_t(pb.size())), u32(uint32_t(s.hsr.quads)), u32(uint32_t(s.shade.hw_fetches));
+        for (const Record& r : pb)
+            for (int i = 0; i < 16; i++) u16(r.f[i]), u16(r.f[i] >> 16);
+        for (const Record& r : pb)
+            for (int i = 0; i < 32; i++) u16(r.g[i]), u16(r.g[i] >> 16);
+        triangles += pb.size();
+    }
+    for (uint16_t c : first_picture) u16(c);
+    for (uint16_t c : last_picture) u16(c);
+    std::printf("%s: %u frames from %u, %.1f triangles a frame, %zu texture words, to %s\n", scene.name.c_str(), count, first,
+                double(triangles) / count, world0.mem.size(), path.c_str());
+    return out ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -147,6 +198,14 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (cmd == "test") return run_tests(argc > 2 ? argv[2] : "sim/ref_model/golden/pixel_vectors.txt");
+    if (cmd == "frames" && argc > 6 && std::string(argv[5]) == "-o") {
+        const Scene* scene = find_scene(argv[2]);
+        if (!scene) {
+            std::fprintf(stderr, "frames: no scene '%s'\n", argv[2]);
+            return 2;
+        }
+        return export_frames(*scene, unsigned(std::strtoul(argv[3], nullptr, 0)), unsigned(std::strtoul(argv[4], nullptr, 0)), argv[6]);
+    }
     if (cmd == "export" && argc > 2) {
         unsigned seed = 1;
         std::string out;
@@ -179,6 +238,6 @@ int main(int argc, char** argv) {
         }
         return failed;
     }
-    std::fprintf(stderr, "usage: pvr_ref list | run SCENE|all [-s SEED] [-o FILE.ppm] | export SCENE [-s SEED] -o FILE | test\n");
+    std::fprintf(stderr, "usage: pvr_ref list | run SCENE|all [-s SEED] [-o FILE.ppm] | export SCENE [-s SEED] -o FILE | frames SCENE FIRST COUNT -o FILE | test\n");
     return 2;
 }

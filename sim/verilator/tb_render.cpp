@@ -1,6 +1,6 @@
 // The tile renderer's hardware against the reference model, frame for frame.
 //
-//   tb_render [SCENE[:SEED] ...] [-o DIR]
+//   tb_render [SCENE[:SEED] ...] [-o DIR] [-load 0|1|2]
 //
 // For each scene (default: a set that the Makefile names) the model
 // (sim/ref_model/, linked in) makes the triangles' records, the textures and
@@ -11,7 +11,9 @@
 // -o the hardware's picture is written as DIR/SCENE.ppm.
 //
 // Printed for each scene: the hardware's own counters, of which the clocks
-// say what a frame costs on the board's memory (without the display's reads).
+// say what a frame costs on the board's memory: without the display's reads,
+// or with -load 1 with reads like them (2: with three quarters of the
+// memory's time taken by another reader). See tb_render.sv.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -44,6 +46,7 @@ struct Bench {
         dut = std::make_unique<Vtb_render>(ctx.get());
         dut->clk = 0;
         dut->rst = 1;
+        dut->load = 0;
         dut->bus_valid = 0;
         for (int i = 0; i < 4; i++) tick();
         dut->rst = 0;
@@ -202,9 +205,12 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
 int main(int argc, char** argv) {
     std::vector<std::pair<std::string, unsigned>> todo;
     std::string out_dir;
+    int load = 0;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
-        if (a == "-o" && i + 1 < argc) {
+        if (a == "-load" && i + 1 < argc) {
+            load = std::atoi(argv[++i]);
+        } else if (a == "-o" && i + 1 < argc) {
             out_dir = argv[++i];
         } else if (a[0] != '+') {
             size_t colon = a.find(':');
@@ -213,6 +219,8 @@ int main(int argc, char** argv) {
     }
     if (todo.empty()) todo = {{"town", 1}};
     Bench b(argc, argv);
+    b.dut->load = uint8_t(load);
+    if (load) std::printf("another reader on the memory: load %d\n", load);
     bool ok = true;
     for (auto& [name, seed] : todo) ok &= run(b, name, seed, out_dir);
     b.dut->final();

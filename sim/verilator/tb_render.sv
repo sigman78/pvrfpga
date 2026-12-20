@@ -3,12 +3,18 @@
 // SDRAM controller, pin registers and the strict SDRAM model, as in
 // rtl/pvr_core.sv and sim/cocotb/tb_core.sv. The registers are driven
 // directly; the test reads and writes the model's memory from outside.
+//
+// `load` puts another reader on the arbiter's first port, as the display is
+// on the board: every 2,667 clocks (a display line at 83.33 MHz) it reads a
+// run of words from a part of the memory nobody else uses. 0: none; 1: 640
+// words, the display; 2: 2,000 words, three quarters of all the memory's time.
 module tb_render #(
     parameter int unsigned CLK_HZ      = 100_000_000,
     parameter int unsigned CAS_LATENCY = 2
 ) (
     input  logic        clk,
     input  logic        rst,
+    input  logic [1:0]  load,
 
     input  logic        bus_valid,
     input  logic        bus_write,
@@ -26,13 +32,42 @@ module tb_render #(
     logic        t_valid, t_ready, t_rsp;
     logic [23:0] t_addr;
     logic [15:0] user_rdata;
+    logic        f_valid, f_ready;
+    logic [23:0] f_addr;
+    logic [15:0] f_wdata;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic        f_rsp, l_rsp;
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    logic        l_valid, l_ready;
+    logic [23:0] l_addr;
+    logic [11:0] l_clock, l_left;
+    always_ff @(posedge clk) begin
+        l_clock <= (l_clock == 12'd2666) ? 12'd0 : l_clock + 12'd1;
+        if (l_valid && l_ready) begin
+            l_addr <= l_addr + 24'd1;
+            l_left <= l_left - 12'd1;
+            if (l_left == 12'd1) l_valid <= 1'b0;
+        end
+        if (l_clock == 12'd0 && load != 2'd0 && !l_valid) begin
+            l_valid <= 1'b1;
+            l_left  <= (load == 2'd1) ? 12'd640 : 12'd2000;
+            l_addr  <= {4'hE, l_addr[19:10] + 10'd1, 10'd0};
+        end
+        if (rst) begin
+            l_valid <= 1'b0;
+            l_clock <= 12'd0;
+            l_addr  <= 24'hE00000;
+        end
+    end
 
     tile_render u_render (
         .clk, .rst, .bus_valid, .bus_write, .bus_addr, .bus_wdata, .bus_ready, .bus_rdata, .busy,
         .req_valid(r_valid), .req_ready(r_ready), .req_write(r_write), .req_addr(r_addr), .req_wdata(r_wdata),
         .rsp_valid(r_rsp), .rsp_rdata(user_rdata),
         .tex_req_valid(t_valid), .tex_req_ready(t_ready), .tex_req_addr(t_addr),
-        .tex_rsp_valid(t_rsp), .tex_rsp_rdata(user_rdata)
+        .tex_rsp_valid(t_rsp), .tex_rsp_rdata(user_rdata),
+        .fl_req_valid(f_valid), .fl_req_ready(f_ready), .fl_req_addr(f_addr), .fl_req_wdata(f_wdata)
     );
 
     logic        sel_valid, sel_ready, sel_write, sel_same;
@@ -42,14 +77,14 @@ module tb_render #(
     logic [23:0] req_addr;
     logic [15:0] req_wdata, rsp_rdata;
 
-    mem_arbiter #(.PORTS(2), .AW(24)) u_arbiter (
+    mem_arbiter #(.PORTS(4), .AW(24)) u_arbiter (
         .clk, .rst,
-        .req_valid   ({t_valid, r_valid}),
-        .req_ready   ({t_ready, r_ready}),
-        .req_write   ({1'b0, r_write}),
-        .req_addr    ({t_addr, r_addr}),
-        .req_wdata   ({16'h0000, r_wdata}),
-        .rsp_valid   ({t_rsp, r_rsp}),
+        .req_valid   ({f_valid, t_valid, r_valid, l_valid}),
+        .req_ready   ({f_ready, t_ready, r_ready, l_ready}),
+        .req_write   ({1'b1, 1'b0, r_write, 1'b0}),
+        .req_addr    ({f_addr, t_addr, r_addr, l_addr}),
+        .req_wdata   ({f_wdata, 16'h0000, r_wdata, 16'h0000}),
+        .rsp_valid   ({f_rsp, t_rsp, r_rsp, l_rsp}),
         .rsp_rdata   (user_rdata),
         .out_valid   (sel_valid),
         .out_ready   (sel_ready),

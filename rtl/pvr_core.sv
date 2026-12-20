@@ -220,17 +220,24 @@ module pvr_core #(
     logic        tex_req_valid, tex_req_ready, tex_rsp_valid;
     logic [23:0] tex_req_addr;
 
-    logic [4:0]  arb_ready, arb_rsp_valid;
+    logic        fl_req_valid, fl_req_ready;
+    logic [23:0] fl_req_addr;
+    logic [15:0] fl_req_wdata;
+
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [5:0]  arb_ready, arb_rsp_valid;     // (the flush only writes: no answers)
+    /* verilator lint_on UNUSEDSIGNAL */
     assign fb_req_ready   = arb_ready[0];
     assign pvr_req_ready  = arb_ready[1];
     assign tex_req_ready  = arb_ready[2];
-    assign bist_req_ready = arb_ready[3];
-    assign pc_req_ready   = arb_ready[4];
+    assign fl_req_ready   = arb_ready[3];
+    assign bist_req_ready = arb_ready[4];
+    assign pc_req_ready   = arb_ready[5];
     assign fb_rsp_valid   = arb_rsp_valid[0];
     assign pvr_rsp_valid  = arb_rsp_valid[1];
     assign tex_rsp_valid  = arb_rsp_valid[2];
-    assign bist_rsp_valid = arb_rsp_valid[3];
-    assign mem_rsp_valid  = arb_rsp_valid[4];
+    assign bist_rsp_valid = arb_rsp_valid[4];
+    assign mem_rsp_valid  = arb_rsp_valid[5];
 
     wire pc_hold = bist_busy;
     assign mem_req_ready = mem_pipe_ready && !pc_hold;
@@ -246,14 +253,14 @@ module pvr_core #(
         .out_ready(pc_req_ready)
     );
 
-    mem_arbiter #(.PORTS(5), .AW(24)) u_arbiter (
+    mem_arbiter #(.PORTS(6), .AW(24)) u_arbiter (
         .clk         (clk),
         .rst         (rst),
-        .req_valid   ({pc_req_valid && !bist_busy, bist_req_valid, tex_req_valid, pvr_req_valid, fb_req_valid}),
+        .req_valid   ({pc_req_valid && !bist_busy, bist_req_valid, fl_req_valid, tex_req_valid, pvr_req_valid, fb_req_valid}),
         .req_ready   (arb_ready),
-        .req_write   ({pc_req_write, bist_req_write, 1'b0, pvr_req_write, 1'b0}),
-        .req_addr    ({pc_req_addr, bist_req_addr, tex_req_addr, pvr_req_addr, fb_req_addr}),
-        .req_wdata   ({pc_req_wdata, bist_req_wdata, 16'h0000, pvr_req_wdata, 16'h0000}),
+        .req_write   ({pc_req_write, bist_req_write, 1'b1, 1'b0, pvr_req_write, 1'b0}),
+        .req_addr    ({pc_req_addr, bist_req_addr, fl_req_addr, tex_req_addr, pvr_req_addr, fb_req_addr}),
+        .req_wdata   ({pc_req_wdata, bist_req_wdata, fl_req_wdata, 16'h0000, pvr_req_wdata, 16'h0000}),
         .rsp_valid   (arb_rsp_valid),
         .rsp_rdata   (user_rdata),
         .out_valid   (sel_req_valid),
@@ -375,7 +382,11 @@ module pvr_core #(
         .tex_req_ready(tex_req_ready),
         .tex_req_addr (tex_req_addr),
         .tex_rsp_valid(tex_rsp_valid),
-        .tex_rsp_rdata(user_rdata)
+        .tex_rsp_rdata(user_rdata),
+        .fl_req_valid (fl_req_valid),
+        .fl_req_ready (fl_req_ready),
+        .fl_req_addr  (fl_req_addr),
+        .fl_req_wdata (fl_req_wdata)
     );
     /* verilator lint_on PINCONNECTEMPTY */
 
