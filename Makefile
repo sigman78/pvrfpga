@@ -43,7 +43,7 @@ SEED ?= 7
 # How many lint runs, test files and formal jobs to run side by side.
 JOBS ?= $(shell nproc)
 
-.PHONY: help bootstrap docs lint synth pnr seeds bit prog flash sim view ref test formal check clean
+.PHONY: help bootstrap docs lint synth pnr seeds bit prog flash sim sim-render view ref test formal check clean
 
 # A recipe that fails leaves no target behind. Without this, place and route
 # that misses the clock frequency still writes its result, and the next
@@ -79,6 +79,9 @@ lint:
 	@echo "lint: $(words $(RTL)) modules, each with and without FORMAL"
 	verilator --lint-only -Wall --top-module top_sim sim/verilator/top_sim.sv $(RTL)
 
+REF_SRC := $(sort $(wildcard sim/ref_model/*.cpp))
+REF_HDR := $(sort $(wildcard sim/ref_model/*.hpp))
+
 # The video simulator is built twice from the same sources: headless for
 # `make sim`, and with the SDL2 window for `make view`.
 SIM_VIDEO_SRC  := sim/verilator/top_sim.sv $(RTL) sim/verilator/main_sdl.cpp
@@ -92,6 +95,22 @@ sim:
 	$(BUILD)/sim/blinky/tb_blinky
 	$(VERILATE_VIDEO) -Mdir $(BUILD)/sim/video -CFLAGS "-O2" $(SIM_VIDEO_SRC)
 	$(BUILD)/sim/video/sim_video --headless --frames 2 --dump $(BUILD)/sim/video/frame.ppm
+	$(MAKE) sim-render
+
+# The tile renderer's hardware against the reference model, whole frames
+# (sim/verilator/tb_render.cpp). RENDER_SCENES are the frames `make sim` draws.
+RENDER_SCENES ?= small:1 town:1 random:2
+RENDER_SRC := sim/verilator/tb_render.sv $(RTL) sim/models/sdram_model.sv sim/verilator/tb_render.cpp \
+              $(filter-out sim/ref_model/main.cpp sim/ref_model/test.cpp,$(REF_SRC))
+
+$(BUILD)/sim/render/tb_render: $(RENDER_SRC) $(REF_HDR) Makefile
+	@mkdir -p $(BUILD)/sim/render
+	verilator --cc --exe --build -j 0 -Wall -Wno-fatal -O3 --assert --public-flat-rw --timescale 1ns/1ps --top-module tb_render \
+	    -Mdir $(BUILD)/sim/render -o tb_render -CFLAGS "-O2 -std=c++20 -I$(CURDIR)/sim/ref_model" \
+	    $(abspath $(RENDER_SRC)) > $(BUILD)/sim/render/build.log 2>&1 || { tail -40 $(BUILD)/sim/render/build.log; exit 1; }
+
+sim-render: $(BUILD)/sim/render/tb_render
+	$< $(RENDER_SCENES) -o $(BUILD)/sim/render
 
 view:
 	@pkg-config --exists sdl2 || \
@@ -143,8 +162,6 @@ formal:
 # The reference model of the renderer (sim/ref_model/): built with the host's
 # compiler, then its own checks. `build/ref/pvr_ref list` shows its scenes,
 # `build/ref/pvr_ref run boxes -o boxes.ppm` draws one and prints what it cost.
-REF_SRC := $(sort $(wildcard sim/ref_model/*.cpp))
-REF_HDR := $(sort $(wildcard sim/ref_model/*.hpp))
 
 $(BUILD)/ref/pvr_ref: $(REF_SRC) $(REF_HDR)
 	@mkdir -p $(dir $@)

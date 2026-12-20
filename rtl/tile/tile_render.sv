@@ -1,0 +1,442 @@
+// The tile renderer: a frame of triangles from the memory into a
+// framebuffer, tile by tile.
+//
+//   Pass 1   tile_binner   every triangle's number into the lists of the
+//                          tiles it touches
+//   then for each of the 300 tiles of 32 x 32 pixels:
+//   Pass 2A  tile_hsr      which triangle shows at each pixel
+//   Pass 2B  tile_shade    each pixel's values from its triangle's record,
+//            shade_pipe    and its colour from them (textures through
+//            rast_cache)   into a memory of the tile's 1,024 colours
+//   Pass 2C  (here)        that memory to the framebuffer, a row of 32 words
+//                          at a time
+//
+// What is drawn is sim/ref_model/ (`pvr_ref`); sim/verilator/tb_render.cpp
+// holds this to it, frame for frame.
+//
+// In the memory (word addresses; a record's 32-bit fields are two words
+// each, the lower first; sim/ref_model/format.hpp says what they are):
+//
+//   GEOM_BASE  + 32 n   triangle n's first record (edges, depth)
+//   SHADE_BASE + 64 n   its second record (colour, texture, modes)
+//   LIST_BASE  + LIST_LEN * tile   the tile's list, written by Pass 1
+//   FB_BASE    + STRIDE * y + x    the picture
+//
+// Registers (32 bits; offsets from this target's address):
+//
+//   00  CTRL        write bit 0: draw a frame; bit 1: forget the textures kept
+//                   (they have changed in the memory). read bit 0: busy
+//   04  TRIANGLES   how many, 0 .. 4095
+//   08  GEOM_BASE
+//   0C  SHADE_BASE
+//   10  LIST_BASE
+//   14  FB_BASE
+//   18  BACKGROUND  the colour where no triangle is
+//   1C  FOG_COLOR
+//   20  FOG_TABLE   write only: [13:8] an entry, [7:0] the amount of fog there
+//   24  CLOCKS      read only, of the last frame: clocks it took,
+//   28  BIN_CLOCKS    of them Pass 1,
+//   2C  TILE_CLOCKS   and the longest tile
+//   30  DROPPED       list entries that found their list full
+//   34  QUADS       read only, since reset: quads visited by Pass 2A,
+//   38  RECORDS       second records fetched by Pass 2B,
+//   3C  TEX_BLOCKS    blocks of texture fetched
+//   40  OVER        read only, of the last frame: tiles that took more than
+//                   BUDGET clocks
+//
+// Translucent triangles (a bit of the record) are drawn as opaque ones.
+module tile_render #(
+    parameter int unsigned AW          = 24,
+    parameter int unsigned LIST_BITS   = 9,      // a tile's list has 2**LIST_BITS places
+    parameter int unsigned STRIDE_BITS = 10,     // the picture's lines are 2**STRIDE_BITS words apart
+    parameter int unsigned CACHE_SETS  = 9,      // the texture cache keeps 2**CACHE_SETS blocks of 64 words
+    parameter int unsigned BUDGET      = 5600    // clocks a tile at 60 frames a second
+) (
+    input  logic          clk,
+    input  logic          rst,        // synchronous, active high
+
+    input  logic          bus_valid,
+    input  logic          bus_write,
+    input  logic [7:0]    bus_addr,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [31:0]   bus_wdata,
+    /* verilator lint_on UNUSEDSIGNAL */
+    output logic          bus_ready,
+    output logic [31:0]   bus_rdata,
+
+    output logic          busy,
+
+    // The memory: the passes' port,
+    output logic          req_valid,
+    input  logic          req_ready,
+    output logic          req_write,
+    output logic [AW-1:0] req_addr,
+    output logic [15:0]   req_wdata,
+    input  logic          rsp_valid,
+    input  logic [15:0]   rsp_rdata,
+
+    // and the texture cache's (reads only).
+    output logic          tex_req_valid,
+    input  logic          tex_req_ready,
+    output logic [AW-1:0] tex_req_addr,
+    input  logic          tex_rsp_valid,
+    input  logic [15:0]   tex_rsp_rdata
+);
+    localparam int unsigned BLOCK = 6;
+
+    // ---- registers ------------------------------------------------------------------
+    logic [11:0]   triangles;
+    logic [AW-1:0] geom_base, shade_base, list_base, fb_base;
+    logic [15:0]   background, fog_color;
+    logic [31:0]   clocks, bin_clocks, tile_clocks, over;
+    logic [31:0]   frame_timer, tile_timer;
+    logic [15:0]   dropped;
+    logic [31:0]   quads, records, tex_blocks;
+
+    wire write = bus_valid && bus_write;
+    wire go    = write && bus_addr == 8'h00 && bus_wdata[0] && !busy;
+    wire flush = write && bus_addr == 8'h00 && bus_wdata[1] && !busy;
+    wire fog_we = write && bus_addr == 8'h20 && !busy;
+
+    assign bus_ready = bus_valid;
+
+    always_comb begin
+        unique case (bus_addr)
+            8'h00:   bus_rdata = {31'd0, busy};
+            8'h04:   bus_rdata = 32'(triangles);
+            8'h08:   bus_rdata = 32'(geom_base);
+            8'h0C:   bus_rdata = 32'(shade_base);
+            8'h10:   bus_rdata = 32'(list_base);
+            8'h14:   bus_rdata = 32'(fb_base);
+            8'h18:   bus_rdata = 32'(background);
+            8'h1C:   bus_rdata = 32'(fog_color);
+            8'h24:   bus_rdata = clocks;
+            8'h28:   bus_rdata = bin_clocks;
+            8'h2C:   bus_rdata = tile_clocks;
+            8'h30:   bus_rdata = 32'(dropped);
+            8'h34:   bus_rdata = quads;
+            8'h38:   bus_rdata = records;
+            8'h3C:   bus_rdata = tex_blocks;
+            8'h40:   bus_rdata = over;
+            default: bus_rdata = 32'd0;
+        endcase
+    end
+
+    always_ff @(posedge clk) begin
+        if (write && !busy) begin
+            unique case (bus_addr)
+                8'h04:   triangles  <= bus_wdata[11:0];
+                8'h08:   geom_base  <= bus_wdata[AW-1:0];
+                8'h0C:   shade_base <= bus_wdata[AW-1:0];
+                8'h10:   list_base  <= bus_wdata[AW-1:0];
+                8'h14:   fb_base    <= bus_wdata[AW-1:0];
+                8'h18:   background <= bus_wdata[15:0];
+                8'h1C:   fog_color  <= bus_wdata[15:0];
+                default: ;
+            endcase
+        end
+        if (rst) begin
+            triangles  <= 12'd0;
+            geom_base  <= AW'('h200000);
+            shade_base <= AW'('h300000);
+            list_base  <= AW'('h100000);
+            fb_base    <= '0;
+            background <= 16'd0;
+            fog_color  <= 16'd0;
+        end
+    end
+
+    // ---- the frame ------------------------------------------------------------------
+    typedef enum logic [3:0] {S_IDLE, S_BIN, S_COUNT, S_HSR, S_HSR_WAIT, S_SHADE, S_SHADE_WAIT, S_FLUSH, S_NEXT} state_t;
+    state_t state;
+
+    logic [4:0] tx;
+    logic [3:0] ty;
+    logic [8:0] tile;
+
+    logic bin_start, bin_busy;
+    logic hsr_start, hsr_busy;
+    logic sh_start, sh_busy;
+    logic pipe_busy;
+    logic [10:0] written;          // pixels of the tile that have their colour
+    logic        flushing;
+
+    assign busy = (state != S_IDLE);
+
+    // ---- Pass 1 ---------------------------------------------------------------------
+    logic [LIST_BITS:0] cnt_value;
+    logic               bin_req_valid, bin_req_write;
+    logic [AW-1:0]      bin_req_addr;
+    logic [15:0]        bin_req_wdata;
+
+    wire in_bin   = (state == S_BIN);
+    wire in_hsr   = (state == S_HSR || state == S_HSR_WAIT);
+    wire in_shade = (state == S_SHADE || state == S_SHADE_WAIT);
+    wire in_flush = (state == S_FLUSH);
+
+    tile_binner #(.AW(AW), .LIST_BITS(LIST_BITS)) u_binner (
+        .clk, .rst,
+        .start    (bin_start),
+        .busy     (bin_busy),
+        .triangles(triangles),
+        .geom_base(geom_base),
+        .list_base(list_base),
+        .dropped  (dropped),
+        .cnt_tile (tile),
+        .cnt_value(cnt_value),
+        .req_valid(bin_req_valid),
+        .req_ready(req_ready && in_bin),
+        .req_write(bin_req_write),
+        .req_addr (bin_req_addr),
+        .req_wdata(bin_req_wdata),
+        .rsp_valid(rsp_valid && in_bin),
+        .rsp_rdata(rsp_rdata)
+    );
+
+    // ---- Pass 2A --------------------------------------------------------------------
+    logic               hsr_req_valid;
+    logic [AW-1:0]      hsr_req_addr;
+    logic               rd_en;
+    logic [4:0]         rd_x, rd_y;
+    logic [11:0]        rd_tag;
+    logic [15:0]        rd_depth;
+
+    tile_hsr #(.AW(AW), .LIST_BITS(LIST_BITS)) u_hsr (
+        .clk, .rst,
+        .start    (hsr_start),
+        .busy     (hsr_busy),
+        .tx, .ty,
+        .entries  (cnt_value),
+        .list_addr(list_base + AW'({tile, LIST_BITS'(0)})),
+        .geom_base(geom_base),
+        .rd_en, .rd_x, .rd_y, .rd_tag, .rd_depth,
+        .quads    (quads),
+        .req_valid(hsr_req_valid),
+        .req_ready(req_ready && in_hsr),
+        .req_addr (hsr_req_addr),
+        .rsp_valid(rsp_valid && in_hsr),
+        .rsp_rdata(rsp_rdata)
+    );
+
+    // ---- Pass 2B --------------------------------------------------------------------
+    logic               sh_req_valid;
+    logic [AW-1:0]      sh_req_addr;
+
+    logic               px_valid, px_ready;
+    logic [9:0]         px_id;
+    logic [1:0]         px_x, px_y;
+    logic [15:0]        px_depth;
+    logic [2:0][9:0]    px_rgb;
+    logic [31:0]        px_s, px_t, px_q;
+    logic [15:0]        px_lod;
+    logic               px_texture, px_filter, px_mip, px_two, px_fog, px_dither, px_tex_levels;
+    logic [AW-1:0]      px_tex_base;
+    logic [3:0]         px_tex_nu, px_tex_nv;
+
+    tile_shade #(.AW(AW)) u_shade (
+        .clk, .rst,
+        .start     (sh_start),
+        .busy      (sh_busy),
+        .tx, .ty,
+        .shade_base(shade_base),
+        .background(background),
+        .forget    (go),
+        .fetches   (records),
+        .rd_en, .rd_x, .rd_y, .rd_tag, .rd_depth,
+        .px_valid, .px_ready, .px_id, .px_x, .px_y, .px_depth, .px_rgb, .px_s, .px_t, .px_q, .px_lod,
+        .px_texture, .px_filter, .px_mip, .px_two, .px_fog, .px_dither, .px_tex_base, .px_tex_nu, .px_tex_nv,
+        .px_tex_levels,
+        .req_valid (sh_req_valid),
+        .req_ready (req_ready && in_shade),
+        .req_addr  (sh_req_addr),
+        .rsp_valid (rsp_valid && in_shade),
+        .rsp_rdata (rsp_rdata)
+    );
+
+    logic                     out_valid;
+    logic [9:0]               out_id;
+    logic [15:0]              out_color;
+    logic                     lk_valid, lk_hit, lk_miss, cache_busy;
+    logic [3:0]               lk_need;
+    logic [3:0][AW-BLOCK-1:0] lk_block;
+    logic [3:0][BLOCK-3:0]    lk_word;
+    logic [3:0][15:0]         lk_data;
+
+    shade_pipe #(.AW(AW), .IW(10), .BLOCK(BLOCK)) u_pipe (
+        .clk, .rst,
+        .fog_color    (fog_color),
+        .fog_we       (fog_we),
+        .fog_at       (bus_wdata[13:8]),
+        .fog_value    (bus_wdata[7:0]),
+        .in_valid     (px_valid),
+        .in_ready     (px_ready),
+        .in_id        (px_id),
+        .in_x         (px_x),
+        .in_y         (px_y),
+        .in_depth     (px_depth),
+        .in_rgb       (px_rgb),
+        .in_s         (px_s),
+        .in_t         (px_t),
+        .in_q         (px_q),
+        .in_lod       (px_lod),
+        .in_texture   (px_texture),
+        .in_filter    (px_filter),
+        .in_mip       (px_mip),
+        .in_two       (px_two),
+        .in_fog       (px_fog),
+        .in_dither    (px_dither),
+        .in_tex_base  (px_tex_base),
+        .in_tex_nu    (px_tex_nu),
+        .in_tex_nv    (px_tex_nv),
+        .in_tex_levels(px_tex_levels),
+        .out_valid, .out_id, .out_color,
+        .busy         (pipe_busy),
+        .lk_valid, .lk_need, .lk_block, .lk_word, .lk_hit, .lk_data, .lk_miss, .cache_busy
+    );
+
+    /* verilator lint_off PINCONNECTEMPTY */
+    rast_cache #(.AW(AW), .BLOCK(BLOCK), .SETS(CACHE_SETS)) u_cache (
+        .clk, .rst,
+        .flush    (flush),
+        .busy     (cache_busy),
+        .fetches  (tex_blocks),
+        .fetched  (),
+        .lk_valid, .lk_need, .lk_block, .lk_word, .lk_hit, .lk_data, .lk_miss,
+        .req_valid(tex_req_valid),
+        .req_ready(tex_req_ready),
+        .req_addr (tex_req_addr),
+        .rsp_valid(tex_rsp_valid),
+        .rsp_rdata(tex_rsp_rdata)
+    );
+    /* verilator lint_on PINCONNECTEMPTY */
+
+    // ---- the tile's colours, and Pass 2C ----------------------------------------------
+    logic [15:0] colours [1024];
+    logic [15:0] colour_q;
+    logic [10:0] fl_next;          // the next colour to read
+    logic        fl_valid;         // a word is offered to the memory
+    logic [AW-1:0] fl_addr;
+    wire         fl_go = in_flush && (!fl_valid || req_ready);
+
+    always_ff @(posedge clk) begin
+        if (out_valid) colours[out_id] <= out_color;
+        if (fl_go)     colour_q <= colours[fl_next[9:0]];
+    end
+
+    wire [8:0] line   = {ty, fl_next[9:5]};
+    wire [9:0] column = {tx, fl_next[4:0]};
+
+    always_ff @(posedge clk) begin
+        if (fl_go) begin
+            fl_valid <= !fl_next[10];
+            fl_addr  <= fb_base + AW'({line, STRIDE_BITS'(0)}) + AW'(column);
+            if (!fl_next[10]) fl_next <= fl_next + 11'd1;
+        end
+        if (!in_flush) begin
+            fl_valid <= 1'b0;
+            fl_next  <= 11'd0;
+        end
+    end
+
+    assign flushing = fl_valid || !fl_next[10];
+
+    // ---- the memory port: whose turn it is ---------------------------------------------
+    always_comb begin
+        req_valid = 1'b0;
+        req_write = 1'b0;
+        req_addr  = bin_req_addr;
+        req_wdata = bin_req_wdata;
+        if (in_bin) begin
+            req_valid = bin_req_valid;
+            req_write = bin_req_write;
+        end else if (in_hsr) begin
+            req_valid = hsr_req_valid;
+            req_addr  = hsr_req_addr;
+        end else if (in_shade) begin
+            req_valid = sh_req_valid;
+            req_addr  = sh_req_addr;
+        end else if (in_flush) begin
+            req_valid = fl_valid;
+            req_write = 1'b1;
+            req_addr  = fl_addr;
+            req_wdata = colour_q;
+        end
+    end
+
+    // ---- the sequence -----------------------------------------------------------------
+    always_ff @(posedge clk) begin
+        bin_start <= 1'b0;
+        hsr_start <= 1'b0;
+        sh_start  <= 1'b0;
+        frame_timer <= frame_timer + 32'd1;
+        tile_timer  <= tile_timer + 32'd1;
+
+        if (out_valid) written <= written + 11'd1;
+
+        unique case (state)
+            S_IDLE: begin
+                if (go) begin
+                    bin_start   <= 1'b1;
+                    frame_timer <= 32'd0;
+                    tile_clocks <= 32'd0;
+                    over        <= 32'd0;
+                    state       <= S_BIN;
+                end
+            end
+            S_BIN: begin
+                if (!bin_start && !bin_busy) begin
+                    bin_clocks <= frame_timer;
+                    tx         <= 5'd0;
+                    ty         <= 4'd0;
+                    tile       <= 9'd0;
+                    state      <= S_COUNT;
+                end
+            end
+            S_COUNT: begin                 // the tile's count is asked for
+                tile_timer <= 32'd0;
+                state      <= S_HSR;
+            end
+            S_HSR: begin                   // and here it is
+                hsr_start <= 1'b1;
+                state     <= S_HSR_WAIT;
+            end
+            S_HSR_WAIT: begin
+                if (!hsr_start && !hsr_busy) state <= S_SHADE;
+            end
+            S_SHADE: begin
+                sh_start <= 1'b1;
+                written  <= 11'd0;
+                state    <= S_SHADE_WAIT;
+            end
+            S_SHADE_WAIT: begin
+                if (!sh_start && !sh_busy && !pipe_busy && written[10]) state <= S_FLUSH;
+            end
+            S_FLUSH: begin
+                if (!flushing) state <= S_NEXT;
+            end
+            S_NEXT: begin
+                if (tile_timer > tile_clocks)    tile_clocks <= tile_timer;
+                if (tile_timer > 32'(BUDGET))    over <= over + 32'd1;
+                tile <= tile + 9'd1;
+                if (tx != 5'd19) begin
+                    tx    <= tx + 5'd1;
+                    state <= S_COUNT;
+                end else if (ty != 4'd14) begin
+                    tx    <= 5'd0;
+                    ty    <= ty + 4'd1;
+                    state <= S_COUNT;
+                end else begin
+                    clocks <= frame_timer;
+                    state  <= S_IDLE;
+                end
+            end
+            default: state <= S_IDLE;
+        endcase
+
+        if (rst) begin
+            state   <= S_IDLE;
+            clocks  <= 32'd0;
+            written <= 11'd0;
+        end
+    end
+endmodule
