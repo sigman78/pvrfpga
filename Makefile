@@ -101,9 +101,9 @@ sim:
 
 # The tile renderer's hardware against the reference model, whole frames
 # (sim/verilator/tb_render.cpp). RENDER_SCENES are the frames `make sim` draws.
-RENDER_SCENES ?= plain:1 plain:2 small:1 town:1 random:2 demo:100 switches:1
+RENDER_SCENES ?= plain:1 plain:2 small:1 town:1 random:2 demo:100 switches:1 live:30
 # and these once more with another reader taking three quarters of the memory's time.
-RENDER_LOADED ?= plain:1 demo:100 town:1
+RENDER_LOADED ?= plain:1 demo:100 town:1 live:7
 RENDER_SRC := sim/verilator/tb_render.sv $(RTL) sim/models/sdram_model.sv sim/verilator/tb_render.cpp \
               $(filter-out sim/ref_model/main.cpp sim/ref_model/test.cpp,$(REF_SRC))
 

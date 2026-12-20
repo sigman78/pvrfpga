@@ -25,10 +25,13 @@ struct Material {
     bool mip = true;          // from the texture's smaller copies, if it has them
     bool two_levels = true;   // a mix of two of them
     double mip_bias = 0;      // 1: a level smaller (smoother), -1: a level larger (sharper)
+    int level = -1;           // 0 and up: this copy and no other, whatever the size on the screen
+                              // (for triangles without perspective: all three corners at one distance)
     bool fog = false;
     bool dither = true;
     bool depth_test = true;   // without: drawn over whatever was given before it
     bool depth_write = true;  // without: what is given after it is tested as if it were not there
+    int clip_w = SCREEN_W, clip_h = SCREEN_H;   // the surface drawn into, if it is smaller than the screen
 };
 
 // The record of a triangle, or nothing if it has no area or no pixel's centre

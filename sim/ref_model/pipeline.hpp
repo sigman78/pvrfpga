@@ -23,8 +23,17 @@ using Frame = std::vector<uint16_t>;   // SCREEN_W * SCREEN_H colours, line afte
 
 // What a frame is drawn with besides its triangles: the memory with the
 // textures in it, and the registers that hold for the whole frame.
+// Triangles drawn into a texture before the frame: the target's 2^nu x 2^nv
+// pixels are written in a texture's order from target.base (one level: its
+// smaller copies are passes of their own).
+struct Pass {
+    std::vector<Record> records;
+    Texture target;
+};
+
 struct World {
     std::vector<uint16_t> mem;       // from word address 0; what is beyond reads 0
+    std::vector<Pass> before;        // drawn first, in this order, each into the memory
     uint16_t background = 0x10A4;    // where no triangle is
     uint16_t fog_colour = 0;
     FogTable fog{};
@@ -153,6 +162,8 @@ inline constexpr int SETUP_CLOCKS = 4;
 // The whole frame through the passes. Translucent lists are made but not
 // drawn yet.
 Frame render(const std::vector<Record>& pb, const World& world, Stats* stats = nullptr);
+// One of world.before's passes by itself: the triangles through the passes, into the texture in world.mem.
+void draw_into(const std::vector<Record>& pb, World& world, const Texture& target, Stats* stats = nullptr);
 
 // The same picture the plain way.
 Frame immediate(const std::vector<Record>& pb, const World& world);

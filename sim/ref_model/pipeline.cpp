@@ -196,7 +196,10 @@ int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, int tx, int ty, c
     return int(showing.size());
 }
 
-Frame render(const std::vector<Record>& pb, const World& world, Stats* stats) {
+namespace {
+
+// The passes over the first tiles_x x tiles_y tiles; the rest of the frame is left as it is.
+Frame render_tiles(const std::vector<Record>& pb, const World& world, Stats* stats, int tiles_x, int tiles_y) {
     Frame frame(SCREEN_W * SCREEN_H);
     Binner binner;
     Lists lists = binner.run(pb);
@@ -206,8 +209,8 @@ Frame render(const std::vector<Record>& pb, const World& world, Stats* stats) {
     Stats& s = stats ? *stats : local;
     s.triangles = int(pb.size());
 
-    for (int ty = 0; ty < TILES_Y; ty++) {
-        for (int tx = 0; tx < TILES_X; tx++) {
+    for (int ty = 0; ty < tiles_y; ty++) {
+        for (int tx = 0; tx < tiles_x; tx++) {
             int tile = ty * TILES_X + tx;
             const auto& list = lists.opaque[tile];
 
@@ -250,7 +253,40 @@ Frame render(const std::vector<Record>& pb, const World& world, Stats* stats) {
     return frame;
 }
 
+void into_texture(const Frame& frame, World& world, const Texture& target) {
+    int w = 1 << target.nu, h = 1 << target.nv;
+    if (world.mem.size() < target.base + size_t(w * h)) world.mem.resize(target.base + size_t(w * h));
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            world.mem[target.base + place_in(std::min(target.nu, target.nv), uint32_t(x), uint32_t(y))] = frame[size_t(y * SCREEN_W + x)];
+}
+
+Frame immediate_frame(const std::vector<Record>& pb, const World& world);
+
+}  // namespace
+
+void draw_into(const std::vector<Record>& pb, World& world, const Texture& target, Stats* stats) {
+    int w = 1 << target.nu, h = 1 << target.nv;
+    into_texture(render_tiles(pb, world, stats, (w + TILE - 1) / TILE, (h + TILE - 1) / TILE), world, target);
+}
+
+Frame render(const std::vector<Record>& pb, const World& world, Stats* stats) {
+    if (world.before.empty()) return render_tiles(pb, world, stats, TILES_X, TILES_Y);
+    World w = world;
+    for (const Pass& pass : world.before) draw_into(pass.records, w, pass.target, nullptr);
+    return render_tiles(pb, w, stats, TILES_X, TILES_Y);
+}
+
 Frame immediate(const std::vector<Record>& pb, const World& world) {
+    if (world.before.empty()) return immediate_frame(pb, world);
+    World w = world;
+    for (const Pass& pass : world.before) into_texture(immediate_frame(pass.records, w), w, pass.target);
+    return immediate_frame(pb, w);
+}
+
+namespace {
+
+Frame immediate_frame(const std::vector<Record>& pb, const World& world) {
     Frame frame(SCREEN_W * SCREEN_H, world.background);
     std::vector<uint16_t> depth(SCREEN_W * SCREEN_H, DEPTH_FAR);
     for (const Record& r : pb) {
@@ -274,5 +310,7 @@ Frame immediate(const std::vector<Record>& pb, const World& world) {
     }
     return frame;
 }
+
+}  // namespace
 
 }  // namespace pvr

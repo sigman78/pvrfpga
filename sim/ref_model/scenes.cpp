@@ -371,7 +371,7 @@ V3 rotate(V3 p, double ax, double ay, double az) {
     return {x, y, z};
 }
 
-std::vector<Record> scene_demo(unsigned tick_number, World& world) {
+std::vector<Record> demo(unsigned tick_number, World& world, bool live) {
     const double tick = tick_number;
     const double NEAR = 1.0, FAR_PLANE = 30.0, FOCAL = 520.0;   // the camera: at the origin, looking along +z
     const V3 LAMP = {-3.0, 4.0, 1.5};                           // up and to the left, a little in front of the solids
@@ -396,6 +396,63 @@ std::vector<Record> scene_demo(unsigned tick_number, World& world) {
     world.fog_colour = world.background = rgb565(16, 24, 56);
     for (int n = 0; n < 64; n++)
         world.fog[size_t(n)] = uint8_t(std::lround(255 * std::clamp((distance_at(1024.0 * n) - 7.5) / (20 - 7.5), 0.0, 1.0)));
+
+    if (live) {
+        // The crate shows no picture from the PC but one drawn into its
+        // texture before the frame (the sibling's draw_live): a turning
+        // triangle in three colours on a ground from dark blue to violet.
+        // Then the texture's smaller copies, each drawn from the one before:
+        // a rectangle in which every pixel's centre is where four texels of
+        // that one meet, which with filtering is their mean.
+        const Texture tex = look[0].tex;
+        const double size = TEX;
+        Material paint;
+        paint.depth_test = paint.depth_write = false;
+        paint.clip_w = paint.clip_h = TEX;
+        Pass first{{}, {tex.base, tex.nu, tex.nv, false}};
+        submit(first.records, {0, 0, 0, 10, 20, 70}, {size, 0, 0, 60, 20, 90}, {0, size, 0, 20, 40, 110}, false, paint);
+        submit(first.records, {size, 0, 0, 60, 20, 90}, {size, size, 0, 110, 40, 120}, {0, size, 0, 20, 40, 110}, false, paint);
+        Point turning[3];
+        const double colours[3][3] = {{255, 70, 40}, {70, 255, 90}, {70, 130, 255}};
+        for (int k = 0; k < 3; k++)
+            turning[k] = {size / 2 + 0.45 * size * std::cos(tick * 0.05 + k * 2.0944), size / 2 + 0.45 * size * std::sin(tick * 0.05 + k * 2.0944),
+                          0, colours[k][0], colours[k][1], colours[k][2]};
+        submit(first.records, turning[0], turning[1], turning[2], false, paint);
+        world.before.push_back(first);
+        auto copies = [&](const Texture& tex) {
+            for (int level = 1; level <= tex.last_level(); level++) {
+                int tu = std::max(tex.nu - level, 0), tv = std::max(tex.nv - level, 0);
+                Material copy = paint;
+                copy.texture = true;
+                copy.tex = tex;                 // the texture, and of it the copy before
+                copy.level = level - 1;
+                copy.two_levels = copy.dither = false;
+                copy.clip_w = 1 << tu, copy.clip_h = 1 << tv;
+                const double w = 1 << tu, h = 1 << tv, sw = 1 << tex.nu, sh = 1 << tex.nv;   // u, v in the texture's own texels
+                Pass pass{{}, {tex.base + level_start(tex.nu, tex.nv, level), tu, tv, false}};
+                Point a{0, 0, 0}, b{w, 0, 0}, c{w, h, 0}, d{0, h, 0};
+                b.u = sw, c.u = sw, c.v = sh, d.v = sh;
+                submit(pass.records, a, b, d, false, copy);
+                submit(pass.records, b, c, d, false, copy);
+                world.before.push_back(pass);
+            }
+        };
+        copies(tex);
+        // And the band at the back, 128 x 16: stripes that lean, moving along.
+        const Texture band = look[4].tex;
+        Material ink = paint;
+        ink.clip_w = 128, ink.clip_h = 16;
+        Pass second{{}, {band.base, band.nu, band.nv, false}};
+        submit(second.records, {0, 0, 0, 240, 240, 220}, {128, 0, 0, 240, 240, 220}, {128, 16, 0, 200, 200, 230}, false, ink);
+        submit(second.records, {0, 0, 0, 240, 240, 220}, {128, 16, 0, 200, 200, 230}, {0, 16, 0, 200, 200, 230}, false, ink);
+        for (int k = 0; k < 8; k++) {
+            double x = std::fmod(16.0 * k + tick * 0.3, 128.0);
+            double r = 60 + 25 * k, g = 250 - 25 * k, bl = (k & 1) ? 230 : 60;
+            submit(second.records, {x, 1, 0, r, g, bl}, {x + 9, 8, 0, r, g, bl}, {x, 15, 0, r, g, bl}, false, ink);
+        }
+        world.before.push_back(second);
+        copies(band);
+    }
 
     std::vector<Record> pb;
     // u and v moved by whole textures to around 0, where they are most precise.
@@ -479,6 +536,9 @@ std::vector<Record> scene_demo(unsigned tick_number, World& world) {
     return pb;
 }
 
+std::vector<Record> scene_demo(unsigned tick, World& world) { return demo(tick, world, false); }
+std::vector<Record> scene_live(unsigned tick, World& world) { return demo(tick, world, true); }
+
 }  // namespace
 
 const std::vector<Scene>& scenes() {
@@ -494,6 +554,8 @@ const std::vector<Scene>& scenes() {
         {"switches", "the town under a sky without depth write, marks, and panels without depth test", scene_switches},
         {"demo", "the Voodoo-class project's demo at 640x480: textured solids turning over a floor, in fog; the seed is the frame",
          scene_demo},
+        {"live", "the demo with a picture on the crate that is drawn into its texture before every frame, its smaller copies too",
+         scene_live},
     };
     return all;
 }

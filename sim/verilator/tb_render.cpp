@@ -105,27 +105,71 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     }
     auto& mem = b.mem();
     for (size_t a = 0; a < world.mem.size(); a++) mem[a] = world.mem[a];
-    for (size_t n = 0; n < pb.size(); n++) {
-        for (int i = 0; i < 16; i++) {
-            mem[GEOM_BASE + 32 * n + 2 * i] = uint16_t(pb[n].f[i]);
-            mem[GEOM_BASE + 32 * n + 2 * i + 1] = uint16_t(pb[n].f[i] >> 16);
+    auto records = [&](const std::vector<Record>& list) {
+        for (size_t n = 0; n < list.size(); n++) {
+            for (int i = 0; i < 16; i++) {
+                mem[GEOM_BASE + 32 * n + 2 * i] = uint16_t(list[n].f[i]);
+                mem[GEOM_BASE + 32 * n + 2 * i + 1] = uint16_t(list[n].f[i] >> 16);
+            }
+            for (int i = 0; i < 32; i++) {
+                mem[SHADE_BASE + 64 * n + 2 * i] = uint16_t(list[n].g[i]);
+                mem[SHADE_BASE + 64 * n + 2 * i + 1] = uint16_t(list[n].g[i] >> 16);
+            }
         }
-        for (int i = 0; i < 32; i++) {
-            mem[SHADE_BASE + 64 * n + 2 * i] = uint16_t(pb[n].g[i]);
-            mem[SHADE_BASE + 64 * n + 2 * i + 1] = uint16_t(pb[n].g[i] >> 16);
-        }
-    }
-    for (int y = 0; y < SCREEN_H; y++)
-        for (int x = 0; x < SCREEN_W; x++) mem[FB_BASE + STRIDE * y + x] = 0xDEAD;   // no colour of any scene's
-
-    b.write(0x04, uint32_t(pb.size()));
+        b.write(0x04, uint32_t(list.size()));
+    };
     b.write(0x08, GEOM_BASE);
     b.write(0x0C, SHADE_BASE);
     b.write(0x10, LIST_BASE);
-    b.write(0x14, FB_BASE);
     b.write(0x18, world.background);
     b.write(0x1C, world.fog_colour);
     for (unsigned i = 0; i < 64; i++) b.write(0x20, i << 8 | world.fog[i]);
+
+    // What is drawn into textures before the frame: each a frame of its own
+    // for the hardware, and the texture in the memory must then be the model's.
+    World drawn = world;
+    bool passes_ok = true;
+    uint64_t pass_clocks = 0;
+    for (size_t k = 0; k < world.before.size(); k++) {
+        const Pass& pass = world.before[k];
+        Stats ps;
+        draw_into(pass.records, drawn, pass.target, &ps);
+        records(pass.records);
+        b.write(0x14, pass.target.base);
+        b.write(0x44, 0x100 | uint32_t(pass.target.nv) << 4 | uint32_t(pass.target.nu));
+        uint32_t q0 = b.read(0x34), r0 = b.read(0x38);
+        b.write(0x00, 3);
+        uint64_t limit = b.clock + 2'000'000;
+        b.tick();
+        while (b.dut->busy && b.clock < limit) b.tick();
+        if (b.dut->busy) {
+            std::printf("%s: pass %zu did not finish\n", name.c_str(), k);
+            return false;
+        }
+        pass_clocks += b.read(0x24);
+        for (int i = 0; i < 100; i++) b.tick();   // the last words are on their way through the controller
+        long wrong = 0;
+        size_t words = size_t(1) << (pass.target.nu + pass.target.nv);
+        for (size_t a = 0; a < words; a++) {
+            if (mem[pass.target.base + a] == drawn.mem[pass.target.base + a]) continue;
+            if (wrong++ < 4) std::printf("    word %zu: %04x, the model %04x\n", a, unsigned(mem[pass.target.base + a]), unsigned(drawn.mem[pass.target.base + a]));
+        }
+        uint32_t q = b.read(0x34) - q0, r = b.read(0x38) - r0;
+        if (wrong || q != ps.hsr.quads || r != ps.shade.hw_fetches || b.read(0x30)) {
+            std::printf("%s: pass %zu into the texture at %06x, %d x %d: %ld of %zu words differ; quads %u (the model %llu), "
+                        "second records %u (the model %llu)\n", name.c_str(), k, pass.target.base, 1 << pass.target.nu,
+                        1 << pass.target.nv, wrong, words, q, (unsigned long long)ps.hsr.quads, r, (unsigned long long)ps.shade.hw_fetches);
+            passes_ok = false;
+        }
+    }
+    // (Nothing else of the memory may have changed: the textures are compared whole.)
+    for (size_t a = 0; a < world.mem.size(); a++) passes_ok &= mem[a] == drawn.mem[a];
+    b.write(0x44, 0);
+    records(pb);
+    for (int y = 0; y < SCREEN_H; y++)
+        for (int x = 0; x < SCREEN_W; x++) mem[FB_BASE + STRIDE * y + x] = 0xDEAD;   // no colour of any scene's
+
+    b.write(0x14, FB_BASE);
     uint32_t quads0 = b.read(0x34), records0 = b.read(0x38);
     b.write(0x00, 3);   // draw, and forget the textures of the scene before
     uint64_t limit = b.clock + 8'000'000;
@@ -167,7 +211,7 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     }
 
     uint32_t clocks = b.read(0x24), bin = b.read(0x28), worst = b.read(0x2C), dropped = b.read(0x30);
-    uint32_t quads = b.read(0x34) - quads0, records = b.read(0x38) - records0, blocks = b.read(0x3C);   // counted from the forgetting
+    uint32_t quads = b.read(0x34) - quads0, fetched = b.read(0x38) - records0, blocks = b.read(0x3C);   // counted from the forgetting
     uint32_t over = b.read(0x40);
     std::printf("%s (seed %u): %zu triangles; %s", name.c_str(), seed, pb.size(), differ ? "DIFFERS" : "the model's picture");
     if (differ) std::printf(": %ld pixels, the first at %d,%d (%04x, the model %04x)", differ, first_x, first_y,
@@ -190,9 +234,12 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     std::printf("\n  clocks %u (%.1f frames a second at 83.3 MHz, %.1f at 100): Pass 1 %u, a tile %.0f on average, %u the longest, %u of 300 over 5,600\n",
                 clocks, 5e8 / 6 / clocks, 1e8 / clocks, bin, (clocks - bin) / 300.0, worst, over);
     std::printf("  quads %u (the model %llu), second records fetched %u (the model %llu), texture blocks %u, list entries dropped %u\n", quads,
-                (unsigned long long)stats.hsr.quads, records, (unsigned long long)stats.shade.hw_fetches, blocks, dropped);
+                (unsigned long long)stats.hsr.quads, fetched, (unsigned long long)stats.shade.hw_fetches, blocks, dropped);
     std::fflush(stdout);
-    bool ok = !differ && quads == stats.hsr.quads && records == stats.shade.hw_fetches && dropped == 0;
+    if (!world.before.empty())
+        std::printf("  before it %zu passes into textures: %llu clocks; %s\n", world.before.size(), (unsigned long long)pass_clocks,
+                    passes_ok ? "the textures are the model's" : "NOT the model's");
+    bool ok = !differ && passes_ok && quads == stats.hsr.quads && fetched == stats.shade.hw_fetches && dropped == 0;
     if (b.dut->model_errors) {
         std::printf("  the SDRAM model counted %u broken rules\n", b.dut->model_errors);
         ok = false;

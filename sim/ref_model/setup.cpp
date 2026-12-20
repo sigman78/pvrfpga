@@ -1,5 +1,7 @@
 #include "setup.hpp"
 
+#include <stdexcept>
+
 #include <algorithm>
 #include <cmath>
 
@@ -35,8 +37,8 @@ std::optional<Record> setup(Corner c0, Corner c1, Corner c2, bool translucent, c
     // between the smallest and the largest corner coordinate.
     int xlo = std::min({c0.x, c1.x, c2.x}), xhi = std::max({c0.x, c1.x, c2.x});
     int ylo = std::min({c0.y, c1.y, c2.y}), yhi = std::max({c0.y, c1.y, c2.y});
-    int xmin = std::max(ceil16(xlo - 8), 0), xmax = std::min(floor16(xhi - 8), SCREEN_W - 1);
-    int ymin = std::max(ceil16(ylo - 8), 0), ymax = std::min(floor16(yhi - 8), SCREEN_H - 1);
+    int xmin = std::max(ceil16(xlo - 8), 0), xmax = std::min(floor16(xhi - 8), material.clip_w - 1);
+    int ymin = std::max(ceil16(ylo - 8), 0), ymax = std::min(floor16(yhi - 8), material.clip_h - 1);
     if (xmin > xmax || ymin > ymax) return std::nullopt;
 
     Record r;
@@ -116,6 +118,8 @@ std::optional<Record> setup(Corner c0, Corner c1, Corner c2, bool translucent, c
             double level = std::log2(most) + material.mip_bias + 0.5 - 0.086;
             base = int(std::clamp(std::round(16 * level - 32 * (31 - std::log2(qm))), -32768.0, 32767.0));
         }
+        if (material.level >= 0) base = 16 * material.level;   // Q is 2^31 all over: the level is the word / 16
+        if (material.tex.base % 64) throw std::invalid_argument("a texture's address is a multiple of 64");
         mode |= uint32_t(base) & 0xFFFF;
         mode |= 1u << 16 | uint32_t(material.filter) << 17 | uint32_t(material.mip) << 18 |
                 uint32_t(material.two_levels) << 19 | uint32_t(material.tex.levels) << 22;
@@ -202,9 +206,10 @@ int submit(std::vector<Record>& out, Point p0, Point p1, Point p2, bool transluc
         };
     };
     cut([](Point p) { return p.x >= 0; }, at_x(0));
-    cut([](Point p) { return p.x <= SCREEN_W; }, at_x(SCREEN_W));
+    const double cw = material.clip_w, ch = material.clip_h;
+    cut([cw](Point p) { return p.x <= cw; }, at_x(cw));
     cut([](Point p) { return p.y >= 0; }, at_y(0));
-    cut([](Point p) { return p.y <= SCREEN_H; }, at_y(SCREEN_H));
+    cut([ch](Point p) { return p.y <= ch; }, at_y(ch));
     if (poly.size() < 3) return 0;
 
     auto corner = [](Point p) {

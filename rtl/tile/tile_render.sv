@@ -43,6 +43,11 @@
 //   3C  TEX_BLOCKS    blocks of texture fetched
 //   40  OVER        read only, of the last frame: tiles that took more than
 //                   BUDGET clocks
+//   44  TARGET      [8] the frame is drawn into a texture: 2^[3:0] pixels wide
+//                   and 2^[7:4] high (each up to 256), at FB_BASE, in a
+//                   texture's order (the two coordinates' bits taking turns
+//                   for as many as the shorter side has, the longer side's
+//                   others above). Only the tiles it covers are drawn.
 //
 // Translucent triangles (a bit of the record) are drawn as opaque ones.
 module tile_render #(
@@ -96,6 +101,8 @@ module tile_render #(
     logic [11:0]   triangles;
     logic [AW-1:0] geom_base, shade_base, list_base, fb_base;
     logic [15:0]   background, fog_color;
+    logic          target_on;
+    logic [3:0]    target_nu, target_nv;
     logic [31:0]   clocks, bin_clocks, tile_clocks, over;
     logic [31:0]   frame_timer, tile_timer;
     logic [15:0]   dropped;
@@ -135,6 +142,7 @@ module tile_render #(
             8'h38:   bus_rdata = records;
             8'h3C:   bus_rdata = tex_blocks;
             8'h40:   bus_rdata = over;
+            8'h44:   bus_rdata = 32'({target_on, target_nv, target_nu});
             default: bus_rdata = 32'd0;
         endcase
     end
@@ -149,11 +157,13 @@ module tile_render #(
                 8'h14:   fb_base    <= bus_wdata[AW-1:0];
                 8'h18:   background <= bus_wdata[15:0];
                 8'h1C:   fog_color  <= bus_wdata[15:0];
+                8'h44:   {target_on, target_nv, target_nu} <= bus_wdata[8:0];
                 default: ;
             endcase
         end
         if (rst) begin
             triangles  <= 12'd0;
+            target_on  <= 1'b0;
             geom_base  <= AW'('h200000);
             shade_base <= AW'('h300000);
             list_base  <= AW'('h100000);
@@ -364,9 +374,13 @@ module tile_render #(
     // the tile before is done; the passes go on to the next tile at once.
     logic [15:0] colours [2048];
     logic [15:0] colour_q;
+    logic [15:0] colour_1;
     logic        fill_half;        // the half Pass 2B fills
     logic        fl_start;         // one clock: flush the half just filled, the tile at tx, ty
     logic        fl_run, fl_half;
+    // The last tile across and down: of the screen, or of the texture drawn into.
+    wire [4:0]   last_tx = !target_on ? 5'd19 : (target_nu > 4'd5) ? 5'((8'd1 << (target_nu - 4'd5)) - 8'd1) : 5'd0;
+    wire [3:0]   last_ty = !target_on ? 4'd14 : (target_nv > 4'd5) ? 4'((8'd1 << (target_nv - 4'd5)) - 8'd1) : 4'd0;
     logic [4:0]  fl_tx;
     logic [3:0]  fl_ty;
     logic [10:0] fl_next;          // the next colour to read
@@ -377,18 +391,38 @@ module tile_render #(
 
     always_ff @(posedge clk) begin
         if (out_valid) colours[{fill_half, out_id}] <= out_color;
-        if (fl_go)     colour_q <= colours[{fl_half, fl_next[9:0]}];
+        if (fl_go)     colour_1 <= colours[{fl_half, fl_next[9:0]}];
     end
 
+    // Where a colour goes: on the screen line after line, in a texture by
+    // the texture's order, and nowhere if it is outside the texture.
     wire [8:0] line   = {fl_ty, fl_next[9:5]};
     wire [9:0] column = {fl_tx, fl_next[4:0]};
+    wire [3:0] turns  = (target_nu < target_nv) ? target_nu : target_nv;
+    logic [15:0] taking_turns, place;
+    logic [7:0]  longer;
+    always_comb begin
+        for (int i = 0; i < 8; i++) begin
+            taking_turns[2 * i]     = column[i];
+            taking_turns[2 * i + 1] = line[i];
+        end
+        longer = (column[7:0] | line[7:0]) >> turns;
+        place  = (taking_turns & ~(16'hFFFF << (2 * turns))) | (16'(longer) << (2 * turns));
+    end
+    wire in_target = (column >> target_nu) == '0 && (line >> target_nv) == '0;
+
+    logic                     s1_valid;         // a stage between: the place, then the address
+    logic [9+STRIDE_BITS-1:0] s1_place;
 
     always_ff @(posedge clk) begin
         if (fl_go) begin
-            fl_valid <= !fl_next[10];
-            fl_addr  <= fb_base + AW'({line, STRIDE_BITS'(0)}) + AW'(column);
+            s1_valid <= !fl_next[10] && (!target_on || in_target);
+            s1_place <= target_on ? (9 + STRIDE_BITS)'(place) : {line, STRIDE_BITS'(0)} + (9 + STRIDE_BITS)'(column);
             if (!fl_next[10]) fl_next <= fl_next + 11'd1;
-            else              fl_run  <= 1'b0;       // the last word has been taken
+            fl_valid <= s1_valid;
+            fl_addr  <= fb_base + AW'(s1_place);
+            colour_q <= colour_1;
+            if (fl_next[10] && !s1_valid) fl_run <= 1'b0;      // the last word has been taken
         end
         if (fl_start) begin
             fl_run  <= 1'b1;
@@ -400,6 +434,7 @@ module tile_render #(
         if (rst) begin
             fl_run   <= 1'b0;
             fl_valid <= 1'b0;
+            s1_valid <= 1'b0;
         end
     end
 
@@ -413,7 +448,7 @@ module tile_render #(
         .out_ready(fl_req_ready)
     );
 
-    assign flushing = fl_start || fl_run || fl_valid || fl_req_valid;
+    assign flushing = fl_start || fl_run || s1_valid || fl_valid || fl_req_valid;
 
     // ---- the memory port: whose turn it is ---------------------------------------------
     // The passes' requests go through a register stage (both ways) before
@@ -510,12 +545,13 @@ module tile_render #(
                 fill_half <= !fill_half;
                 if (tile_timer > tile_clocks)    tile_clocks <= tile_timer;
                 if (tile_timer > 32'(BUDGET))    over <= over + 32'd1;
-                tile <= tile + 9'd1;
-                if (tx != 5'd19) begin
+                if (tx != last_tx) begin
                     tx    <= tx + 5'd1;
+                    tile  <= tile + 9'd1;
                     state <= S_COUNT;
-                end else if (ty != 4'd14) begin
+                end else if (ty != last_ty) begin
                     tx    <= 5'd0;
+                    tile  <= tile + 9'd20 - 9'(last_tx);   // the lists are 20 tiles a row, whatever is drawn
                     ty    <= ty + 4'd1;
                     state <= S_COUNT;
                 end else begin

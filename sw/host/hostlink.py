@@ -79,6 +79,7 @@ PVR_QUADS = 0x0434
 PVR_RECORDS = 0x0438
 PVR_TEX_BLOCKS = 0x043C
 PVR_OVER = 0x0440
+PVR_TARGET = 0x0444        # [8] draw into a texture at FB_BASE, 2^[3:0] wide, 2^[7:4] high
 # Where a scene goes in the memory (as in sim/verilator/tb_render.cpp):
 # textures from word 0, then the framebuffer, the tiles' lists, the records.
 SCENE_FB, SCENE_LISTS, SCENE_GEOM, SCENE_SHADE = 0x080000, 0x100000, 0x200000, 0x300000
@@ -509,11 +510,11 @@ class SceneFile:
 
     def __init__(self, path):
         data = open(path, "rb").read()
-        if data[:4] != b"PVRS" or struct.unpack_from("<I", data, 4)[0] != 1:
-            raise HostLinkError(f"{path} is no scene file of version 1")
+        if data[:4] != b"PVRS" or struct.unpack_from("<I", data, 4)[0] != 2:
+            raise HostLinkError(f"{path} is no scene file of version 2")
         (self.triangles, self.background, self.fog_colour, self.quads, self.records,
-         texture_words) = struct.unpack_from("<6I", data, 8)
-        at = 32
+         texture_words, passes) = struct.unpack_from("<7I", data, 8)
+        at = 36
         self.fog = list(data[at : at + 64])
         at += 64
 
@@ -527,6 +528,14 @@ class SceneFile:
         self.geometry = words(32 * self.triangles)
         self.shading = words(64 * self.triangles)
         self.picture = words(SCREEN_W * SCREEN_H)
+        # What is drawn into textures before the frame:
+        # (address, log2 width, log2 height, triangles, quads, records, first records, second records)
+        self.passes = []
+        for _ in range(passes):
+            head = struct.unpack_from("<6I", data, at)
+            at += 24
+            self.passes.append(head + (words(32 * head[3]), words(64 * head[3])))
+        self.textures_after = words(texture_words)
         if at != len(data):
             raise HostLinkError(f"{path}: {len(data) - at} bytes too many")
         if texture_words > SCENE_FB:
@@ -550,21 +559,51 @@ def cmd_render(link, args):
     started = time.perf_counter()
     if scene.textures:
         link.mem_write(0, scene.textures)
-    link.mem_write(SCENE_GEOM, scene.geometry)
-    link.mem_write(SCENE_SHADE, scene.shading)
-    link.write_many([(PVR_TRIANGLES, scene.triangles), (PVR_GEOM_BASE, SCENE_GEOM), (PVR_SHADE_BASE, SCENE_SHADE),
-                     (PVR_LIST_BASE, SCENE_LISTS), (PVR_FB_BASE, SCENE_FB), (PVR_BACKGROUND, scene.background),
+    link.write_many([(PVR_GEOM_BASE, SCENE_GEOM), (PVR_SHADE_BASE, SCENE_SHADE),
+                     (PVR_LIST_BASE, SCENE_LISTS), (PVR_BACKGROUND, scene.background),
                      (PVR_FOG_COLOR, scene.fog_colour)]
                     + [(PVR_FOG_TABLE, i << 8 | v) for i, v in enumerate(scene.fog)])
-    if link.read(PVR_TRIANGLES) != scene.triangles:
+    if link.read(PVR_LIST_BASE) != SCENE_LISTS:
         print("this bitstream has no tile renderer (its register does not keep a value)")
         return 1
+    failed = False
+    if scene.passes:
+        # Into textures first: each pass a frame of its own, with a texture as its target.
+        link.write(PVR_TARGET, 0x100)
+        if not link.read(PVR_TARGET) & 0x100:
+            print("this bitstream's renderer cannot draw into a texture")
+            return 1
+        pass_clocks = 0
+        for n, (base, nu, nv, triangles, quads, records, first, second) in enumerate(scene.passes):
+            link.mem_write(SCENE_GEOM, first)
+            link.mem_write(SCENE_SHADE, second)
+            quads0, records0 = link.read_many([PVR_QUADS, PVR_RECORDS])
+            link.write_many([(PVR_TRIANGLES, triangles), (PVR_FB_BASE, base), (PVR_TARGET, 0x100 | nv << 4 | nu), (PVR_CTRL, 3)])
+            deadline = time.monotonic() + 5.0
+            while link.read(PVR_CTRL) & 1:
+                if time.monotonic() > deadline:
+                    print(f"pass {n} did not finish in 5 s")
+                    return 1
+            clocks, got_quads, got_records, dropped = link.read_many([PVR_CLOCKS, PVR_QUADS, PVR_RECORDS, PVR_DROPPED])
+            pass_clocks += clocks
+            if (got_quads - quads0) & 0xFFFFFFFF != quads or (got_records - records0) & 0xFFFFFFFF != records or dropped:
+                print(f"pass {n}: the counters are not the model's")
+                failed = True
+        got = link.mem_read(0, len(scene.textures))
+        wrong = sum(1 for a, b in zip(got, scene.textures_after) if a != b)
+        changed = sum(1 for a, b in zip(scene.textures, scene.textures_after) if a != b)
+        print(f"{len(scene.passes)} passes into textures: {pass_clocks} clocks; of {len(got)} texture words {changed} were to change, "
+              + ("all are the model's" if not wrong else f"{wrong} DIFFER from the model's"))
+        failed |= bool(wrong)
+    link.write(PVR_TARGET, 0)
+    link.mem_write(SCENE_GEOM, scene.geometry)
+    link.mem_write(SCENE_SHADE, scene.shading)
+    link.write_many([(PVR_TRIANGLES, scene.triangles), (PVR_FB_BASE, SCENE_FB)])
     print(f"{args.scene}: {scene.triangles} triangles, {len(scene.textures)} texture words, "
           f"loaded in {time.perf_counter() - started:.2f} s")
     link.fb_show(SCENE_FB)
     link.write(FB_STATUS, 1)
 
-    failed = False
     for frame in range(args.frames):
         if args.check and frame == 0:
             # A colour no scene has, so that a pixel never written shows.

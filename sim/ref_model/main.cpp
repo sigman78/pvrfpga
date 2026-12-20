@@ -107,12 +107,16 @@ int run(const Scene& scene, unsigned seed, const std::string& out) {
 }
 
 // The scene for the board. All numbers little-endian:
-//   "PVRS", u32 version (1)
-//   u32 triangles, background, fog colour, quads, second records fetched, texture words
+//   "PVRS", u32 version (2)
+//   u32 triangles, background, fog colour, quads, second records fetched, texture words,
+//       passes into textures before the frame
 //   64 bytes: the fog table
 //   u16 x texture words: memory from word 0
 //   u16 x 32 a triangle: first records;  u16 x 64 a triangle: second records
 //   u16 x 640 x 480: the picture
+//   for each pass: u32 the texture's address, log2 of its width, of its height, triangles,
+//                  quads, second records fetched; then its records as above
+//   u16 x texture words: the memory from word 0 after the passes
 int export_scene(const Scene& scene, unsigned seed, const std::string& path) {
     World world;
     auto pb = scene.make(seed, world);
@@ -122,20 +126,33 @@ int export_scene(const Scene& scene, unsigned seed, const std::string& path) {
     auto u32 = [&](uint32_t v) { out.put(char(v)).put(char(v >> 8)).put(char(v >> 16)).put(char(v >> 24)); };
     auto u16 = [&](uint32_t v) { out.put(char(v)).put(char(v >> 8)); };
     out << "PVRS";
-    u32(1);
+    u32(2);
     u32(uint32_t(pb.size()));
     u32(world.background);
     u32(world.fog_colour);
     u32(uint32_t(s.hsr.quads));
     u32(uint32_t(s.shade.hw_fetches));
     u32(uint32_t(world.mem.size()));
+    u32(uint32_t(world.before.size()));
     for (int i = 0; i < 64; i++) out.put(char(world.fog[i]));
     for (uint16_t w : world.mem) u16(w);
-    for (const Record& r : pb)
-        for (int i = 0; i < 16; i++) u16(r.f[i]), u16(r.f[i] >> 16);
-    for (const Record& r : pb)
-        for (int i = 0; i < 32; i++) u16(r.g[i]), u16(r.g[i] >> 16);
+    auto records = [&](const std::vector<Record>& list) {
+        for (const Record& r : list)
+            for (int i = 0; i < 16; i++) u16(r.f[i]), u16(r.f[i] >> 16);
+        for (const Record& r : list)
+            for (int i = 0; i < 32; i++) u16(r.g[i]), u16(r.g[i] >> 16);
+    };
+    records(pb);
     for (uint16_t c : frame) u16(c);
+    World drawn = world;
+    for (const Pass& pass : world.before) {
+        Stats ps;
+        draw_into(pass.records, drawn, pass.target, &ps);
+        u32(pass.target.base), u32(uint32_t(pass.target.nu)), u32(uint32_t(pass.target.nv)), u32(uint32_t(pass.records.size()));
+        u32(uint32_t(ps.hsr.quads)), u32(uint32_t(ps.shade.hw_fetches));
+        records(pass.records);
+    }
+    for (size_t a = 0; a < world.mem.size(); a++) u16(drawn.mem[a]);
     std::printf("%s (seed %u): %zu triangles, %zu texture words, to %s\n", scene.name.c_str(), seed, pb.size(),
                 world.mem.size(), path.c_str());
     return out ? 0 : 1;
