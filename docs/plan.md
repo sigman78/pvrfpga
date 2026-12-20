@@ -113,6 +113,30 @@ Flush (2C) first, with a test pattern in the colour memory: it is the smallest p
 the first tile-shaped thing on the screen. Then 2A, the binner, 2B without textures, the
 texture unit, the translucent pass, and the sequencer that runs tiles through them.
 
+## Against the Voodoo-class project's rasteriser (the goal of 2026-12-20)
+
+"Reasonable rasterisation parity", triangle submission set aside (batches from the board's
+memory instead). Feature by feature, as its README and mode word list them:
+
+| the sibling's | here | checked |
+|---|---|---|
+| depth buffer, nearer wins | Pass 2A, 16 bits | every scene, bench and board |
+| depth test off, depth write off (mode bits 0, 1) | record bits 30, 29; a pixel keeps the depth that shows beside the depth that is tested | scene `switches` |
+| one colour, or a colour a corner (bit 2) | colour planes in the second record | all scenes |
+| dither (bit 3) | the same arithmetic | `town`, `demo` |
+| texture, sides any powers of two to 256 (bit 4) | the same order of texels, the same cache | `town` (64, 32, 128x16), `demo` |
+| filter (bit 5) | the sibling's stages | `town`, `demo`, 10,786 recorded pixels |
+| perspective, or not (bit 6) | S, T, Q planes; not: Q the same at all corners | `town`, `demo`; `live`'s copies without |
+| MIP levels (bit 7), a mix of two (bit 10), bias, a named level | the same level arithmetic | `town`, `demo`, `live` |
+| fog, table of 64 (bit 9) | the same | `town`, `demo` |
+| drawing into a texture, its copies drawn from it (bit 8) | register TARGET, passes | `live` |
+| its demo: 320x240, 59.5 frames a second | 640x480, 59.5 frames a second | on the board, 3,600 frames |
+| corners or values worked out in the FPGA (bits 11, 12) | not here: records come from the PC, a frame's worth at a time | set aside by the user |
+| 2D fills, outlines, copies (`rtl/blit/`) | not here: not the rasteriser | - |
+
+Not the sibling's and still open here: translucent triangles (drawn as opaque), two
+framebuffers swapped by the hardware (the PC swaps), 100 MHz.
+
 ## Tooling
 
 As the sibling: yosys with the `slang` frontend, nextpnr-ecp5, Verilator, cocotb under pytest,
