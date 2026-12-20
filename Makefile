@@ -42,7 +42,7 @@ SEED ?= 7
 # How many lint runs, test files and formal jobs to run side by side.
 JOBS ?= $(shell nproc)
 
-.PHONY: help bootstrap docs lint synth pnr seeds bit prog flash sim view test formal check clean
+.PHONY: help bootstrap docs lint synth pnr seeds bit prog flash sim view ref test formal check clean
 
 # A recipe that fails leaves no target behind. Without this, place and route
 # that misses the clock frequency still writes its result, and the next
@@ -51,7 +51,8 @@ JOBS ?= $(shell nproc)
 
 help:
 	@echo "setup:   bootstrap  docs (vendor PDFs into docs/vendor/)"
-	@echo "checks:  lint  sim  test  formal  check (= all four); run side by side, JOBS=N to limit"
+	@echo "checks:  lint  sim  ref  test  formal  check (= all five); run side by side, JOBS=N to limit"
+	@echo "         ref builds the reference model (build/ref/pvr_ref) and runs its own checks"
 	@echo "         test and formal pass over what has not changed since it passed; FRESH=1 runs all"
 	@echo "view:    live window showing the simulated video output (needs libsdl2-dev)"
 	@echo "build:   synth  pnr  bit;  seeds (place with 8 seeds, print each one's worst path)"
@@ -138,7 +139,20 @@ formal:
 	@$(MAKE) -s -k -j $(JOBS) $(if $(FRESH),-B) $(FORMAL_OK)
 	@echo "formal: pass, $(words $(SBY)) job files; run now: $$(sort $(BUILD)/formal/ran | xargs echo | sed 's/^$$/none (nothing they read has changed)/')"
 
-check: lint sim test formal
+# The reference model of the renderer (sim/ref_model/): built with the host's
+# compiler, then its own checks. `build/ref/pvr_ref list` shows its scenes,
+# `build/ref/pvr_ref run boxes -o boxes.ppm` draws one and prints what it cost.
+REF_SRC := $(sort $(wildcard sim/ref_model/*.cpp))
+REF_HDR := $(sort $(wildcard sim/ref_model/*.hpp))
+
+$(BUILD)/ref/pvr_ref: $(REF_SRC) $(REF_HDR)
+	@mkdir -p $(dir $@)
+	$(CXX) -std=c++20 -O2 -Wall -Wextra -Wpedantic -o $@ $(REF_SRC)
+
+ref: $(BUILD)/ref/pvr_ref
+	$< test
+
+check: lint sim ref test formal
 
 # --- bitstream ----------------------------------------------------------------
 

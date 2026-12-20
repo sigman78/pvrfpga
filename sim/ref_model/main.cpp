@@ -1,0 +1,104 @@
+// The reference model's command line.
+//
+//   pvr_ref list                         the scenes
+//   pvr_ref run SCENE [-s SEED] [-o FILE.ppm]
+//                                        draws the scene, prints what it cost
+//   pvr_ref test                         the model's own checks (test.cpp)
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <numeric>
+#include <string>
+
+#include "pipeline.hpp"
+#include "scenes.hpp"
+
+int run_tests();
+
+namespace {
+
+using namespace pvr;
+
+const uint16_t rgb565_background = 0x10A4;   // dark blue-grey
+
+void write_ppm(const std::string& path, const Frame& frame) {
+    std::ofstream out(path, std::ios::binary);
+    out << "P6\n" << SCREEN_W << " " << SCREEN_H << "\n255\n";
+    for (uint16_t c : frame) {
+        int r = c >> 11, g = (c >> 5) & 0x3F, b = c & 0x1F;
+        const char rgb[3] = {char(r << 3 | r >> 2), char(g << 2 | g >> 4), char(b << 3 | b >> 2)};
+        out.write(rgb, 3);
+    }
+}
+
+struct Spread {
+    int min, median, p99, max;
+    double mean;
+};
+
+Spread spread(std::array<int, TILES> v) {
+    std::sort(v.begin(), v.end());
+    return {v.front(), v[TILES / 2], v[TILES * 99 / 100], v.back(), std::accumulate(v.begin(), v.end(), 0.0) / TILES};
+}
+
+void print_spread(const char* what, const std::array<int, TILES>& v) {
+    Spread s = spread(v);
+    std::printf("  %-34s least %5d  middle %5d  mean %8.1f  99%% %5d  most %5d\n", what, s.min, s.median, s.mean, s.p99, s.max);
+}
+
+int run(const Scene& scene, unsigned seed, const std::string& out) {
+    auto pb = scene.make(seed);
+    Stats s;
+    Frame frame = render(pb, rgb565_background, &s);
+    bool same = frame == immediate(pb, rgb565_background);
+
+    const double pixels = SCREEN_W * SCREEN_H;
+    std::printf("%s (seed %u): %s\n", scene.name.c_str(), seed, scene.what.c_str());
+    std::printf("  triangles %d, list entries %llu (%.2f tiles a triangle)\n", s.triangles,
+                (unsigned long long)s.binner.entries, s.triangles ? double(s.binner.entries) / s.triangles : 0.0);
+    print_spread("opaque triangles a tile", s.list_length);
+    print_spread("of them with a pixel showing", s.visible);
+    print_spread("Pass 2A clocks a tile", s.hsr_clocks);
+    std::printf("  pixels inside a triangle %.2f a screen pixel, nearer than before %.2f, background %.1f%%\n",
+                s.hsr.pixels_inside / pixels, s.hsr.pixels_won / pixels, 100.0 * s.pixels_background / pixels);
+    std::printf("  quads visited %llu, with a pixel inside %llu (%.0f%%); %.2f pixels inside a quad visited\n",
+                (unsigned long long)s.hsr.quads, (unsigned long long)s.hsr.quads_hit,
+                s.hsr.quads ? 100.0 * s.hsr.quads_hit / s.hsr.quads : 0.0,
+                s.hsr.quads ? double(s.hsr.pixels_inside) / s.hsr.quads : 0.0);
+    std::printf("  memory words read: binner %llu, Pass 2A %llu\n", (unsigned long long)s.binner.words_read,
+                (unsigned long long)s.hsr.words_read);
+    std::printf("  the passes and the plain way: %s\n", same ? "same picture" : "DIFFERENT PICTURES");
+    if (!out.empty()) write_ppm(out, frame);
+    return same ? 0 : 1;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string cmd = argc > 1 ? argv[1] : "";
+    if (cmd == "list") {
+        for (const auto& s : scenes()) std::printf("%-8s %s\n", s.name.c_str(), s.what.c_str());
+        return 0;
+    }
+    if (cmd == "test") return run_tests();
+    if (cmd == "run" && argc > 2) {
+        unsigned seed = 1;
+        std::string out;
+        for (int i = 3; i + 1 < argc; i += 2) {
+            std::string opt = argv[i];
+            if (opt == "-s") seed = unsigned(std::strtoul(argv[i + 1], nullptr, 0));
+            if (opt == "-o") out = argv[i + 1];
+        }
+        int failed = 0;
+        for (const auto& s : scenes())
+            if (s.name == argv[2] || std::string(argv[2]) == "all") failed |= run(s, seed, out);
+        if (std::string(argv[2]) != "all" && !find_scene(argv[2])) {
+            std::fprintf(stderr, "no scene '%s' (pvr_ref list)\n", argv[2]);
+            return 2;
+        }
+        return failed;
+    }
+    std::fprintf(stderr, "usage: pvr_ref list | run SCENE|all [-s SEED] [-o FILE.ppm] | test\n");
+    return 2;
+}

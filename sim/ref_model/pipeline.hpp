@@ -1,0 +1,80 @@
+// The renderer's passes as the hardware is to have them, without clocks: each
+// is a unit with the memories it will have and the work it does on one input,
+// and each counts what that work would cost.
+//
+//   Binner   parameter buffer -> a list of triangle numbers for every tile
+//   Hsr      one tile's list  -> depth and tag for its 1,024 pixels (Pass 2A)
+//   shade    tags             -> colours (Pass 2B; one colour a triangle so far)
+//
+// immediate() draws the same records the plain way, triangle after triangle
+// into a depth buffer the size of the screen. The passes must give the same
+// picture, pixel for pixel.
+#pragma once
+#include <array>
+#include <cstdint>
+#include <vector>
+
+#include "format.hpp"
+
+namespace pvr {
+
+using Frame = std::vector<uint16_t>;   // SCREEN_W * SCREEN_H colours, line after line
+
+struct Lists {
+    std::array<std::vector<uint16_t>, TILES> opaque, translucent;
+};
+
+struct Binner {
+    uint64_t words_read = 0;      // memory words read from the parameter buffer
+    uint64_t entries = 0;         // triangle numbers appended, over all lists
+
+    Lists run(const std::vector<Record>& pb);
+};
+
+struct Hsr {
+    // Four memories of 256 places each, chosen by {y[0], x[0]}: the four
+    // pixels of a 2x2 quad are one place in each.
+    std::array<std::array<uint16_t, 256>, 4> depth, tag;
+
+    uint64_t triangles = 0;       // list entries worked through
+    uint64_t words_read = 0;      // memory words read from the parameter buffer
+    uint64_t quads = 0;           // quads visited: one clock each
+    uint64_t quads_hit = 0;       // of those, with at least one pixel inside the triangle
+    uint64_t pixels_inside = 0;   // pixels inside their triangle
+    uint64_t pixels_won = 0;      // of those, nearer than what was there
+
+    void clear();
+    // Works one triangle into the tile at (tx, ty); returns the quads visited.
+    int triangle(const Record& r, uint16_t number, int tx, int ty);
+
+    uint16_t depth_at(int x, int y) const { return depth[bank(x, y)][place(x, y)]; }
+    uint16_t tag_at(int x, int y) const { return tag[bank(x, y)][place(x, y)]; }
+    static int bank(int x, int y) { return (y & 1) << 1 | (x & 1); }
+    static int place(int x, int y) { return (y >> 1) << 4 | (x >> 1); }
+};
+
+struct Stats {
+    int triangles = 0;                         // records in the parameter buffer
+    std::array<int, TILES> list_length{};      // opaque triangles a tile
+    std::array<int, TILES> hsr_clocks{};       // Pass 2A, by the count below
+    std::array<int, TILES> visible{};          // triangles with a pixel showing
+    Binner binner;
+    Hsr hsr;                                   // counters only
+    uint64_t pixels_background = 0;
+};
+
+// Clocks of Pass 2A for a tile, as counted for now: 256 to clear, and for
+// each triangle of the list 22 to read its record and SETUP_CLOCKS to move
+// its edge functions and depth to the tile's corner, then one for each quad.
+inline constexpr int CLEAR_CLOCKS = 256;
+inline constexpr int FETCH_CLOCKS = 2 * HSR_FIELDS;
+inline constexpr int SETUP_CLOCKS = 4;
+
+// The whole frame through the passes. Translucent lists are made but not
+// drawn yet.
+Frame render(const std::vector<Record>& pb, uint16_t background, Stats* stats = nullptr);
+
+// The same picture the plain way.
+Frame immediate(const std::vector<Record>& pb, uint16_t background);
+
+}  // namespace pvr
