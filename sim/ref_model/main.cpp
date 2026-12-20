@@ -68,6 +68,12 @@ int run(const Scene& scene, unsigned seed, const std::string& out) {
                 s.hsr.quads ? double(s.hsr.pixels_inside) / s.hsr.quads : 0.0);
     std::printf("  memory words read: binner %llu, Pass 2A %llu\n", (unsigned long long)s.binner.words_read,
                 (unsigned long long)s.hsr.words_read);
+    std::printf("  list entries with a pixel showing %llu (%.0f%%)\n", (unsigned long long)s.visible_entries,
+                s.binner.entries ? 100.0 * s.visible_entries / s.binner.entries : 0.0);
+    std::printf("  SDRAM row changes fetching, record of 64 / 32 / 16 words: Pass 2A %llu / %llu / %llu, Pass 2B %llu / %llu / %llu\n",
+                (unsigned long long)s.hsr_row_changes[0], (unsigned long long)s.hsr_row_changes[1],
+                (unsigned long long)s.hsr_row_changes[2], (unsigned long long)s.shade_row_changes[0],
+                (unsigned long long)s.shade_row_changes[1], (unsigned long long)s.shade_row_changes[2]);
     std::printf("  the passes and the plain way: %s\n", same ? "same picture" : "DIFFERENT PICTURES");
     if (!out.empty()) write_ppm(out, frame);
     return same ? 0 : 1;

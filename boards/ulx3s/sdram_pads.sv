@@ -1,7 +1,8 @@
 // ULX3S SDRAM pins: registers in the I/O cells, the clock output and the
 // bidirectional data pins.
 //
-// A clock period is 12 ns (83.3 MHz) and the wiring inside the FPGA between a
+// A clock period is 10 ns (100 MHz; the figures worked through below are for
+// 12 ns, 83.3 MHz, where they were first written down) and the wiring inside the FPGA between a
 // register and a pin can take a good part of it, differently for every pin.
 // So the last register before each output pin, and the first after each
 // input pin, sits in the I/O cell next to the pin itself, where that delay is
@@ -33,8 +34,9 @@
 //              the pins changing. Default 255 degrees, the middle, with at
 //              least 2.5 ns to spare on either side.
 //              Read delay 5: 30 to 120 degrees only.
-//   100 MHz    (SYS_DIV 5, as the design ran before) read delay 6: 126 to 342
-//              degrees, middle 234. Read delay 5: 36 to 90 degrees; 7: never.
+//   100 MHz    (SYS_DIV 5, the default here) read delay 6: 126 to 342
+//              degrees, middle 234, the default. Read delay 5: 36 to 90
+//              degrees; 7: never.
 //
 // The right phase depends on the clock period, so it has to be measured again
 // whenever SYS_DIV changes.

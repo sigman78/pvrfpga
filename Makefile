@@ -28,10 +28,11 @@ NEXTPNR_DEVICE := --85k --package CABGA381 --speed 6
 # another: make -B bit UART_BAUD=1000000, and --baud 1000000 for the programs in sw/host.
 UART_BAUD ?= 3000000
 # System clock: 500 MHz / SYS_DIV. 6 is 83.3 MHz, 5 is 100 MHz, 8 is 62.5 MHz (boards/ulx3s/pll_sys.sv).
-# The SDRAM pin timing below belongs to this choice and has to be measured again for another.
-SYS_DIV ?= 6
+# The SDRAM pin timing below belongs to this choice and has to be measured again for another;
+# for 83.3 MHz it has been: make bit SYS_DIV=6 SDRAM_PHASE_DEG=255.
+SYS_DIV ?= 5
 # SDRAM pin timing, see boards/ulx3s/sdram_pads.sv and scripts/sdram_scan.py.
-SDRAM_PHASE_DEG  ?= 255
+SDRAM_PHASE_DEG  ?= 234
 SDRAM_READ_DELAY ?= 6
 # Place and route starts from a random arrangement, and the clock frequency it
 # reaches varies by several percent with the seed of that randomness. If a

@@ -93,6 +93,13 @@ Frame render(const std::vector<Record>& pb, uint16_t background, Stats* stats) {
             hsr.clear();
             int clocks = CLEAR_CLOCKS;
             for (uint16_t n : list) clocks += FETCH_CLOCKS + SETUP_CLOCKS + hsr.triangle(pb[n], n, tx, ty);
+            for (int k = 0; k < 3; k++) {
+                int before = -1;   // the display has had the memory since the last tile
+                for (uint16_t n : list) {
+                    s.hsr_row_changes[k] += (n >> (3 + k)) != before;
+                    before = n >> (3 + k);
+                }
+            }
             s.list_length[tile] = int(list.size());
             s.hsr_clocks[tile] = clocks;
 
@@ -112,6 +119,14 @@ Frame render(const std::vector<Record>& pb, uint16_t background, Stats* stats) {
                 }
             }
             s.visible[tile] = int(seen.size());
+            s.visible_entries += seen.size();
+            for (int k = 0; k < 3; k++) {
+                int before = -1;
+                for (uint16_t n : seen) {   // in rising order
+                    s.shade_row_changes[k] += (n >> (3 + k)) != before;
+                    before = n >> (3 + k);
+                }
+            }
         }
     }
     s.binner = binner;

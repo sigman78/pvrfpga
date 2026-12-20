@@ -4,12 +4,13 @@ Top level is sim/cocotb/tb_sdram.sv. The model checks every command against
 the datasheet times in nanoseconds and counts violations; each test here ends
 by requiring that count to be zero, on top of checking the data.
 
-The whole set runs three times: at 25 MHz with CAS latency 2 (where nearly
+The whole set runs four times: at 25 MHz with CAS latency 2 (where nearly
 every wait is a single clock), at 100 MHz with CAS latency 3 (where the waits
-are several clocks each), and as the board has it: 83.33 MHz, CAS latency 2,
-and the pin registers that make read data 4 clocks later (a read delay of
-6). The datasheet's times make other numbers of clocks there than in the
-other two, so it is run for itself and not taken on trust from them.
+are several clocks each), and twice with the board's pin registers, which
+make read data 4 clocks later (a read delay of 6), at CAS latency 2: at
+100 MHz as the board has it, and at 83.33 MHz, the clock to fall back to.
+The datasheet's times make other numbers of clocks in each, so each is run
+for itself and not taken on trust from the others.
 """
 
 import os
@@ -26,16 +27,17 @@ from cocotb_tools.runner import get_runner
 ROOT = Path(__file__).resolve().parents[2]
 
 CLK_HZ = int(os.environ.get("SDRAM_CLK_HZ", "25000000"))
+CASE = (CLK_HZ, int(os.environ.get("SDRAM_PADS", "0")))   # the clock, and whether the board's pin registers are there
 CLK_PS = round(1e12 / CLK_HZ)
 
 # Clocks from one accepted request to the next when requests never pause and
 # every one is for a different row, (read, write), worked out by hand from the
 # datasheet times.
-CLOCKS_PER_ROW = {25_000_000: (3, 4), 100_000_000: (8, 8), 83_333_333: (7, 7)}
+CLOCKS_PER_ROW = {(25_000_000, 0): (3, 4), (100_000_000, 0): (8, 8), (83_333_333, 1): (7, 7), (100_000_000, 1): (8, 8)}
 
 # Clocks a WRITE must keep away from the READ before it: the read delay (CAS
 # latency, and 4 more with the board's pin registers) + 2.
-TURN_CLOCKS = {25_000_000: 4, 100_000_000: 5, 83_333_333: 8}
+TURN_CLOCKS = {(25_000_000, 0): 4, (100_000_000, 0): 5, (83_333_333, 1): 8, (100_000_000, 1): 8}
 
 
 class Bench:
@@ -68,7 +70,7 @@ class Bench:
             command = (int(dut.sdram_csn.value) << 3 | int(dut.sdram_rasn.value) << 2
                        | int(dut.sdram_casn.value) << 1 | int(dut.sdram_wen.value))
             since_read += 1
-            if command == 0b0100 and since_read < TURN_CLOCKS[CLK_HZ]:
+            if command == 0b0100 and since_read < TURN_CLOCKS[CASE]:
                 self.pin_errors.append(f"WRITE {since_read} clocks after a READ")
             if command == 0b0101:
                 since_read = 0
@@ -203,7 +205,7 @@ async def row_after_row(dut):
     bench = Bench(dut)
     await bench.start()
     await bench.wait_init()
-    read_clocks, write_clocks = CLOCKS_PER_ROW[CLK_HZ]
+    read_clocks, write_clocks = CLOCKS_PER_ROW[CASE]
 
     count = 400
     addrs = [0x123400 + n * 0x200 + n for n in range(count)]
@@ -291,7 +293,7 @@ async def read_then_write(dut):
     await bench.open_row(0x0AB1FF)
     assert await bench.do(("W", 0x0AB000, 0x1111)) == 1
     assert await bench.do(("R", 0x0AB000)) == 1          # write, then read: no wait
-    assert await bench.do(("W", 0x0AB001, 0x2222)) == TURN_CLOCKS[CLK_HZ]
+    assert await bench.do(("W", 0x0AB001, 0x2222)) == TURN_CLOCKS[CASE]
     assert await bench.do(("W", 0x0AB002, 0x3333)) == 1
     assert await bench.do(("R", 0x0AB001)) == 1
     assert await bench.do(("R", 0x0AB002)) == 1
@@ -401,9 +403,9 @@ async def random_traffic_in_few_rows(dut, rate):
     bench.check_model()
 
 
-@pytest.mark.parametrize("clk_hz,cas_latency,pads", [(25_000_000, 2, 0), (100_000_000, 3, 0), (83_333_333, 2, 1)])
+@pytest.mark.parametrize("clk_hz,cas_latency,pads", [(25_000_000, 2, 0), (100_000_000, 3, 0), (83_333_333, 2, 1), (100_000_000, 2, 1)])
 def test_sdram_ctrl(clk_hz, cas_latency, pads):
-    build_dir = ROOT / "build" / "cocotb" / f"sdram_ctrl_{clk_hz // 1_000_000}mhz"
+    build_dir = ROOT / "build" / "cocotb" / f"sdram_ctrl_{clk_hz // 1_000_000}mhz_cl{cas_latency}"
     runner = get_runner("verilator")
     runner.build(
         sources=[
@@ -425,5 +427,5 @@ def test_sdram_ctrl(clk_hz, cas_latency, pads):
         test_module="test_sdram_ctrl",
         build_dir=build_dir,
         test_dir=build_dir,
-        extra_env={"SDRAM_CLK_HZ": str(clk_hz)},
+        extra_env={"SDRAM_CLK_HZ": str(clk_hz), "SDRAM_PADS": str(pads)},
     )

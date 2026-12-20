@@ -61,6 +61,12 @@ struct Stats {
     Binner binner;
     Hsr hsr;                                   // counters only
     uint64_t pixels_background = 0;
+    uint64_t visible_entries = 0;              // list entries with a pixel showing: what Pass 2B fetches
+    // Row changes of the SDRAM (a row is 512 words) while Pass 2A fetches a
+    // tile's triangles one after the other, if a triangle's record takes
+    // 64, 32 or 16 words; and while Pass 2B fetches the visible ones.
+    std::array<uint64_t, 3> hsr_row_changes{};     // records of 64, 32, 16 words
+    std::array<uint64_t, 3> shade_row_changes{};
 };
 
 // Clocks of Pass 2A for a tile, as counted for now: 256 to clear, and for

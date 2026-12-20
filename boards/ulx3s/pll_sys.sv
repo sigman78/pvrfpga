@@ -1,8 +1,8 @@
 // ULX3S clocks: one ECP5 PLL turns the 25 MHz oscillator into
-//   clk_sys     83.3 MHz  system clock (host port, memory); 500 MHz / SYS_DIV
+//   clk_sys    100 MHz    system clock (host port, memory, renderer); 500 MHz / SYS_DIV
 //   clk_shift  125 MHz    video serialiser, 5x the pixel clock
 //   clk_pix     25 MHz    pixel clock
-//   clk_sdram   83.3 MHz  same as clk_sys but later by SDRAM_PHASE_DEG; goes
+//   clk_sdram  100 MHz    same as clk_sys but later by SDRAM_PHASE_DEG; goes
 //                         only to the SDRAM's clock pin
 //
 // Inside the PLL an oscillator (the VCO) runs at 500 MHz, and each output is
@@ -12,9 +12,10 @@
 // for its first output only. The VCO is locked to the input through the
 // 125 MHz output: 125 MHz / 5 is compared with the 25 MHz input.
 //
-// SYS_DIV picks the system clock: 6 gives 83.3 MHz (12 ns), 5 gives 100 MHz
-// (10 ns), 8 gives 62.5 MHz. The design ran at 100 MHz until the 2D
-// accelerator made that a tight fit (docs/hist/); to go back, change SYS_DIV
+// SYS_DIV picks the system clock: 5 gives 100 MHz (10 ns), 6 gives 83.3 MHz
+// (12 ns), 8 gives 62.5 MHz. The sibling project went from 100 to 83.3 MHz
+// when its 2D accelerator made 100 a tight fit; this one starts at 100 again
+// and falls back the same way if it must (docs/plan.md). To change, set SYS_DIV
 // in the Makefile and measure the SDRAM clock phase again
 // (scripts/sdram_scan.py), since the right phase depends on the period.
 //
@@ -22,8 +23,8 @@
 // CPHASE counts whole VCO periods and FPHASE the eighths. Every output starts
 // from CPHASE 2, so that the undelayed ones are in step with each other.
 module pll_sys #(
-    parameter int unsigned SYS_DIV         = 6,
-    parameter int unsigned SDRAM_PHASE_DEG = 255  // in steps of 0.25 ns: 7.5 degrees at SYS_DIV 6
+    parameter int unsigned SYS_DIV         = 5,
+    parameter int unsigned SDRAM_PHASE_DEG = 234  // in steps of 0.25 ns: 9 degrees at SYS_DIV 5
 ) (
     input  logic clk_25mhz,
     output logic clk_sys,

@@ -2,9 +2,9 @@
 // system itself is rtl/pvr_core.sv.
 // Port names must match boards/ulx3s/ulx3s_v20.lpf.
 module top_ulx3s #(
-    parameter int unsigned SYS_DIV          = 6,          // system clock = 500 MHz / SYS_DIV, see pll_sys.sv
-    parameter int unsigned UART_BAUD        = 3_000_000,  // 28 clocks per bit: 2.976 Mbaud really
-    parameter int unsigned SDRAM_PHASE_DEG  = 255,        // delay of the SDRAM clock pin, see sdram_pads.sv
+    parameter int unsigned SYS_DIV          = 5,          // system clock = 500 MHz / SYS_DIV, see pll_sys.sv
+    parameter int unsigned UART_BAUD        = 3_000_000,  // 33 clocks per bit: 3.03 Mbaud really
+    parameter int unsigned SDRAM_PHASE_DEG  = 234,        // delay of the SDRAM clock pin, see sdram_pads.sv
     parameter int unsigned SDRAM_READ_DELAY = 6           // see sdram_pads.sv
 ) (
     input  logic       clk_25mhz,
@@ -29,7 +29,7 @@ module top_ulx3s #(
     assign wifi_gpio0 = 1'b1;
 
     // ---- clocks and reset ------------------------------------------------------
-    logic clk_sys;     // 83.3 MHz: host port, memory
+    logic clk_sys;     // 100 MHz: host port, memory, renderer
     logic clk_pix;     // 25 MHz pixel clock
     logic clk_shift;   // 125 MHz serialiser clock, 5x clk_pix
     logic clk_sdram;   // the same, delayed: the SDRAM's clock pin

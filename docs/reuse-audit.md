@@ -61,4 +61,5 @@ There is no SPI or ESP32 path. See the open questions in `plan.md`.
 
 Placed and routed alone (`make bit`, seed 7): 2,526 LUTs, 1,407 flip-flops, 4 block RAMs, no
 multipliers; system clock 110.1 MHz against the 83.33 asked for, serialiser 201 MHz against
-125. Not loaded into the board yet.
+125. Since then the default is 100 MHz (`plan.md`, decision 1): eight seeds give 109 to 119
+MHz, and on the board link test, self-test and memory test pass.
