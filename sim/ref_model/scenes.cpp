@@ -205,6 +205,52 @@ std::vector<Record> boxes(unsigned seed, World& world, bool textured) {
     return pb;
 }
 
+// The textured town with what the depth switches are for: a sky drawn first
+// without depth write (everything after it is tested as if it were not
+// there), marks on the floor without depth write (they do not hide what
+// stands on them and is given later), and panels drawn last without depth
+// test, over everything, in fog or not.
+std::vector<Record> scene_switches(unsigned seed, World& world) {
+    Rng rng(seed);
+    Material sky, mark, panel, glass;
+    sky.depth_write = false;
+    mark.depth_write = false;
+    panel.depth_test = false;
+    glass.depth_test = glass.depth_write = false;
+    std::vector<Record> pb;
+    // The sky: far, but not at the far end, so that with depth write it would hide the far boxes.
+    submit(pb, {0, 0, 0.90, 40, 70, 160}, {SCREEN_W, 0, 0.90, 40, 70, 160}, {SCREEN_W, 300, 0.90, 200, 210, 230}, false, sky);
+    submit(pb, {0, 0, 0.90, 40, 70, 160}, {SCREEN_W, 300, 0.90, 200, 210, 230}, {0, 300, 0.90, 200, 210, 230}, false, sky);
+    std::vector<Record> town = boxes(seed, world, true);
+    // Marks: triangles nearer than anything, given before the town.
+    for (int i = 0; i < 40; i++) {
+        double cx = uniform(rng, 0, SCREEN_W), cy = uniform(rng, 200, SCREEN_H), size = uniform(rng, 10, 60);
+        Material m = mark;
+        m.fog = i & 1;
+        submit(pb, {cx, cy - size, 0.05, 250, 220, 40}, {cx + size, cy + size, 0.05, 250, 120, 40}, {cx - size, cy + size, 0.05, 200, 60, 40},
+               false, m);
+    }
+    pb.insert(pb.end(), town.begin(), town.end());
+    // Panels over everything, far away by their depth: one kind writes its depth, one does not,
+    // and they overlap each other.
+    for (int i = 0; i < 12; i++) {
+        double x = uniform(rng, 0, SCREEN_W - 120), y = uniform(rng, 0, SCREEN_H - 60), z = uniform(rng, 0.3, 0.99);
+        Material m = i % 3 == 2 ? glass : panel;
+        m.fog = i & 1;
+        int c = 80 + 14 * i;
+        submit(pb, {x, y, z, double(c), 240, 250 - double(c)}, {x + 120, y, z, double(c), 240, 250 - double(c)},
+               {x + 120, y + 60, z, 30, 60, double(c)}, false, m);
+        submit(pb, {x, y, z, double(c), 240, 250 - double(c)}, {x + 120, y + 60, z, 30, 60, double(c)}, {x, y + 60, z, 30, 60, double(c)},
+               false, m);
+    }
+    // And ordinary triangles after them, tested against what the panels wrote or did not.
+    for (int i = 0; i < 30; i++) {
+        double cx = uniform(rng, 0, SCREEN_W), cy = uniform(rng, 0, SCREEN_H), z = uniform(rng, 0.2, 0.99);
+        submit(pb, {cx, cy - 40, z, 255, 255, 255}, {cx + 40, cy + 30, z, 255, 0, 255}, {cx - 40, cy + 30, z, 0, 255, 255});
+    }
+    return pb;
+}
+
 std::vector<Record> scene_boxes(unsigned seed, World& world) { return boxes(seed, world, false); }
 std::vector<Record> scene_town(unsigned seed, World& world) { return boxes(seed, world, true); }
 
@@ -445,6 +491,7 @@ const std::vector<Scene>& scenes() {
         {"plain", "two triangles of one colour over the whole screen", scene_plain},
         {"sheet", "one layer of triangles over the whole screen, every pixel once", scene_sheet},
         {"layers", "four such layers through each other", scene_layers},
+        {"switches", "the town under a sky without depth write, marks, and panels without depth test", scene_switches},
         {"demo", "the Voodoo-class project's demo at 640x480: textured solids turning over a floor, in fog; the seed is the frame",
          scene_demo},
     };

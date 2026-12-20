@@ -68,7 +68,10 @@ struct Binner {
 struct Hsr {
     // Four memories of 256 places each, chosen by {y[0], x[0]}: the four
     // pixels of a 2x2 quad are one place in each.
-    std::array<std::array<uint16_t, 256>, 4> depth, tag;
+    // `depth` is what later triangles are tested against, `shown` the depth
+    // of the pixel that shows (they differ where a triangle without depth
+    // write has won): fog goes by `shown`.
+    std::array<std::array<uint16_t, 256>, 4> depth, shown, tag;
 
     uint64_t triangles = 0;       // list entries worked through
     uint64_t words_read = 0;      // memory words read from the parameter buffer
@@ -81,7 +84,7 @@ struct Hsr {
     // Works one triangle into the tile at (tx, ty); returns the quads visited.
     int triangle(const Record& r, uint16_t number, int tx, int ty);
 
-    uint16_t depth_at(int x, int y) const { return depth[bank(x, y)][place(x, y)]; }
+    uint16_t depth_at(int x, int y) const { return shown[bank(x, y)][place(x, y)]; }
     uint16_t tag_at(int x, int y) const { return tag[bank(x, y)][place(x, y)]; }
     static int bank(int x, int y) { return (y & 1) << 1 | (x & 1); }
     static int place(int x, int y) { return (y >> 1) << 4 | (x >> 1); }

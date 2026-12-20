@@ -41,7 +41,8 @@ std::optional<Record> setup(Corner c0, Corner c1, Corner c2, bool translucent, c
 
     Record r;
     r.f[0] = uint32_t(xmin) | uint32_t(xmax) << 16;
-    r.f[1] = uint32_t(ymin) | uint32_t(ymax) << 16 | uint32_t(translucent) << 31;
+    r.f[1] = uint32_t(ymin) | uint32_t(ymax) << 16 | uint32_t(translucent) << 31 | uint32_t(!material.depth_test) << 30 |
+             uint32_t(!material.depth_write) << 29;
 
     const Corner c[3] = {c0, c1, c2};
     for (int i = 0; i < 3; i++) {

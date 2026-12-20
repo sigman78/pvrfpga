@@ -60,15 +60,18 @@ module tile_hsr #(
     localparam int unsigned WORDS = 22;      // of a record: fields 0 to 10
 
     // ---- the four memories --------------------------------------------------------
-    logic [27:0] bank_q [4];                 // depth, tag
+    // A pixel's word: the depth of what shows there (fog goes by it), the
+    // depth later triangles are tested against (another one where a triangle
+    // without depth write has won), the tag.
+    logic [43:0] bank_q [4];
     logic        bank_re;
     logic [7:0]  bank_raddr;
     logic [3:0]  bank_we;
     logic [7:0]  bank_waddr;
-    logic [27:0] bank_wdata [4];
+    logic [43:0] bank_wdata [4];
 
     for (genvar k = 0; k < 4; k++) begin : g_bank
-        ram_sync #(.WIDTH(28), .DEPTH(256)) u_ram (
+        ram_sync #(.WIDTH(44), .DEPTH(256)) u_ram (
             .clk, .wr_en(bank_we[k]), .wr_addr(bank_waddr), .wr_data(bank_wdata[k]),
             .rd_en(bank_re), .rd_addr(bank_raddr), .rd_data(bank_q[k])
         );
@@ -188,6 +191,8 @@ module tile_hsr #(
     wire [9:0]         xmax = rec[25:16];
     wire [9:0]         ymin = rec[32 +: 10];
     wire [9:0]         ymax = rec[48 +: 10];
+    wire               no_write = rec[61];   // field 1, bits 29 and 30
+    wire               no_test  = rec[62];
     wire signed [31:0] e0 [3];
     wire signed [15:0] ea [3];
     wire signed [15:0] eb [3];
@@ -252,7 +257,8 @@ module tile_hsr #(
     logic [15:0] b_depth [4];
     logic [7:0]  b_place;
     logic [11:0] b_tag;
-    logic [27:0] bank_r [4];     // the memories' words, in registers
+    logic [43:0] bank_r [4];     // the memories' words, in registers
+    logic        a_no_test, a_no_write, b_no_test, b_no_write;
     logic        a_valid;
     logic [3:0]  a_inside;
     logic [15:0] a_depth [4];
@@ -272,13 +278,13 @@ module tile_hsr #(
         bank_we    = '0;
         bank_waddr = b_place;
         for (int k = 0; k < 4; k++) begin
-            bank_wdata[k] = {b_depth[k], b_tag};
-            if (b_valid && b_inside[k] && b_depth[k] < bank_r[k][27:12]) bank_we[k] = 1'b1;
+            bank_wdata[k] = {b_depth[k], b_no_write ? bank_r[k][27:12] : b_depth[k], b_tag};
+            if (b_valid && b_inside[k] && (b_no_test || b_depth[k] < bank_r[k][27:12])) bank_we[k] = 1'b1;
         end
         if (wstate == W_CLEAR) begin
             bank_we    = '1;
             bank_waddr = clear_at;
-            for (int k = 0; k < 4; k++) bank_wdata[k] = {16'hFFFF, 12'hFFF};
+            for (int k = 0; k < 4; k++) bank_wdata[k] = {16'hFFFF, 16'hFFFF, 12'hFFF};
         end
         // Read: the walk's quad, or Pass 2B's pixel.
         if (busy) begin
@@ -296,7 +302,7 @@ module tile_hsr #(
         rd_which_r <= rd_which;
         bank_r     <= bank_q;
     end
-    assign rd_depth = bank_r[rd_which_r][27:12];
+    assign rd_depth = bank_r[rd_which_r][43:28];
     assign rd_tag   = bank_r[rd_which_r][11:0];
 
     logic walked_all;      // nothing left to fetch or walk
@@ -310,6 +316,8 @@ module tile_hsr #(
         b_depth  <= a_depth;
         b_place  <= a_place;
         b_tag    <= a_tag;
+        b_no_test  <= a_no_test;
+        b_no_write <= a_no_write;
 
         unique case (wstate)
             W_IDLE: ;
@@ -377,6 +385,8 @@ module tile_hsr #(
                 a_depth  <= depth_c;
                 a_place  <= {qy[4:1], qx[4:1]};
                 a_tag    <= tag;
+                a_no_test  <= no_test;
+                a_no_write <= no_write;
                 quads    <= quads + 32'd1;
                 if (!row_end) begin
                     row_end <= (6'(qx) + 6'd4 > 6'(x1));

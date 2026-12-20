@@ -39,6 +39,10 @@
 //    0     [9:0] xmin   [25:16] xmax     bounding box in pixels, both ends
 //    1     [9:0] ymin   [25:16] ymax     included, cut to the screen;
 //          [31] translucent              the binner reads fields 0 and 1 only
+//          [30] no depth test: its pixels win whatever is there (the triangles
+//               of a tile are worked in the order they were given)
+//          [29] no depth write: a pixel it wins keeps the depth that was there
+//               for the tests of later triangles (its own depth is what fog goes by)
 //    2     E0 of edge 0 (signed)
 //    3     [15:0] A, [31:16] B of edge 0 (signed 16 bits each)
 //    4, 5  edge 1
@@ -114,6 +118,8 @@ struct Record {
     int ymin() const { return f[1] & 0x3FF; }
     int ymax() const { return (f[1] >> 16) & 0x3FF; }
     bool translucent() const { return f[1] >> 31; }
+    bool no_test() const { return (f[1] >> 30) & 1; }
+    bool no_write() const { return (f[1] >> 29) & 1; }
     int32_t e0(int edge) const { return int32_t(f[2 + 2 * edge]); }
     int16_t a(int edge) const { return int16_t(f[3 + 2 * edge] & 0xFFFF); }
     int16_t b(int edge) const { return int16_t(f[3 + 2 * edge] >> 16); }

@@ -27,6 +27,8 @@ struct Material {
     double mip_bias = 0;      // 1: a level smaller (smoother), -1: a level larger (sharper)
     bool fog = false;
     bool dither = true;
+    bool depth_test = true;   // without: drawn over whatever was given before it
+    bool depth_write = true;  // without: what is given after it is tested as if it were not there
 };
 
 // The record of a triangle, or nothing if it has no area or no pixel's centre

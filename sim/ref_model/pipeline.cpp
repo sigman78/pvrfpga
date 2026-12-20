@@ -23,6 +23,7 @@ Lists Binner::run(const std::vector<Record>& pb) {
 
 void Hsr::clear() {
     for (auto& m : depth) m.fill(DEPTH_FAR);
+    for (auto& m : shown) m.fill(DEPTH_FAR);
     for (auto& m : tag) m.fill(TAG_NONE);
 }
 
@@ -62,8 +63,9 @@ int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty) {
                 pixels_inside++;
                 uint16_t d = uint16_t((z + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
                 // Nearer wins; of two at the same depth, the one that came first.
-                if (d < depth[k][place(x, y)]) {
-                    depth[k][place(x, y)] = d;
+                if (r.no_test() || d < depth[k][place(x, y)]) {
+                    if (!r.no_write()) depth[k][place(x, y)] = d;
+                    shown[k][place(x, y)] = d;
                     tag[k][place(x, y)] = number;
                     pixels_won++;
                 }
@@ -260,8 +262,8 @@ Frame immediate(const std::vector<Record>& pb, const World& world) {
                     inside &= int64_t(r.e0(i)) + int64_t(16 * r.a(i)) * x + int64_t(16 * r.b(i)) * y >= 0;
                 if (!inside) continue;
                 uint16_t d = uint16_t((r.z0() + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
-                if (d < depth[y * SCREEN_W + x]) {
-                    depth[y * SCREEN_W + x] = d;
+                if (r.no_test() || d < depth[y * SCREEN_W + x]) {
+                    if (!r.no_write()) depth[y * SCREEN_W + x] = d;
                     uint32_t value[Record::PLANES];
                     for (int i = 0; i < Record::PLANES; i++)
                         value[i] = r.g[3 * i] + r.g[3 * i + 1] * uint32_t(x) + r.g[3 * i + 2] * uint32_t(y);
