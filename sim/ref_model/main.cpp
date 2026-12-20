@@ -3,6 +3,10 @@
 //   pvr_ref list                         the scenes
 //   pvr_ref run SCENE [-s SEED] [-o FILE.ppm]
 //                                        draws the scene, prints what it cost
+//   pvr_ref export SCENE [-s SEED] -o FILE
+//                                        the scene as the board takes it (sw/host/hostlink.py render):
+//                                        textures, both records of each triangle, fog, and the picture
+//                                        and counters that are right
 //   pvr_ref test [VECTORS]               the model's own checks (test.cpp); VECTORS is
 //                                        golden/pixel_vectors.txt, found by itself from the repository's top
 #include <algorithm>
@@ -99,6 +103,41 @@ int run(const Scene& scene, unsigned seed, const std::string& out) {
     return same ? 0 : 1;
 }
 
+// The scene for the board. All numbers little-endian:
+//   "PVRS", u32 version (1)
+//   u32 triangles, background, fog colour, quads, second records fetched, texture words
+//   64 bytes: the fog table
+//   u16 x texture words: memory from word 0
+//   u16 x 32 a triangle: first records;  u16 x 64 a triangle: second records
+//   u16 x 640 x 480: the picture
+int export_scene(const Scene& scene, unsigned seed, const std::string& path) {
+    World world;
+    auto pb = scene.make(seed, world);
+    Stats s;
+    Frame frame = render(pb, world, &s);
+    std::ofstream out(path, std::ios::binary);
+    auto u32 = [&](uint32_t v) { out.put(char(v)).put(char(v >> 8)).put(char(v >> 16)).put(char(v >> 24)); };
+    auto u16 = [&](uint32_t v) { out.put(char(v)).put(char(v >> 8)); };
+    out << "PVRS";
+    u32(1);
+    u32(uint32_t(pb.size()));
+    u32(world.background);
+    u32(world.fog_colour);
+    u32(uint32_t(s.hsr.quads));
+    u32(uint32_t(s.shade.hw_fetches));
+    u32(uint32_t(world.mem.size()));
+    for (int i = 0; i < 64; i++) out.put(char(world.fog[i]));
+    for (uint16_t w : world.mem) u16(w);
+    for (const Record& r : pb)
+        for (int i = 0; i < 16; i++) u16(r.f[i]), u16(r.f[i] >> 16);
+    for (const Record& r : pb)
+        for (int i = 0; i < 32; i++) u16(r.g[i]), u16(r.g[i] >> 16);
+    for (uint16_t c : frame) u16(c);
+    std::printf("%s (seed %u): %zu triangles, %zu texture words, to %s\n", scene.name.c_str(), seed, pb.size(),
+                world.mem.size(), path.c_str());
+    return out ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -108,6 +147,21 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (cmd == "test") return run_tests(argc > 2 ? argv[2] : "sim/ref_model/golden/pixel_vectors.txt");
+    if (cmd == "export" && argc > 2) {
+        unsigned seed = 1;
+        std::string out;
+        for (int i = 3; i + 1 < argc; i += 2) {
+            std::string opt = argv[i];
+            if (opt == "-s") seed = unsigned(std::strtoul(argv[i + 1], nullptr, 0));
+            if (opt == "-o") out = argv[i + 1];
+        }
+        const Scene* scene = find_scene(argv[2]);
+        if (!scene || out.empty()) {
+            std::fprintf(stderr, "export: a scene of `pvr_ref list` and -o FILE\n");
+            return 2;
+        }
+        return export_scene(*scene, seed, out);
+    }
     if (cmd == "run" && argc > 2) {
         unsigned seed = 1;
         std::string out;
@@ -125,6 +179,6 @@ int main(int argc, char** argv) {
         }
         return failed;
     }
-    std::fprintf(stderr, "usage: pvr_ref list | run SCENE|all [-s SEED] [-o FILE.ppm] | test\n");
+    std::fprintf(stderr, "usage: pvr_ref list | run SCENE|all [-s SEED] [-o FILE.ppm] | export SCENE [-s SEED] -o FILE | test\n");
     return 2;
 }

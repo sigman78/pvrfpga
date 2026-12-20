@@ -340,6 +340,79 @@ async def framebuffer_on_screen(dut):
     no_model_errors(dut)
 
 
+PVR = 0x0400      # the tile renderer's registers, rtl/tile/tile_render.sv
+PVR_CTRL, PVR_TRIANGLES, PVR_GEOM, PVR_SHADE, PVR_LIST, PVR_FB, PVR_BACKGROUND = (
+    PVR + 0x00, PVR + 0x04, PVR + 0x08, PVR + 0x0C, PVR + 0x10, PVR + 0x14, PVR + 0x18)
+PVR_CLOCKS, PVR_DROPPED, PVR_QUADS = PVR + 0x24, PVR + 0x30, PVR + 0x34
+
+
+def rectangle(x0, x1, y0, y1, depth, colour):
+    """Both records of a 'triangle' whose edge functions are zero everywhere:
+    all of its bounding box is inside. The box begins at even and ends at odd
+    pixels: Pass 2A walks it in quads of 2x2 and asks only the edge functions
+    which of a quad's pixels are inside (a real triangle's say no outside its
+    box). As memory words, low half first."""
+    first = [x0 | x1 << 16, y0 | y1 << 16, 0, 0, 0, 0, 0, 0, depth << 16] + [0] * 7
+    second = [0] * 32
+    for part in range(3):
+        second[3 * part] = colour[part] << 16
+    words = lambda fields: [half for f in fields for half in (f & 0xFFFF, f >> 16)]
+    return words(first), words(second)
+
+
+@cocotb.test()
+async def renderer_draws_a_frame(dut):
+    """The tile renderer behind the PC's port, with the display reading the
+    same framebuffer while it is drawn: two rectangles, the nearer over the
+    farther, over a background."""
+    pc = await start(dut)
+    geom, shade, lists, fb = 0x200000, 0x300000, 0x100000, 0x080000
+    far, near, background = (200, 100, 50), (10, 250, 130), 0x1234
+    #            x0   x1   y0   y1  depth
+    boxes = [(100, 299, 50, 199, 0x4000, far), (250, 421, 150, 301, 0x2000, near)]
+    for n, box in enumerate(boxes):
+        first, second = rectangle(*box)
+        await mem_write(pc, geom + 32 * n, first)
+        await mem_write(pc, shade + 64 * n, second)
+
+    await pc.write(FB_BASE, fb)
+    await pc.write(FB_CTRL, 1)
+    await pc.write(FB_STATUS, 1)
+    for reg, value in ((PVR_TRIANGLES, len(boxes)), (PVR_GEOM, geom), (PVR_SHADE, shade), (PVR_LIST, lists),
+                       (PVR_FB, fb), (PVR_BACKGROUND, background)):
+        await pc.write(reg, value)
+    assert await pc.read(PVR_TRIANGLES) == len(boxes)
+    await pc.write(PVR_CTRL, 1)
+    for _ in range(2000):
+        if not await pc.read(PVR_CTRL) & 1:
+            break
+    else:
+        raise AssertionError("the frame never finished")
+
+    to565 = lambda c: (c[0] >> 3) << 11 | (c[1] >> 2) << 5 | (c[2] >> 3)
+
+    def right(x, y):
+        colour = background
+        for x0, x1, y0, y1, _depth, c in boxes:       # the nearer one is the later
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                colour = to565(c)
+        return colour
+
+    places = [(0, 0), (639, 479), (99, 50), (100, 50), (100, 49), (299, 199), (300, 199), (249, 150), (250, 150),
+              (250, 149), (299, 199), (299, 200), (300, 200), (421, 301), (422, 301), (421, 302), (175, 120),
+              (320, 250), (275, 175), (31, 31), (32, 32), (607, 447), (608, 448)]
+    for x, y in places:
+        got = (await mem_read(pc, fb + FB_STRIDE * y + x, 1))[0]
+        assert got == right(x, y), f"pixel {x},{y}: 0x{got:04x}, should be 0x{right(x, y):04x}"
+
+    assert await pc.read(PVR_DROPPED) == 0
+    clocks = await pc.read(PVR_CLOCKS)
+    assert 500_000 < clocks < 2_000_000, clocks
+    dut._log.info(f"a frame of two rectangles with the display on: {clocks} clocks")
+    assert not await pc.read(FB_STATUS) & 1, "a display line arrived too late while the frame was drawn"
+    no_model_errors(dut)
+
+
 def test_core():
     build_dir = ROOT / "build" / "cocotb" / "core"
     rtl = ROOT / "rtl"

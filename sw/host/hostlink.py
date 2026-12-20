@@ -19,10 +19,11 @@ From the shell (after `source scripts/env.sh`):
     python sw/host/hostlink.py fb image cat.png  # any picture Pillow can open
     python sw/host/hostlink.py fb scroll         # move the picture with FB_BASE
     python sw/host/hostlink.py fb off            # back to the built-in test pattern
+    python sw/host/hostlink.py render build/scenes/town.pvrs   # the tile renderer draws a scene
 
 The wire format is in rtl/host/host_bridge.sv and the register tables in
 rtl/host/sys_regs.sv, rtl/mem/mem_regs.sv, rtl/mem/mem_bist.sv and
-rtl/video/fb_regs.sv; the addresses below must stay in step with those tables.
+rtl/video/fb_regs.sv, rtl/tile/tile_render.sv; the addresses below must stay in step with those tables.
 """
 
 import argparse
@@ -58,6 +59,29 @@ FB_BASE = 0x0304
 FB_STATUS = 0x0308
 FB_SIZE = 0x030C
 FB_STRIDE = 0x0310
+
+# The tile renderer, rtl/tile/tile_render.sv.
+PVR_CTRL = 0x0400          # write [0] draw, [1] forget the textures in the cache; read [0] busy
+PVR_TRIANGLES = 0x0404
+PVR_GEOM_BASE = 0x0408
+PVR_SHADE_BASE = 0x040C
+PVR_LIST_BASE = 0x0410
+PVR_FB_BASE = 0x0414
+PVR_BACKGROUND = 0x0418
+PVR_FOG_COLOR = 0x041C
+PVR_FOG_TABLE = 0x0420     # write: [13:8] entry, [7:0] value
+PVR_CLOCKS = 0x0424
+PVR_BIN_CLOCKS = 0x0428
+PVR_TILE_CLOCKS = 0x042C
+PVR_DROPPED = 0x0430
+PVR_QUADS = 0x0434
+PVR_RECORDS = 0x0438
+PVR_TEX_BLOCKS = 0x043C
+PVR_OVER = 0x0440
+# Where a scene goes in the memory (as in sim/verilator/tb_render.cpp):
+# textures from word 0, then the framebuffer, the tiles' lists, the records.
+SCENE_FB, SCENE_LISTS, SCENE_GEOM, SCENE_SHADE = 0x080000, 0x100000, 0x200000, 0x300000
+SCREEN_W, SCREEN_H = 640, 480
 
 ID_VALUE = 0x5056_0001
 LED_OVERRIDE = 0x100
@@ -478,6 +502,116 @@ def cmd_bist(link, args):
     print("all ok" if total == 0 else "FAILED")
     return 1 if total else 0
 
+class SceneFile:
+    """A scene as `build/ref/pvr_ref export` writes it: what goes into the
+    memory and the registers, and the picture and counters that are right."""
+
+    def __init__(self, path):
+        data = open(path, "rb").read()
+        if data[:4] != b"PVRS" or struct.unpack_from("<I", data, 4)[0] != 1:
+            raise HostLinkError(f"{path} is no scene file of version 1")
+        (self.triangles, self.background, self.fog_colour, self.quads, self.records,
+         texture_words) = struct.unpack_from("<6I", data, 8)
+        at = 32
+        self.fog = list(data[at : at + 64])
+        at += 64
+
+        def words(count):
+            nonlocal at
+            out = list(struct.unpack_from(f"<{count}H", data, at))
+            at += 2 * count
+            return out
+
+        self.textures = words(texture_words)
+        self.geometry = words(32 * self.triangles)
+        self.shading = words(64 * self.triangles)
+        self.picture = words(SCREEN_W * SCREEN_H)
+        if at != len(data):
+            raise HostLinkError(f"{path}: {len(data) - at} bytes too many")
+        if texture_words > SCENE_FB:
+            raise HostLinkError(f"{path}: the textures do not fit below the framebuffer")
+
+
+def save_picture(path, words):
+    from PIL import Image
+    rgb = bytearray()
+    for c in words:
+        r, g, b = c >> 11, (c >> 5) & 0x3F, c & 0x1F
+        rgb += bytes((r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2))
+    Image.frombytes("RGB", (SCREEN_W, SCREEN_H), bytes(rgb)).save(path)
+
+
+def cmd_render(link, args):
+    """Load a scene, let the tile renderer draw it, read the framebuffer back
+    and compare it with the reference model's picture, every pixel."""
+    scene = SceneFile(args.scene)
+    stride = link.fb_stride()
+    started = time.perf_counter()
+    if scene.textures:
+        link.mem_write(0, scene.textures)
+    link.mem_write(SCENE_GEOM, scene.geometry)
+    link.mem_write(SCENE_SHADE, scene.shading)
+    link.write_many([(PVR_TRIANGLES, scene.triangles), (PVR_GEOM_BASE, SCENE_GEOM), (PVR_SHADE_BASE, SCENE_SHADE),
+                     (PVR_LIST_BASE, SCENE_LISTS), (PVR_FB_BASE, SCENE_FB), (PVR_BACKGROUND, scene.background),
+                     (PVR_FOG_COLOR, scene.fog_colour)]
+                    + [(PVR_FOG_TABLE, i << 8 | v) for i, v in enumerate(scene.fog)])
+    if link.read(PVR_TRIANGLES) != scene.triangles:
+        print("this bitstream has no tile renderer (its register does not keep a value)")
+        return 1
+    print(f"{args.scene}: {scene.triangles} triangles, {len(scene.textures)} texture words, "
+          f"loaded in {time.perf_counter() - started:.2f} s")
+    link.fb_show(SCENE_FB)
+    link.write(FB_STATUS, 1)
+
+    failed = False
+    for frame in range(args.frames):
+        if args.check and frame == 0:
+            # A colour no scene has, so that a pixel never written shows.
+            for line in range(SCREEN_H):
+                link.mem_write(SCENE_FB + line * stride, [0xDEAD] * SCREEN_W)
+        quads0, records0 = link.read_many([PVR_QUADS, PVR_RECORDS])
+        link.write(PVR_CTRL, 3 if frame == 0 else 1)
+        deadline = time.monotonic() + 10.0
+        while link.read(PVR_CTRL) & 1:
+            if time.monotonic() > deadline:
+                print("the frame did not finish in 10 s")
+                return 1
+        clocks, bin_clocks, tile_clocks, dropped, quads, records, blocks, over = link.read_many(
+            [PVR_CLOCKS, PVR_BIN_CLOCKS, PVR_TILE_CLOCKS, PVR_DROPPED, PVR_QUADS, PVR_RECORDS, PVR_TEX_BLOCKS, PVR_OVER])
+        quads, records = (quads - quads0) & 0xFFFFFFFF, (records - records0) & 0xFFFFFFFF
+        if frame == 0 or frame == args.frames - 1:
+            hz = args.clock * 1e6
+            print(f"frame {frame}: {clocks} clocks ({hz / clocks:.1f} frames a second at {args.clock:.2f} MHz): Pass 1 {bin_clocks}, "
+                  f"a tile {(clocks - bin_clocks) / 300:.0f} on average, {tile_clocks} the longest, {over} of 300 over the budget")
+            print(f"  quads {quads} (the model {scene.quads}), second records fetched {records}"
+                  f"{f' (the model {scene.records})' if frame == 0 else ''}, texture blocks {blocks}, list entries dropped {dropped}")
+        if quads != scene.quads or dropped or (frame == 0 and records != scene.records):
+            print(f"frame {frame}: the counters are not the model's")
+            failed = True
+
+    if args.check:
+        started = time.perf_counter()
+        got = []
+        for line in range(SCREEN_H):
+            got += link.mem_read(SCENE_FB + line * stride, SCREEN_W)
+        wrong = [i for i in range(len(got)) if got[i] != scene.picture[i]]
+        print(f"framebuffer read back in {time.perf_counter() - started:.2f} s: "
+              + ("the model's picture, every pixel" if not wrong else
+                 f"{len(wrong)} pixels DIFFER, the first at {wrong[0] % SCREEN_W},{wrong[0] // SCREEN_W} "
+                 f"(0x{got[wrong[0]]:04x}, the model 0x{scene.picture[wrong[0]]:04x})"))
+        failed |= bool(wrong)
+        if args.save:
+            save_picture(args.save, got)
+            print(f"the board's picture: {args.save}")
+    late = link.read(FB_STATUS) & 1
+    lost = link.read(STATUS) & 1
+    if late:
+        print("a display line arrived too late while drawing")
+    if lost:
+        print("a byte from the PC was lost")
+    return 1 if failed or lost else 0
+
+
 def test_picture(width, height):
     """A picture that shows at a glance whether every pixel is where it should
     be: a white outline one pixel wide, colour ramps, colour bars, a patch of
@@ -586,6 +720,14 @@ def main():
     p.add_argument("--passes", type=int, default=2)
     p.add_argument("--seed", type=int, default=1)
     p.set_defaults(func=cmd_bist)
+
+    p = sub.add_parser("render", help="the tile renderer draws a scene file (build/ref/pvr_ref export)")
+    p.add_argument("scene")
+    p.add_argument("--frames", type=int, default=1, help="draw it this many times")
+    p.add_argument("--no-check", dest="check", action="store_false", help="do not read the framebuffer back")
+    p.add_argument("--save", help="write the board's picture to this file (PNG)")
+    p.add_argument("--clock", type=float, default=500 / 6, help="the system clock in MHz, for frames a second")
+    p.set_defaults(func=cmd_render)
 
     p = sub.add_parser("fb", help="framebuffer: load and show a picture")
     p.add_argument("action", choices=["pattern", "image", "fill", "scroll", "on", "off"])
