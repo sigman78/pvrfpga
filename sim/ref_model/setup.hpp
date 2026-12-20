@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "format.hpp"
+#include "pipeline.hpp"
 
 namespace pvr {
 
@@ -11,24 +12,47 @@ struct Corner {
     int x, y;      // sixteenths of a pixel, 0 .. COORD_MAX
     int z;         // 1 .. 65534
     int r = 255, g = 255, b = 255;   // 0 .. 255
+    // For a texture: u / w, v / w and 1 / w, with u and v in texels and w the
+    // distance from the eye. These change evenly across the screen.
+    double uw = 0, vw = 0, iw = 1;
+};
+
+// What a triangle is drawn with.
+struct Material {
+    bool texture = false;
+    Texture tex;
+    bool filter = true;
+    bool mip = true;          // from the texture's smaller copies, if it has them
+    bool two_levels = true;   // a mix of two of them
+    double mip_bias = 0;      // 1: a level smaller (smoother), -1: a level larger (sharper)
+    bool fog = false;
+    bool dither = true;
 };
 
 // The record of a triangle, or nothing if it has no area or no pixel's centre
 // can be in it. The corners may come in either winding.
-std::optional<Record> setup(Corner c0, Corner c1, Corner c2, bool translucent = false);
+std::optional<Record> setup(Corner c0, Corner c1, Corner c2, bool translucent = false, const Material& material = {});
 
 // A corner before it is cut to the screen and rounded to sixteenths.
 struct Point {
     double x, y;   // pixels
     double z;      // 0 .. 1, nearer is smaller
     double r = 255, g = 255, b = 255;   // 0 .. 255
+    double u = 0, v = 0;                // texels
+    double w = 1;                       // distance from the eye, above 0
 };
 
 // Cuts the triangle to the screen, rounds, and appends the records of what is
 // left (0 to 5 triangles) to `out`. Returns how many it appended.
-int submit(std::vector<Record>& out, Point p0, Point p1, Point p2, bool translucent = false);
+int submit(std::vector<Record>& out, Point p0, Point p1, Point p2, bool translucent = false, const Material& material = {});
 // The same with one colour for the three corners.
 int submit(std::vector<Record>& out, Point p0, Point p1, Point p2, uint16_t colour, bool translucent = false);
+
+// Puts a texture of (1 << nu) x (1 << nv) texels into the world's memory, at
+// the next free multiple of 64 words, with its smaller copies if wanted
+// (each texel of a copy the mean of those it covers). `colour(u, v)` gives a
+// texel as RGB565.
+Texture add_texture(World& world, int nu, int nv, bool levels, uint16_t (*colour)(int u, int v));
 
 inline uint16_t rgb565(int r, int g, int b) { return uint16_t(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)); }
 

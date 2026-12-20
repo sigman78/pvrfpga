@@ -150,8 +150,8 @@ $(BUILD)/ref/pvr_ref: $(REF_SRC) $(REF_HDR)
 	@mkdir -p $(dir $@)
 	$(CXX) -std=c++20 -O2 -Wall -Wextra -Wpedantic -o $@ $(REF_SRC)
 
-ref: $(BUILD)/ref/pvr_ref
-	$< test
+ref: $(BUILD)/ref/pvr_ref sim/ref_model/golden/pixel_vectors.txt
+	$< test sim/ref_model/golden/pixel_vectors.txt
 
 check: lint sim ref test formal
 

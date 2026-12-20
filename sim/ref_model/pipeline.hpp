@@ -15,10 +15,44 @@
 #include <vector>
 
 #include "format.hpp"
+#include "pixel.hpp"
 
 namespace pvr {
 
 using Frame = std::vector<uint16_t>;   // SCREEN_W * SCREEN_H colours, line after line
+
+// What a frame is drawn with besides its triangles: the memory with the
+// textures in it, and the registers that hold for the whole frame.
+struct World {
+    std::vector<uint16_t> mem;       // from word address 0; what is beyond reads 0
+    uint16_t background = 0x10A4;    // where no triangle is
+    uint16_t fog_colour = 0;
+    FogTable fog{};
+    uint16_t read(uint32_t addr) const { return addr < mem.size() ? mem[addr] : 0; }
+};
+
+// The texture cache, counted only: `places` blocks of `block` words, a
+// block's place is its number's lowest bits (as the sibling's rast_cache).
+struct TexCache {
+    int block, places;
+    std::vector<uint32_t> kept;      // block number + 1, or 0
+    uint64_t looked = 0, fetched = 0;
+    TexCache(int block_words, int n) : block(block_words), places(n), kept(size_t(n)) {}
+    void use(uint32_t addr) {
+        uint32_t b = addr / uint32_t(block);
+        looked++;
+        if (kept[b % uint32_t(places)] != b + 1) {
+            kept[b % uint32_t(places)] = b + 1;
+            fetched++;
+        }
+    }
+};
+
+// A pixel's colour from its triangle's record and the six plane values there
+// (red, green, blue, S, T, Q), its depth and its place on the screen. If
+// `caches` is given, every texel address is shown to each of them.
+uint16_t shade_pixel(const Record& r, const uint32_t value[Record::PLANES], int depth, int x, int y, const World& world,
+                     std::vector<TexCache>* caches = nullptr);
 
 struct Lists {
     std::array<std::vector<uint16_t>, TILES> opaque, translucent;
@@ -75,7 +109,11 @@ struct Shade {
 
     // Colours the tile at (tx, ty) from the tags in `hsr` into `frame`.
     // Returns the number of triangles that show.
-    int tile(const std::vector<Record>& pb, const Hsr& hsr, int tx, int ty, uint16_t background,
+    std::vector<TexCache> caches;             // the texture caches tried side by side
+    uint64_t textured_pixels = 0;
+
+    Shade();
+    int tile(const std::vector<Record>& pb, const Hsr& hsr, int tx, int ty, const World& world,
              std::vector<uint16_t>& frame);
 };
 
@@ -107,9 +145,9 @@ inline constexpr int SETUP_CLOCKS = 4;
 
 // The whole frame through the passes. Translucent lists are made but not
 // drawn yet.
-Frame render(const std::vector<Record>& pb, uint16_t background, Stats* stats = nullptr);
+Frame render(const std::vector<Record>& pb, const World& world, Stats* stats = nullptr);
 
 // The same picture the plain way.
-Frame immediate(const std::vector<Record>& pb, uint16_t background);
+Frame immediate(const std::vector<Record>& pb, const World& world);
 
 }  // namespace pvr

@@ -50,8 +50,8 @@
 //
 // Pass 2A reads fields 0 to 10 (22 memory words).
 //
-// The second is 128 bytes, 32 fields. So far it holds the colour: red, green
-// and blue are planes like the depth,
+// The second is 128 bytes, 32 fields. Red, green and blue are planes like
+// the depth,
 //     c(px, py) = c0 + dcdx * px + dcdy * py   modulo 2^32, in 16.16
 // with 0 .. 255 at the corners. The pixel's value is bits 25:16 read as a
 // signed number and cut to 0 .. 255. Within what is promised the cut never
@@ -59,14 +59,27 @@
 // triangles thinner than a pixel, so that a step gone wild gives a pixel
 // too dark or too bright and not one that wraps from one to the other.
 //
+// S, T and Q are three more planes, whole 32-bit numbers modulo 2^32 (S and T
+// signed, Q unsigned): the place in the texture is u = 4096 S / Q and
+// v = 4096 T / Q texels, divided for every pixel (pixel.hpp). The host makes
+// Q about 2^31 at the corner nearest the eye.
+//
 //   field
 //    0-2   red:   c0, dcdx, dcdy
 //    3-5   green
 //    6-8   blue
-//    9-31  0 (texture and the rest, to come)
+//    9-11  S
+//   12-14  T
+//   15-17  Q
+//   18     [15:0]  where among the texture's smaller copies (pixel.hpp, mip_lod)
+//          [16] texture  [17] filtered  [18] from its smaller copies
+//          [19] a mix of two of them  [20] fog  [21] dithering
+//          [22] the texture has smaller copies
+//   19     [23:0] the texture's address  [27:24], [31:28] logarithms of its
+//          width and height
+//   20-31  0
 //
-// Pass 2B reads fields 0 to 8 (18 memory words) for now. The pixel's colour
-// goes to the framebuffer as RGB565, the low bits dropped.
+// Pass 2B reads fields 0 to 19 (40 memory words).
 #pragma once
 #include <array>
 #include <cstdint>
@@ -90,7 +103,7 @@ inline constexpr int COORD_MAX = 1024 * SUB - 1;     // largest corner coordinat
 inline constexpr int RECORD_FIELDS = 16;
 inline constexpr int HSR_FIELDS = 11;                // what Pass 2A reads
 inline constexpr int SHADE_RECORD_FIELDS = 32;
-inline constexpr int SHADE_FIELDS = 9;               // what Pass 2B reads
+inline constexpr int SHADE_FIELDS = 20;              // what Pass 2B reads
 
 struct Record {
     std::array<uint32_t, RECORD_FIELDS> f{};         // the first record
@@ -115,11 +128,19 @@ struct Record {
         int c = int32_t(v << 6) >> 22;   // bits 25:16, signed
         return c < 0 ? 0 : c > 255 ? 255 : c;
     }
-    uint16_t colour(uint32_t x, uint32_t y) const {
-        int c[3];
-        for (int i = 0; i < 3; i++) c[i] = channel(g[3 * i] + g[3 * i + 1] * x + g[3 * i + 2] * y);
-        return uint16_t((c[0] >> 3) << 11 | (c[1] >> 2) << 5 | (c[2] >> 3));
-    }
+
+    static constexpr int PLANES = 6;   // of the second record: red, green, blue, S, T, Q
+    uint16_t lod_base() const { return uint16_t(g[18]); }
+    bool textured() const { return g[18] >> 16 & 1; }
+    bool filtered() const { return g[18] >> 17 & 1; }
+    bool mip() const { return g[18] >> 18 & 1; }
+    bool two_levels() const { return g[18] >> 19 & 1; }
+    bool fog() const { return g[18] >> 20 & 1; }
+    bool dither() const { return g[18] >> 21 & 1; }
+    bool tex_levels() const { return g[18] >> 22 & 1; }
+    uint32_t tex_base() const { return g[19] & 0xFFFFFF; }
+    int tex_nu() const { return g[19] >> 24 & 15; }
+    int tex_nv() const { return g[19] >> 28 & 15; }
 };
 
 }  // namespace pvr

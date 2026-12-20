@@ -11,9 +11,13 @@
 //     hold what the plain way's depth buffer holds.
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <random>
+#include <sstream>
+#include <string>
 
 #include "pipeline.hpp"
+#include "pixel.hpp"
 #include "scenes.hpp"
 #include "setup.hpp"
 
@@ -131,7 +135,8 @@ void test_depth() {
 
 void test_sheet() {
     for (unsigned seed = 1; seed <= 5; seed++) {
-        auto pb = find_scene("sheet")->make(seed);
+        World world;
+        auto pb = find_scene("sheet")->make(seed, world);
         std::vector<int> times(SCREEN_W * SCREEN_H);
         for (const Record& r : pb)
             for (int y = r.ymin(); y <= r.ymax(); y++)
@@ -209,13 +214,196 @@ void test_clip() {
                 inside, differ, depths);
 }
 
+// The per-pixel arithmetic against what the Voodoo-class project's model
+// gives (golden/pixel_vectors.txt; scripts/pixel_vectors.py says what the
+// lines are).
+void test_pixel(const std::string& golden) {
+    std::ifstream in(golden);
+    CHECK(in.good(), "cannot read %s", golden.c_str());
+    auto memory_word = [](uint32_t a) { return uint16_t(((a * 0x9E37 + 0x1234) ^ (a >> 5)) & 0xFFFF); };
+    auto fog_table = [](int k) {
+        FogTable t;
+        for (int i = 0; i < 64; i++) t[i] = uint8_t(k == 0 ? 0 : k == 1 ? 255 : k == 2 ? 4 * i : k == 3 ? i * i : i * 73 + 19);
+        return t;
+    };
+    World whole;   // for the whole pixels: the memory as the script has it
+    whole.mem.resize(0x4C0 + 90000);
+    for (size_t a = 0; a < whole.mem.size(); a++) whole.mem[a] = memory_word(uint32_t(a));
+    std::string line;
+    long lines = 0;
+    while (std::getline(in, line)) {
+        std::istringstream ls(line);
+        char kind;
+        long long v[20] = {};
+        ls >> kind;
+        for (int i = 0; i < 20 && ls >> v[i]; i++) {}
+        lines++;
+        const char* text = line.c_str();
+        if (kind == 'E') {
+            Rgb c = expand565(uint16_t(v[0]));
+            CHECK(c.r == v[1] && c.g == v[2] && c.b == v[3], "%s: %d %d %d", text, c.r, c.g, c.b);
+        } else if (kind == 'D') {
+            int w = to565({int(v[0]), int(v[1]), int(v[2])}, int(v[3]), int(v[4]), v[5] != 0);
+            CHECK(w == v[6], "%s: %d", text, w);
+        } else if (kind == 'F') {
+            int w = fog_weight(fog_table(int(v[0])), int(v[1]));
+            CHECK(w == v[2], "%s: %d", text, w);
+        } else if (kind == 'P') {
+            TexPoint p = perspective(uint32_t(v[0]), uint32_t(v[1]), uint32_t(v[2]));
+            CHECK(p.u == v[3] && p.v == v[4], "%s: %d %d", text, p.u, p.v);
+        } else if (kind == 'L') {
+            Levels l = mip_levels(uint32_t(v[0]), uint16_t(v[1]), int(v[2]));
+            int one = mip_level(uint32_t(v[0]), uint16_t(v[1]), int(v[2]));
+            CHECK(l.own == v[3] && l.next == v[4] && l.frac == v[5] && one == v[6], "%s: %d %d %d %d", text, l.own, l.next,
+                  l.frac, one);
+        } else if (kind == 'T') {
+            Texture tex{0x4C0, int(v[0]), int(v[1]), v[2] != 0};
+            Rgb c = texel(tex, v[4] != 0, int(v[5]), int(v[6]), int(v[3]), memory_word);
+            CHECK(c.r == v[7] && c.g == v[8] && c.b == v[9], "%s: %d %d %d", text, c.r, c.g, c.b);
+        } else if (kind == 'X') {
+            // That model's mode bits: 8 dithering, 16 texture, 32 filtered,
+            // 128 smaller copies, 512 fog, 1024 a mix of two.
+            Record r{};
+            int mode = int(v[0]);
+            r.g[18] = (uint32_t(v[4]) & 0xFFFF) | uint32_t(mode >> 4 & 1) << 16 | uint32_t(mode >> 5 & 1) << 17 |
+                      uint32_t(mode >> 7 & 1) << 18 | uint32_t(mode >> 10 & 1) << 19 | uint32_t(mode >> 9 & 1) << 20 |
+                      uint32_t(mode >> 3 & 1) << 21 | uint32_t(v[3]) << 22;
+            r.g[19] = 0x4C0 | uint32_t(v[1]) << 24 | uint32_t(v[2]) << 28;
+            whole.fog = fog_table(int(v[5]));
+            whole.fog_colour = uint16_t(v[6]);
+            uint32_t value[Record::PLANES] = {uint32_t(v[10]) << 16 | 0x1234, uint32_t(v[11]) << 16 | 0xFEDC, uint32_t(v[12]) << 16,
+                                              uint32_t(v[13]), uint32_t(v[14]), uint32_t(v[15])};
+            int w = shade_pixel(r, value, int(v[9]), int(v[7]), int(v[8]), whole);
+            CHECK(w == v[16], "%s: %d", text, w);
+        } else {
+            CHECK(false, "a line of an unknown kind: %s", text);
+        }
+    }
+    CHECK(lines > 10000, "only %ld lines in %s", lines, golden.c_str());
+    std::printf("pixel: %ld cases as the Voodoo-class model has them\n", lines);
+}
+
+// Where a pixel is in the texture, from the record, against the plain
+// statement: u / w, v / w and 1 / w change evenly across the screen, and u is
+// the first divided by the last. And which of the texture's smaller copies:
+// a texture drawn at 1, 2, 4 texels a pixel takes copy 0, 1, 2.
+void test_texture() {
+    std::mt19937 rng(14);
+    long looked = 0;
+    int worst = 0;
+    double worst_cut = -100;
+    Material look;
+    look.texture = true;
+    look.tex = {64, 8, 8, true};
+    for (int n = 0; n < 6000; n++) {
+        Corner c[3];
+        int ox = int(rng() % (16 * 500)), oy = int(rng() % (16 * 380));
+        for (auto& p : c) {
+            p = {ox + int(rng() % 1600), oy + int(rng() % 1600), 1 + int(rng() % 65534)};
+            double u = int(rng() % 2000) - 1000, v = int(rng() % 2000) - 1000, w = 1 + (rng() % 4900) / 100.0;
+            if (n % 4 == 0) w = 1;   // no perspective
+            p.uw = u / w, p.vw = v / w, p.iw = 1 / w;
+        }
+        auto r = setup(c[0], c[1], c[2], false, look);
+        if (!r) continue;
+        double area = double(c[1].x - c[0].x) * (c[2].y - c[0].y) - double(c[2].x - c[0].x) * (c[1].y - c[0].y);
+        if (std::fabs(area) < 256.0 * 200) continue;
+        auto at = [&](double Corner::*part, int x, int y) {   // the plane through the corners' values, at a pixel
+            double d1 = c[1].*part - c[0].*part, d2 = c[2].*part - c[0].*part;
+            double sx = (d1 * (c[2].y - c[0].y) - d2 * (c[1].y - c[0].y)) / area;
+            double sy = (d2 * (c[1].x - c[0].x) - d1 * (c[2].x - c[0].x)) / area;
+            return c[0].*part + sx * (16 * x + 8 - c[0].x) + sy * (16 * y + 8 - c[0].y);
+        };
+        for (int y = r->ymin(); y <= r->ymax(); y += 2) {
+            for (int x = r->xmin(); x <= r->xmax(); x += 2) {
+                if (!covers(*r, x, y)) continue;
+                double iw = at(&Corner::iw, x, y);
+                double want[2] = {at(&Corner::uw, x, y) / iw * 16, at(&Corner::vw, x, y) / iw * 16};   // sixteenths
+                uint32_t val[3];
+                for (int i = 0; i < 3; i++) val[i] = r->g[9 + 3 * i] + r->g[10 + 3 * i] * uint32_t(x) + r->g[11 + 3 * i] * uint32_t(y);
+                TexPoint p = perspective(val[0], val[1], val[2]);
+                const int got[2] = {p.u, p.v};
+                for (int k = 0; k < 2; k++) {
+                    int off = (got[k] - int(std::floor(want[k]))) & 0xFFF;   // 12 bits: the texture repeats
+                    if (off > 2048) off -= 4096;
+                    worst = std::max(worst, std::abs(off));
+                    CHECK(std::abs(off) <= 3, "texture %d pixel %d,%d: %c is %d sixteenths, plainly %.2f", n, x, y, "uv"[k], got[k],
+                          want[k]);
+                }
+                looked++;
+            }
+        }
+    }
+    // Cut by the screen's sides: the pieces show the texture where the
+    // uncut triangle would. (Corners of pieces are rounded to sixteenths of
+    // a pixel, which moves the texture by that much of its step.)
+    long cut = 0;
+    for (int n = 0; n < 300; n++) {
+        Point p[3];
+        for (auto& q : p) {
+            q.x = int(rng() % 1600) - 480, q.y = int(rng() % 1200) - 360, q.z = 0.5;
+            q.u = int(rng() % 600) - 300, q.v = int(rng() % 600) - 300, q.w = 1 + (rng() % 700) / 100.0;
+        }
+        double area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[2].x - p[0].x) * (p[1].y - p[0].y);
+        if (std::fabs(area) < 40000) continue;
+        auto at = [&](int k, double x, double y) {   // k: 0 u / w, 1 v / w, 2 1 / w
+            auto val = [&](const Point& q) { return k == 0 ? q.u / q.w : k == 1 ? q.v / q.w : 1 / q.w; };
+            double d1 = val(p[1]) - val(p[0]), d2 = val(p[2]) - val(p[0]);
+            double sx = (d1 * (p[2].y - p[0].y) - d2 * (p[1].y - p[0].y)) / area;
+            double sy = (d2 * (p[1].x - p[0].x) - d1 * (p[2].x - p[0].x)) / area;
+            return val(p[0]) + sx * (x + 0.5 - p[0].x) + sy * (y + 0.5 - p[0].y);
+        };
+        std::vector<Record> pb;
+        submit(pb, p[0], p[1], p[2], false, look);
+        for (const Record& r : pb) {
+            if ((r.xmax() - r.xmin()) * (r.ymax() - r.ymin()) < 400) continue;   // slivers: nothing promised
+            for (int y = r.ymin(); y <= r.ymax(); y += 5) {
+                for (int x = r.xmin(); x <= r.xmax(); x += 5) {
+                    if (!covers(r, x, y)) continue;
+                    uint32_t val[3];
+                    for (int i = 0; i < 3; i++) val[i] = r.g[9 + 3 * i] + r.g[10 + 3 * i] * uint32_t(x) + r.g[11 + 3 * i] * uint32_t(y);
+                    TexPoint tp = perspective(val[0], val[1], val[2]);
+                    const int got[2] = {tp.u, tp.v};
+                    for (int k = 0; k < 2; k++) {
+                        auto plain = [&](double px, double py) { return at(k, px, py) / at(2, px, py) * 16; };
+                        double want = plain(x, y);
+                        double step = std::fabs(plain(x + 1, y) - want) + std::fabs(plain(x, y + 1) - want);
+                        int off = (got[k] - int(std::floor(want))) & 0xFFF;
+                        if (off > 2048) off -= 4096;
+                        worst_cut = std::max(worst_cut, std::abs(off) - step / 4);
+                        CHECK(std::abs(off) <= 4 + step / 4, "cut texture %d pixel %d,%d: %c is %d sixteenths, plainly %.2f", n, x, y,
+                              "uv"[k], got[k], want);
+                    }
+                    cut++;
+                }
+            }
+        }
+    }
+    CHECK(cut > 20000, "only %ld pixels of cut textures looked at", cut);
+    std::printf("texture cut by the screen: %ld pixels looked at, worst %.1f sixteenths past a quarter step\n", cut, worst_cut);
+    for (int texels = 1; texels <= 8; texels *= 2) {
+        for (double w : {1.0, 7.0}) {
+            Corner c[3] = {{160, 160, 100}, {16 * 300, 160, 100}, {160, 16 * 300, 100}};
+            double uv[3][2] = {{0, 0}, {290.0 * texels, 0}, {0, 290.0 * texels}};
+            for (int i = 0; i < 3; i++) c[i].uw = uv[i][0] / w, c[i].vw = uv[i][1] / w, c[i].iw = 1 / w;
+            auto r = setup(c[0], c[1], c[2], false, look);
+            uint32_t q = r->g[15] + r->g[16] * 100u + r->g[17] * 100u;
+            int level = mip_level(q, r->lod_base(), 8), want = texels == 1 ? 0 : texels == 2 ? 1 : texels == 4 ? 2 : 3;
+            CHECK(level == want, "%d texels a pixel at distance %.0f: copy %d", texels, w, level);
+        }
+    }
+    std::printf("texture: %ld pixels looked at, furthest from the plain place %d sixteenths of a texel\n", looked, worst);
+}
+
 void test_passes() {
     for (const Scene& scene : scenes()) {
         for (unsigned seed = 1; seed <= 3; seed++) {
-            auto pb = scene.make(seed);
+            World world;
+            world.background = 0x0841;
+            auto pb = scene.make(seed, world);
             CHECK(!pb.empty() && pb.size() <= size_t(MAX_TRIANGLES), "%s: %zu triangles", scene.name.c_str(), pb.size());
             Stats s;
-            Frame a = render(pb, 0x0841, &s), b = immediate(pb, 0x0841);
+            Frame a = render(pb, world, &s), b = immediate(pb, world);
             long differ = 0;
             for (size_t i = 0; i < a.size(); i++) differ += a[i] != b[i];
             CHECK(differ == 0, "%s seed %u: %ld pixels differ between the passes and the plain way", scene.name.c_str(),
@@ -228,11 +416,13 @@ void test_passes() {
 
 }  // namespace
 
-int run_tests() {
+int run_tests(const std::string& golden) {
+    test_pixel(golden);
     test_coverage();
     test_depth();
     test_sheet();
     test_clip();
+    test_texture();
     test_passes();
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;

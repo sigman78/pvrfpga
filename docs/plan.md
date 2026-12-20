@@ -94,13 +94,13 @@ Each step ends with `make check` passing, a line in `worklog.md` and an entry in
    tag; the same picture as a plain depth buffer. Figures and what they say:
    `hist/2026-12-20-oracle-first-picture.md`.
 3a. Next: question 8, the walk and the fetch, measured in the model.
-4. Pass 2B. Done: the second record with a colour per corner, ways A and B counted
-   (question 4: B). To come, in the sibling's order, each checked against its model
-   (`../vgafpga/sim/models/raster_model.py`) where the arithmetic can be the same, so that
-   its proven units (`rast_recip`, `rast_persp`, `rast_fog`) can be taken as they are:
-   dithering; textures without perspective, unfiltered then filtered; perspective; MIP
-   levels and the two-level mix; fog.
-5. Texture cache in front of a modelled SDRAM; question 5.
+4. Done: Pass 2B. The second record (128 bytes: colour, S, T, Q, modes, texture), ways A
+   and B counted (B with a store of 16 records: 1,100-1,314 clocks a tile; A 1,730-7,382),
+   and the sibling's per-pixel arithmetic word for word (`pixel.hpp`): perspective, MIP
+   levels and their mix, filter, fog, dither; held to the sibling's model by 10,786
+   recorded cases.
+5. Texture cache. Done: counted for blocks of 64 and 16 words. To do: a scene with large
+   textures to decide question 5, and the SDRAM's clocks for the fetches.
 6. Translucent lists.
 7. Clocks and memory words a tile, added up against 5,600 clocks and 200 MB/s.
 

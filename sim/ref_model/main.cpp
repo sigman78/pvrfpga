@@ -3,7 +3,8 @@
 //   pvr_ref list                         the scenes
 //   pvr_ref run SCENE [-s SEED] [-o FILE.ppm]
 //                                        draws the scene, prints what it cost
-//   pvr_ref test                         the model's own checks (test.cpp)
+//   pvr_ref test [VECTORS]               the model's own checks (test.cpp); VECTORS is
+//                                        golden/pixel_vectors.txt, found by itself from the repository's top
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -14,13 +15,12 @@
 #include "pipeline.hpp"
 #include "scenes.hpp"
 
-int run_tests();
+int run_tests(const std::string& golden);
 
 namespace {
 
 using namespace pvr;
 
-const uint16_t rgb565_background = 0x10A4;   // dark blue-grey
 
 void write_ppm(const std::string& path, const Frame& frame) {
     std::ofstream out(path, std::ios::binary);
@@ -48,10 +48,11 @@ void print_spread(const char* what, const std::array<int, TILES>& v) {
 }
 
 int run(const Scene& scene, unsigned seed, const std::string& out) {
-    auto pb = scene.make(seed);
+    World world;
+    auto pb = scene.make(seed, world);
     Stats s;
-    Frame frame = render(pb, rgb565_background, &s);
-    bool same = frame == immediate(pb, rgb565_background);
+    Frame frame = render(pb, world, &s);
+    bool same = frame == immediate(pb, world);
 
     const double pixels = SCREEN_W * SCREEN_H;
     std::printf("%s (seed %u): %s\n", scene.name.c_str(), seed, scene.what.c_str());
@@ -81,6 +82,14 @@ int run(const Scene& scene, unsigned seed, const std::string& out) {
                         1024 + double(sh.b_fetches[k] * SHADE_FETCH_CLOCKS) / TILES, double(sh.b_fetches[k]) / TILES,
                         k + 1 < Shade::STORES ? "," : "\n");
     }
+    if (s.shade.textured_pixels) {
+        std::printf("  textured pixels %llu; texture cache, words fetched a frame (blocks):", (unsigned long long)s.shade.textured_pixels);
+        for (const TexCache& c : s.shade.caches)
+            std::printf(" %d x %d words: %llu (%llu)%s", c.places, c.block, (unsigned long long)(c.fetched * uint64_t(c.block)),
+                        (unsigned long long)c.fetched, &c == &s.shade.caches.back() ? "\n" : ",");
+        std::printf("  texels looked up %llu, %.2f a textured pixel\n", (unsigned long long)s.shade.caches[0].looked,
+                    double(s.shade.caches[0].looked) / s.shade.textured_pixels);
+    }
     std::printf("  SDRAM row changes fetching, record of 64 / 32 / 16 words: Pass 2A %llu / %llu / %llu, Pass 2B %llu / %llu / %llu\n",
                 (unsigned long long)s.hsr_row_changes[0], (unsigned long long)s.hsr_row_changes[1],
                 (unsigned long long)s.hsr_row_changes[2], (unsigned long long)s.shade_row_changes[0],
@@ -98,7 +107,7 @@ int main(int argc, char** argv) {
         for (const auto& s : scenes()) std::printf("%-8s %s\n", s.name.c_str(), s.what.c_str());
         return 0;
     }
-    if (cmd == "test") return run_tests();
+    if (cmd == "test") return run_tests(argc > 2 ? argv[2] : "sim/ref_model/golden/pixel_vectors.txt");
     if (cmd == "run" && argc > 2) {
         unsigned seed = 1;
         std::string out;

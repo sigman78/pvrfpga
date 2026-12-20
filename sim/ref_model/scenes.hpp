@@ -5,12 +5,14 @@
 #include <vector>
 
 #include "format.hpp"
+#include "pipeline.hpp"
 
 namespace pvr {
 
 struct Scene {
     std::string name, what;
-    std::vector<Record> (*make)(unsigned seed);
+    // The triangles; textures and the frame's registers go into `world`.
+    std::vector<Record> (*make)(unsigned seed, World& world);
 };
 
 const std::vector<Scene>& scenes();

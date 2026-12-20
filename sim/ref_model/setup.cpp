@@ -18,7 +18,7 @@ uint32_t fixed16(double v) {
 
 }  // namespace
 
-std::optional<Record> setup(Corner c0, Corner c1, Corner c2, bool translucent) {
+std::optional<Record> setup(Corner c0, Corner c1, Corner c2, bool translucent, const Material& material) {
     // Twice the area, in 1/256 pixel^2. Positive is the winding the edge
     // functions below are written for; the other one gets two corners swapped.
     auto area2 = [](Corner p, Corner q, Corner r) {
@@ -63,11 +63,14 @@ std::optional<Record> setup(Corner c0, Corner c1, Corner c2, bool translucent) {
     // error is all in the start value.
     double dx1 = c[1].x - c[0].x, dx2 = c[2].x - c[0].x;
     double dy1 = c[1].y - c[0].y, dy2 = c[2].y - c[0].y;
-    auto plane = [&](double v0, double v1, double v2, uint32_t* out) {
+    // `bias` is the half unit; a value whose fraction is used too (S, T, Q)
+    // gets none. The steps for a pixel are handed back for whoever wants them.
+    auto plane = [&](double v0, double v1, double v2, uint32_t* out, double bias = 0.5, double* steps = nullptr) {
         double d1 = v1 - v0, d2 = v2 - v0;
         double sx = (d1 * dy2 - d2 * dy1) / double(area), sy = (d2 * dx1 - d1 * dx2) / double(area);
         uint32_t step_x = fixed16(sx * SUB), step_y = fixed16(sy * SUB);
-        double first = v0 + sx * (xmin * SUB + 8 - c[0].x) + sy * (ymin * SUB + 8 - c[0].y) + 0.5;
+        if (steps) steps[0] = sx * SUB, steps[1] = sy * SUB;
+        double first = v0 + sx * (xmin * SUB + 8 - c[0].x) + sy * (ymin * SUB + 8 - c[0].y) + bias;
         out[0] = fixed16(first) - step_x * uint32_t(xmin) - step_y * uint32_t(ymin);
         out[1] = step_x;
         out[2] = step_y;
@@ -76,19 +79,102 @@ std::optional<Record> setup(Corner c0, Corner c1, Corner c2, bool translucent) {
     plane(c[0].r, c[1].r, c[2].r, &r.g[0]);
     plane(c[0].g, c[1].g, c[2].g, &r.g[3]);
     plane(c[0].b, c[1].b, c[2].b, &r.g[6]);
+
+    uint32_t mode = uint32_t(material.fog) << 20 | uint32_t(material.dither) << 21;
+    if (material.texture) {
+        // Q is 1 / w scaled so that it is 2^31 at the corner nearest the eye;
+        // S and T are u / w and v / w on the same scale, less the 4096 that
+        // the division puts back. The planes are made in units of 65536, as
+        // the others are, so that the words come out as these whole numbers.
+        double nearest = std::max({c[0].iw, c[1].iw, c[2].iw});
+        double q[3], sv[3], tv[3];
+        for (int i = 0; i < 3; i++) {
+            q[i] = std::round(2147483648.0 * c[i].iw / nearest);
+            sv[i] = c[i].uw / c[i].iw * q[i] / 4096;
+            tv[i] = c[i].vw / c[i].iw * q[i] / 4096;
+        }
+        double step[3][2];
+        plane(sv[0] / 65536, sv[1] / 65536, sv[2] / 65536, &r.g[9], 0, step[0]);
+        plane(tv[0] / 65536, tv[1] / 65536, tv[2] / 65536, &r.g[12], 0, step[1]);
+        plane(q[0] / 65536, q[1] / 65536, q[2] / 65536, &r.g[15], 0, step[2]);
+
+        // Where among the texture's smaller copies: the level that is right
+        // at the triangle's middle, as a word for pixel.hpp's mip_lod (the
+        // sibling's mip_base). Right is the log2 of the texels that a step
+        // of one pixel crosses, across or down, whichever is more.
+        double sm = (sv[0] + sv[1] + sv[2]) / 3, tm = (tv[0] + tv[1] + tv[2]) / 3, qm = (q[0] + q[1] + q[2]) / 3;
+        double most = 0;
+        for (int way = 0; way < 2; way++) {
+            double ss = step[0][way] * 65536, ts = step[1][way] * 65536, qs = step[2][way] * 65536;
+            most = std::max(most, std::hypot(ss - sm / qm * qs, ts - tm / qm * qs) * 4096 / qm);
+        }
+        bool still = c[0].uw / c[0].iw == c[1].uw / c[1].iw && c[1].uw / c[1].iw == c[2].uw / c[2].iw &&
+                     c[0].vw / c[0].iw == c[1].vw / c[1].iw && c[1].vw / c[1].iw == c[2].vw / c[2].iw;
+        int base = -32768;
+        if (most > 0 && !still) {
+            double level = std::log2(most) + material.mip_bias + 0.5 - 0.086;
+            base = int(std::clamp(std::round(16 * level - 32 * (31 - std::log2(qm))), -32768.0, 32767.0));
+        }
+        mode |= uint32_t(base) & 0xFFFF;
+        mode |= 1u << 16 | uint32_t(material.filter) << 17 | uint32_t(material.mip) << 18 |
+                uint32_t(material.two_levels) << 19 | uint32_t(material.tex.levels) << 22;
+        r.g[19] = (material.tex.base & 0xFFFFFF) | uint32_t(material.tex.nu) << 24 | uint32_t(material.tex.nv) << 28;
+    }
+    r.g[18] = mode;
     return r;
 }
 
 int submit(std::vector<Record>& out, Point p0, Point p1, Point p2, uint16_t colour, bool translucent) {
     double r = (colour >> 11) * 255.0 / 31, g = ((colour >> 5) & 63) * 255.0 / 63, b = (colour & 31) * 255.0 / 31;
     for (Point* p : {&p0, &p1, &p2}) p->r = r, p->g = g, p->b = b;
-    return submit(out, p0, p1, p2, translucent);
+    return submit(out, p0, p1, p2, translucent, Material{});
 }
 
-int submit(std::vector<Record>& out, Point p0, Point p1, Point p2, bool translucent) {
+Texture add_texture(World& world, int nu, int nv, bool levels, uint16_t (*colour)(int u, int v)) {
+    Texture tex{uint32_t((world.mem.size() + 63) / 64 * 64), nu, nv, levels};
+    world.mem.resize(tex.base + texture_words(nu, nv, levels));
+    int w = 1 << nu, h = 1 << nv;
+    struct F {
+        double r, g, b;
+    };
+    std::vector<F> level(size_t(w * h));
+    for (int v = 0; v < h; v++)
+        for (int u = 0; u < w; u++) {
+            uint16_t c = colour(u, v);
+            level[size_t(v * w + u)] = {(c >> 11) / 31.0, ((c >> 5) & 63) / 63.0, (c & 31) / 31.0};
+        }
+    for (int n = 0;; n++) {
+        for (int v = 0; v < h; v++)
+            for (int u = 0; u < w; u++) {
+                F f = level[size_t(v * w + u)];
+                world.mem[tex.base + texel_place(nu, nv, n, uint32_t(u), uint32_t(v))] =
+                    uint16_t(std::lround(f.r * 31) << 11 | std::lround(f.g * 63) << 5 | std::lround(f.b * 31));
+            }
+        if (!levels || (w == 1 && h == 1)) break;
+        int hw = std::max(w / 2, 1), hh = std::max(h / 2, 1), ax = w / hw, ay = h / hh;
+        std::vector<F> half(size_t(hw * hh));
+        for (int v = 0; v < hh; v++)
+            for (int u = 0; u < hw; u++) {
+                F sum{0, 0, 0};
+                for (int dy = 0; dy < ay; dy++)
+                    for (int dx = 0; dx < ax; dx++) {
+                        F f = level[size_t((ay * v + dy) * w + ax * u + dx)];
+                        sum.r += f.r, sum.g += f.g, sum.b += f.b;
+                    }
+                half[size_t(v * hw + u)] = {sum.r / (ax * ay), sum.g / (ax * ay), sum.b / (ax * ay)};
+            }
+        level.swap(half);
+        w = hw, h = hh;
+    }
+    return tex;
+}
+
+int submit(std::vector<Record>& out, Point p0, Point p1, Point p2, bool translucent, const Material& material) {
     // Cut against the four sides of the screen, one after the other
-    // (Sutherland-Hodgman); depth and colour are linear on the screen, so
-    // they are cut along.
+    // (Sutherland-Hodgman). Depth and colour are linear on the screen, so
+    // they are cut along; of the texture it is u / w, v / w and 1 / w that
+    // are, so those stand in u, v and w while the cutting goes on.
+    for (Point* p : {&p0, &p1, &p2}) p->u /= p->w, p->v /= p->w, p->w = 1 / p->w;
     std::vector<Point> poly = {p0, p1, p2}, next;
     auto cut = [&](auto inside, auto cross) {
         next.clear();
@@ -103,13 +189,15 @@ int submit(std::vector<Record>& out, Point p0, Point p1, Point p2, bool transluc
     auto at_x = [](double x) {
         return [x](Point a, Point b) {
             double t = (x - a.x) / (b.x - a.x);
-            return Point{x, a.y + t * (b.y - a.y), a.z + t * (b.z - a.z), a.r + t * (b.r - a.r), a.g + t * (b.g - a.g), a.b + t * (b.b - a.b)};
+            return Point{x, a.y + t * (b.y - a.y), a.z + t * (b.z - a.z), a.r + t * (b.r - a.r), a.g + t * (b.g - a.g), a.b + t * (b.b - a.b),
+                         a.u + t * (b.u - a.u), a.v + t * (b.v - a.v), a.w + t * (b.w - a.w)};
         };
     };
     auto at_y = [](double y) {
         return [y](Point a, Point b) {
             double t = (y - a.y) / (b.y - a.y);
-            return Point{a.x + t * (b.x - a.x), y, a.z + t * (b.z - a.z), a.r + t * (b.r - a.r), a.g + t * (b.g - a.g), a.b + t * (b.b - a.b)};
+            return Point{a.x + t * (b.x - a.x), y, a.z + t * (b.z - a.z), a.r + t * (b.r - a.r), a.g + t * (b.g - a.g), a.b + t * (b.b - a.b),
+                         a.u + t * (b.u - a.u), a.v + t * (b.v - a.v), a.w + t * (b.w - a.w)};
         };
     };
     cut([](Point p) { return p.x >= 0; }, at_x(0));
@@ -123,12 +211,12 @@ int submit(std::vector<Record>& out, Point p0, Point p1, Point p2, bool transluc
                       std::clamp(int(std::lround(p.y * SUB)), 0, COORD_MAX),
                       std::clamp(int(std::lround(1 + p.z * 65533.0)), 1, 65534),
                       std::clamp(int(std::lround(p.r)), 0, 255), std::clamp(int(std::lround(p.g)), 0, 255),
-                      std::clamp(int(std::lround(p.b)), 0, 255)};
+                      std::clamp(int(std::lround(p.b)), 0, 255), p.u, p.v, p.w};
     };
     int made = 0;
     for (size_t i = 1; i + 1 < poly.size(); i++) {
         if (out.size() >= size_t(MAX_TRIANGLES)) break;
-        if (auto r = setup(corner(poly[0]), corner(poly[i]), corner(poly[i + 1]), translucent)) {
+        if (auto r = setup(corner(poly[0]), corner(poly[i]), corner(poly[i + 1]), translucent, material)) {
             out.push_back(*r);
             made++;
         }

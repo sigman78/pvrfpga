@@ -1,0 +1,89 @@
+// What happens to one pixel in Pass 2B, after its triangle's values are
+// known: perspective division, choice of MIP level, the texels and their
+// mix, fog, and the way to a 16-bit colour.
+//
+// This arithmetic is the Voodoo-class project's, word for word
+// (../vgafpga/sim/models/raster_model.py, where each piece is explained at
+// length): its hardware for it is proven and has run on the board, and is to
+// be taken over as it is. `pvr_ref test` holds every function here to what
+// that model gives (golden/pixel_vectors.txt, scripts/pixel_vectors.py).
+//
+// In short:
+//   u = 4096 * S / Q texels, in sixteenths, 12 bits kept (so the texture
+//       repeats): Q's leading zeros n are shifted out, the reciprocal of its
+//       upper 16 bits comes from a table, S << n is cut to 18 bits.
+//   level = (base + 32 n - the 5 bits below Q's first 1) / 16, in sixteenths
+//       of a level; with two levels the pixel mixes its own and the next.
+//   A texture is 1 << nu by 1 << nv texels (0 .. 8 each) in Morton order,
+//       its smaller copies behind it; a texel is a 16-bit colour.
+//   Filtered: the four texels around, mixed by 4 bits of fraction each way.
+//   colour = texel * (corner colour + 1) >> 8; then fog by a table of 64
+//       amounts over the depth; then, with dithering, onto the memory's
+//       scale plus a number from a 4x4 pattern.
+#pragma once
+#include <array>
+#include <cstdint>
+
+namespace pvr {
+
+struct Rgb {
+    int r, g, b;
+};
+
+Rgb expand565(uint16_t word);
+uint16_t to565(Rgb c, int x, int y, bool dither);
+
+using FogTable = std::array<uint8_t, 64>;
+int fog_weight(const FogTable& table, int depth);   // 0 .. 256
+
+int leading_zeros(uint32_t q);                      // 0 .. 31
+int reciprocal(int mantissa);                       // 32768 .. 65536
+struct TexPoint {
+    int u, v;                                       // sixteenths of a texel of level 0, 12 bits
+};
+TexPoint perspective(uint32_t s, uint32_t t, uint32_t q);
+
+int mip_lod(uint32_t q, uint16_t base);
+int mip_level(uint32_t q, uint16_t base, int last);
+struct Levels {
+    int own, next, frac;
+};
+Levels mip_levels(uint32_t q, uint16_t base, int last);
+
+struct Texture {
+    uint32_t base = 0;      // word address, a multiple of 64
+    int nu = 0, nv = 0;     // logarithms of width and height
+    bool levels = false;    // its smaller copies follow it
+    int last_level() const { return nu > nv ? nu : nv; }
+};
+uint32_t place_in(int turns, uint32_t u, uint32_t v);
+uint32_t level_start(int nu, int nv, int level);
+uint32_t texel_place(int nu, int nv, int level, uint32_t u, uint32_t v);
+uint32_t texture_words(int nu, int nv, bool levels);   // how many words it takes
+
+// The addresses of the texels that make the colour at u, v in a level
+// (upper left, upper right, lower left, lower right; one without filtering),
+// and the fractions to mix them by.
+struct Around {
+    std::array<uint32_t, 4> addr;
+    int count;
+    int fu, fv;
+};
+Around texels_around(const Texture& tex, bool filter, int u, int v, int level);
+
+// The texture's colour there. `read` gives the memory word at an address.
+template <class Read>
+Rgb texel(const Texture& tex, bool filter, int u, int v, int level, Read&& read) {
+    Around a = texels_around(tex, filter, u, v, level);
+    if (a.count == 1) return expand565(read(a.addr[0]));
+    Rgb t[4];
+    for (int i = 0; i < 4; i++) t[i] = expand565(read(a.addr[i]));
+    auto mix = [&](int Rgb::*part) {
+        int upper = t[0].*part * 16 + (t[1].*part - t[0].*part) * a.fu;   // sixteenths
+        int lower = t[2].*part * 16 + (t[3].*part - t[2].*part) * a.fu;
+        return (upper * 16 + (lower - upper) * a.fv + 128) >> 8;
+    };
+    return {mix(&Rgb::r), mix(&Rgb::g), mix(&Rgb::b)};
+}
+
+}  // namespace pvr
