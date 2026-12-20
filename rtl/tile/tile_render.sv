@@ -75,7 +75,8 @@ module tile_render #(
     input  logic          rsp_valid,
     input  logic [15:0]   rsp_rdata,
 
-    // and the texture cache's (reads only).
+    // and the texture cache's (reads only). Both get their answers on the
+    // same data wires.
     output logic          tex_req_valid,
     input  logic          tex_req_ready,
     output logic [AW-1:0] tex_req_addr,
@@ -93,10 +94,19 @@ module tile_render #(
     logic [15:0]   dropped;
     logic [31:0]   quads, records, tex_blocks;
 
-    wire write = bus_valid && bus_write;
-    wire go    = write && bus_addr == 8'h00 && bus_wdata[0] && !busy;
-    wire flush = write && bus_addr == 8'h00 && bus_wdata[1] && !busy;
-    wire fog_we = write && bus_addr == 8'h20 && !busy;
+    // What a write sets off goes through a register first: the bus's address
+    // decode is late in its clock.
+    wire  write = bus_valid && bus_write;
+    logic go, flush, fog_we;
+    logic [5:0] fog_at;
+    logic [7:0] fog_value;
+    always_ff @(posedge clk) begin
+        go        <= write && bus_addr == 8'h00 && bus_wdata[0] && !busy && !rst;
+        flush     <= write && bus_addr == 8'h00 && bus_wdata[1] && !busy && !rst;
+        fog_we    <= write && bus_addr == 8'h20 && !busy && !rst;
+        fog_at    <= bus_wdata[13:8];
+        fog_value <= bus_wdata[7:0];
+    end
 
     assign bus_ready = bus_valid;
 
@@ -147,7 +157,7 @@ module tile_render #(
     end
 
     // ---- the frame ------------------------------------------------------------------
-    typedef enum logic [3:0] {S_IDLE, S_BIN, S_COUNT, S_HSR, S_HSR_WAIT, S_SHADE, S_SHADE_WAIT, S_FLUSH, S_NEXT} state_t;
+    typedef enum logic [3:0] {S_IDLE, S_BIN, S_COUNT, S_HERE, S_HSR, S_HSR_WAIT, S_SHADE, S_SHADE_WAIT, S_FLUSH, S_NEXT} state_t;
     state_t state;
 
     logic [4:0] tx;
@@ -161,10 +171,28 @@ module tile_render #(
     logic [10:0] written;          // pixels of the tile that have their colour
     logic        flushing;
 
-    assign busy = (state != S_IDLE);
+    assign busy = (state != S_IDLE) || go;
+
+    // The memory's answers, through a register: whose answer it is comes out
+    // of the arbiter late in the clock.
+    logic        ans_valid, tex_ans_valid;
+    logic [15:0] ans_rdata;
+    always_ff @(posedge clk) begin
+        ans_valid     <= rsp_valid && !rst;
+        tex_ans_valid <= tex_rsp_valid && !rst;
+        ans_rdata     <= rsp_rdata;
+    end
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire [15:0] unused_tex_rdata = tex_rsp_rdata;    // the same wires as rsp_rdata
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    // The passes' memory requests, before the register stage (see below).
+    logic          mux_valid, mux_ready, mux_write;
+    logic [AW-1:0] mux_addr;
+    logic [15:0]   mux_wdata;
 
     // ---- Pass 1 ---------------------------------------------------------------------
-    logic [LIST_BITS:0] cnt_value;
+    logic [LIST_BITS:0] cnt_value, entries;
     logic               bin_req_valid, bin_req_write;
     logic [AW-1:0]      bin_req_addr;
     logic [15:0]        bin_req_wdata;
@@ -185,18 +213,17 @@ module tile_render #(
         .cnt_tile (tile),
         .cnt_value(cnt_value),
         .req_valid(bin_req_valid),
-        .req_ready(req_ready && in_bin),
+        .req_ready(mux_ready && in_bin),
         .req_write(bin_req_write),
         .req_addr (bin_req_addr),
         .req_wdata(bin_req_wdata),
-        .rsp_valid(rsp_valid && in_bin),
-        .rsp_rdata(rsp_rdata)
+        .rsp_valid(ans_valid && in_bin),
+        .rsp_rdata(ans_rdata)
     );
 
     // ---- Pass 2A --------------------------------------------------------------------
     logic               hsr_req_valid;
     logic [AW-1:0]      hsr_req_addr;
-    logic               rd_en;
     logic [4:0]         rd_x, rd_y;
     logic [11:0]        rd_tag;
     logic [15:0]        rd_depth;
@@ -206,16 +233,16 @@ module tile_render #(
         .start    (hsr_start),
         .busy     (hsr_busy),
         .tx, .ty,
-        .entries  (cnt_value),
+        .entries  (entries),
         .list_addr(list_base + AW'({tile, LIST_BITS'(0)})),
         .geom_base(geom_base),
-        .rd_en, .rd_x, .rd_y, .rd_tag, .rd_depth,
+        .rd_x, .rd_y, .rd_tag, .rd_depth,
         .quads    (quads),
         .req_valid(hsr_req_valid),
-        .req_ready(req_ready && in_hsr),
+        .req_ready(mux_ready && in_hsr),
         .req_addr (hsr_req_addr),
-        .rsp_valid(rsp_valid && in_hsr),
-        .rsp_rdata(rsp_rdata)
+        .rsp_valid(ans_valid && in_hsr),
+        .rsp_rdata(ans_rdata)
     );
 
     // ---- Pass 2B --------------------------------------------------------------------
@@ -242,15 +269,15 @@ module tile_render #(
         .background(background),
         .forget    (go),
         .fetches   (records),
-        .rd_en, .rd_x, .rd_y, .rd_tag, .rd_depth,
+        .rd_x, .rd_y, .rd_tag, .rd_depth,
         .px_valid, .px_ready, .px_id, .px_x, .px_y, .px_depth, .px_rgb, .px_s, .px_t, .px_q, .px_lod,
         .px_texture, .px_filter, .px_mip, .px_two, .px_fog, .px_dither, .px_tex_base, .px_tex_nu, .px_tex_nv,
         .px_tex_levels,
         .req_valid (sh_req_valid),
-        .req_ready (req_ready && in_shade),
+        .req_ready (mux_ready && in_shade),
         .req_addr  (sh_req_addr),
-        .rsp_valid (rsp_valid && in_shade),
-        .rsp_rdata (rsp_rdata)
+        .rsp_valid (ans_valid && in_shade),
+        .rsp_rdata (ans_rdata)
     );
 
     logic                     out_valid;
@@ -266,8 +293,8 @@ module tile_render #(
         .clk, .rst,
         .fog_color    (fog_color),
         .fog_we       (fog_we),
-        .fog_at       (bus_wdata[13:8]),
-        .fog_value    (bus_wdata[7:0]),
+        .fog_at       (fog_at),
+        .fog_value    (fog_value),
         .in_valid     (px_valid),
         .in_ready     (px_ready),
         .in_id        (px_id),
@@ -283,6 +310,7 @@ module tile_render #(
         .in_filter    (px_filter),
         .in_mip       (px_mip),
         .in_two       (px_two),
+        .in_two_only  (1'b1),
         .in_fog       (px_fog),
         .in_dither    (px_dither),
         .in_tex_base  (px_tex_base),
@@ -294,6 +322,19 @@ module tile_render #(
         .lk_valid, .lk_need, .lk_block, .lk_word, .lk_hit, .lk_data, .lk_miss, .cache_busy
     );
 
+    logic          cache_req_valid, cache_req_ready;
+    logic [AW-1:0] cache_req_addr;
+
+    pipe_reg #(.WIDTH(AW), .REGISTER_READY(1'b1)) u_tex_pipe (
+        .clk, .rst,
+        .in_data  (cache_req_addr),
+        .in_valid (cache_req_valid),
+        .in_ready (cache_req_ready),
+        .out_data (tex_req_addr),
+        .out_valid(tex_req_valid),
+        .out_ready(tex_req_ready)
+    );
+
     /* verilator lint_off PINCONNECTEMPTY */
     rast_cache #(.AW(AW), .BLOCK(BLOCK), .SETS(CACHE_SETS)) u_cache (
         .clk, .rst,
@@ -302,11 +343,11 @@ module tile_render #(
         .fetches  (tex_blocks),
         .fetched  (),
         .lk_valid, .lk_need, .lk_block, .lk_word, .lk_hit, .lk_data, .lk_miss,
-        .req_valid(tex_req_valid),
-        .req_ready(tex_req_ready),
-        .req_addr (tex_req_addr),
-        .rsp_valid(tex_rsp_valid),
-        .rsp_rdata(tex_rsp_rdata)
+        .req_valid(cache_req_valid),
+        .req_ready(cache_req_ready),
+        .req_addr (cache_req_addr),
+        .rsp_valid(tex_ans_valid),
+        .rsp_rdata(ans_rdata)
     );
     /* verilator lint_on PINCONNECTEMPTY */
 
@@ -316,7 +357,7 @@ module tile_render #(
     logic [10:0] fl_next;          // the next colour to read
     logic        fl_valid;         // a word is offered to the memory
     logic [AW-1:0] fl_addr;
-    wire         fl_go = in_flush && (!fl_valid || req_ready);
+    wire         fl_go = in_flush && (!fl_valid || mux_ready);
 
     always_ff @(posedge clk) begin
         if (out_valid) colours[out_id] <= out_color;
@@ -338,28 +379,42 @@ module tile_render #(
         end
     end
 
-    assign flushing = fl_valid || !fl_next[10];
+    assign flushing = fl_valid || !fl_next[10] || req_valid;
 
     // ---- the memory port: whose turn it is ---------------------------------------------
+    // The passes' requests go through a register stage (both ways) before
+    // they leave: the arbiter's "ready" depends on the other users' requests,
+    // and would otherwise come back into each pass's state machine within
+    // the clock.
+    pipe_reg #(.WIDTH(1 + AW + 16), .REGISTER_READY(1'b1)) u_req_pipe (
+        .clk, .rst,
+        .in_data  ({mux_write, mux_addr, mux_wdata}),
+        .in_valid (mux_valid),
+        .in_ready (mux_ready),
+        .out_data ({req_write, req_addr, req_wdata}),
+        .out_valid(req_valid),
+        .out_ready(req_ready)
+    );
+
     always_comb begin
-        req_valid = 1'b0;
-        req_write = 1'b0;
-        req_addr  = bin_req_addr;
-        req_wdata = bin_req_wdata;
+        mux_valid = 1'b0;
+        mux_write = 1'b0;
+        mux_addr  = bin_req_addr;
+        mux_wdata = bin_req_wdata;
         if (in_bin) begin
-            req_valid = bin_req_valid;
-            req_write = bin_req_write;
+            mux_valid = bin_req_valid;
+            mux_write = bin_req_write;
         end else if (in_hsr) begin
-            req_valid = hsr_req_valid;
-            req_addr  = hsr_req_addr;
+            mux_valid = hsr_req_valid;
+            mux_addr  = hsr_req_addr;
         end else if (in_shade) begin
-            req_valid = sh_req_valid;
-            req_addr  = sh_req_addr;
+            mux_valid = sh_req_valid;
+            mux_addr  = sh_req_addr;
         end else if (in_flush) begin
-            req_valid = fl_valid;
-            req_write = 1'b1;
-            req_addr  = fl_addr;
-            req_wdata = colour_q;
+            mux_valid = fl_valid;
+            mux_write = 1'b1;
+            mux_addr  = fl_addr;
+            mux_wdata = colour_q;
         end
     end
 
@@ -394,9 +449,13 @@ module tile_render #(
             end
             S_COUNT: begin                 // the tile's count is asked for
                 tile_timer <= 32'd0;
-                state      <= S_HSR;
+                state      <= S_HERE;
             end
-            S_HSR: begin                   // and here it is
+            S_HERE: begin                  // and here it is
+                entries <= cnt_value;
+                state   <= S_HSR;
+            end
+            S_HSR: begin
                 hsr_start <= 1'b1;
                 state     <= S_HSR_WAIT;
             end
@@ -439,4 +498,11 @@ module tile_render #(
             written <= 11'd0;
         end
     end
+`ifndef SYNTHESIS
+    // When the frame is done nothing of it is still on its way to the memory.
+    always_ff @(posedge clk) begin
+        if (!rst) assert (!(state == S_IDLE && req_valid))
+            else $error("tile_render: done, with a word still to be written");
+    end
+`endif
 endmodule

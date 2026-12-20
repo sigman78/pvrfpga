@@ -44,6 +44,9 @@ Mine unless it says otherwise; each can be undone.
    means: when a pass does not fit 10 ns after the cheap cuts, `SYS_DIV=6` brings 83.33 MHz
    back (4,666 clocks a tile; proven and simulated there as well), and the work goes on.
    125 MHz would want CAS latency 3 and new pin timing: not now.
+   **Since the renderer is in the design: 83.33 MHz.** It places at 84 to 98 MHz over 16
+   seeds after nineteen rounds of cuts, none at 100; what is left is the placer's spread
+   (`hist/2026-12-20-renderer-in-the-design.md`). 4,666 clocks a tile, 1,388,889 a frame.
 2. **The picture is 59.52 frames a second**: the pixel clock is 25 MHz exactly, not 25.175.
    Taken over; monitors have accepted it.
 3. **Framebuffer lines are 1,024 words apart** (`FB_STRIDE`), not 640. A tile's 32 words of a

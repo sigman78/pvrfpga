@@ -14,14 +14,16 @@
 //      is fetched while the one before is walked.
 //   3. The walk: the part of the bounding box in this tile, a quad a clock.
 //      An edge function's value at a pixel is its value at pixel (0, 0) plus
-//      16 A x + 16 B y; three clocks of set-up take it to the walk's first
+//      16 A x + 16 B y; four clocks of set-up take it to the walk's first
 //      pixel (multiplications by a pixel number), after that only additions.
 //      A pixel is inside if all three are not negative. Its depth is stepped
 //      the same way. Nearer than what the memory has: depth and tag are
 //      written. (Of two at the same depth the first stays.)
 //
-// A quad's read and its write are a clock apart, and a triangle visits each
-// quad once, so no read meets a write on its way.
+// A quad's read and its write are two clocks apart (the memories' words come
+// late in their clock and go into registers first), a triangle visits each
+// quad once, and the next triangle's set-up takes longer than that: so no
+// read meets a write on its way.
 //
 // Afterwards Pass 2B reads the memories through `rd_*`.
 module tile_hsr #(
@@ -39,9 +41,9 @@ module tile_hsr #(
     input  logic [AW-1:0]        list_addr,  // where the list is
     input  logic [AW-1:0]        geom_base,
 
-    // For Pass 2B, while not busy: a pixel's tag and depth, one clock after
-    // its place, kept while rd_en is low.
-    input  logic                 rd_en,
+    // For Pass 2B, while not busy: a pixel's tag and depth, two clocks after
+    // its place: one for the memories, one for the registers their words go
+    // into (a block RAM's word comes late in its clock).
     input  logic [4:0]           rd_x,
     input  logic [4:0]           rd_y,
     output logic [11:0]          rd_tag,
@@ -58,8 +60,7 @@ module tile_hsr #(
     localparam int unsigned WORDS = 22;      // of a record: fields 0 to 10
 
     // ---- the four memories --------------------------------------------------------
-    logic [27:0] bank [4][256];              // depth, tag
-    logic [27:0] bank_q [4];
+    logic [27:0] bank_q [4];                 // depth, tag
     logic        bank_re;
     logic [7:0]  bank_raddr;
     logic [3:0]  bank_we;
@@ -67,10 +68,10 @@ module tile_hsr #(
     logic [27:0] bank_wdata [4];
 
     for (genvar k = 0; k < 4; k++) begin : g_bank
-        always_ff @(posedge clk) begin
-            if (bank_we[k]) bank[k][bank_waddr] <= bank_wdata[k];
-            if (bank_re)    bank_q[k] <= bank[k][bank_raddr];
-        end
+        ram_sync #(.WIDTH(28), .DEPTH(256)) u_ram (
+            .clk, .wr_en(bank_we[k]), .wr_addr(bank_waddr), .wr_data(bank_wdata[k]),
+            .rd_en(bank_re), .rd_addr(bank_raddr), .rd_data(bank_q[k])
+        );
     end
 
     // ---- the list -----------------------------------------------------------------
@@ -86,7 +87,7 @@ module tile_hsr #(
     end
 
     // ---- fetching -----------------------------------------------------------------
-    typedef enum logic [2:0] {F_IDLE, F_LIST, F_ENTRY, F_TAG, F_RECORD, F_HOLD} fetch_t;
+    typedef enum logic [2:0] {F_IDLE, F_LIST, F_ENTRY, F_TAG, F_ADDR, F_RECORD, F_HOLD} fetch_t;
     fetch_t fstate;
 
     logic [LIST_BITS:0]    asked;            // reads sent
@@ -121,10 +122,13 @@ module tile_hsr #(
                 end
             end
             F_ENTRY: fstate <= (entry == entries) ? F_IDLE : F_TAG;   // the list memory is asked
-            F_TAG: begin
-                in_tag    <= list_q;
+            F_TAG: begin                  // out of the memory's register into one more
+                in_tag <= list_q;
+                fstate <= F_ADDR;
+            end
+            F_ADDR: begin
                 req_valid <= 1'b1;
-                req_addr  <= geom_base + AW'({list_q, 5'd0});
+                req_addr  <= geom_base + AW'({in_tag, 5'd0});
                 asked     <= '0;
                 got       <= '0;
                 fstate    <= F_RECORD;
@@ -171,7 +175,7 @@ module tile_hsr #(
     end
 
     // ---- the walk -----------------------------------------------------------------
-    typedef enum logic [2:0] {W_IDLE, W_CLEAR, W_READY, W_BOX, W_MUL, W_SUM, W_WALK} walk_t;
+    typedef enum logic [2:0] {W_IDLE, W_CLEAR, W_READY, W_BOX, W_MUL, W_ADD, W_SUM, W_WALK} walk_t;
     walk_t wstate;
 
     /* verilator lint_off UNUSEDSIGNAL */
@@ -213,6 +217,9 @@ module tile_hsr #(
 
     logic signed [25:0] pa [3], pb [3];      // A * x, B * y
     logic [31:0]        pzx, pzy;
+    logic [25:0]        pzxl, pzyl;          // the depth's products in halves of 16 bits
+    logic [15:0]        pzxh, pzyh;
+    logic signed [31:0] e_first [3];         // the edge functions at the walk's first pixel
     logic signed [31:0] e_row [3], e_cur [3];  // the edge functions at the row's first quad, and at this one
     logic [31:0]        z_row, z_cur;
     logic signed [31:0] ex [3], ey [3], exy [3];   // a pixel to the right, down, and both
@@ -238,7 +245,14 @@ module tile_hsr #(
         end
     end
 
-    // One clock later: the memories' words are there.
+    // One clock later the memories' words are there (a), another one later
+    // they are compared and written (b).
+    logic        b_valid;
+    logic [3:0]  b_inside;
+    logic [15:0] b_depth [4];
+    logic [7:0]  b_place;
+    logic [11:0] b_tag;
+    logic [27:0] bank_r [4];     // the memories' words, in registers
     logic        a_valid;
     logic [3:0]  a_inside;
     logic [15:0] a_depth [4];
@@ -246,17 +260,20 @@ module tile_hsr #(
     logic [11:0] a_tag;
 
     logic [7:0]  clear_at;
-    wire         row_end = (qx + 5'd2 > x1) || (qx == 5'd30);
-    wire         last    = row_end && ((qy + 5'd2 > y1) || (qy == 5'd30));
+    // The quad is its row's last, the row the box's last: in registers, worked
+    // out a clock ahead (they turn some 300 registers' enables). qx and qy
+    // are even.
+    logic        row_end, last_row, first_end;
+    wire         last = row_end && last_row;
 
     assign take = (wstate == W_READY) && next_valid;
 
     always_comb begin
         bank_we    = '0;
-        bank_waddr = a_place;
+        bank_waddr = b_place;
         for (int k = 0; k < 4; k++) begin
-            bank_wdata[k] = {a_depth[k], a_tag};
-            if (a_valid && a_inside[k] && a_depth[k] < bank_q[k][27:12]) bank_we[k] = 1'b1;
+            bank_wdata[k] = {b_depth[k], b_tag};
+            if (b_valid && b_inside[k] && b_depth[k] < bank_r[k][27:12]) bank_we[k] = 1'b1;
         end
         if (wstate == W_CLEAR) begin
             bank_we    = '1;
@@ -268,22 +285,31 @@ module tile_hsr #(
             bank_re    = 1'b1;
             bank_raddr = {qy[4:1], qx[4:1]};
         end else begin
-            bank_re    = rd_en;
+            bank_re    = 1'b1;
             bank_raddr = {rd_y[4:1], rd_x[4:1]};
         end
     end
 
-    logic [1:0] rd_which;
-    always_ff @(posedge clk) if (rd_en) rd_which <= {rd_y[0], rd_x[0]};
-    assign rd_depth = bank_q[rd_which][27:12];
-    assign rd_tag   = bank_q[rd_which][11:0];
+    logic [1:0] rd_which, rd_which_r;
+    always_ff @(posedge clk) begin
+        rd_which   <= {rd_y[0], rd_x[0]};
+        rd_which_r <= rd_which;
+        bank_r     <= bank_q;
+    end
+    assign rd_depth = bank_r[rd_which_r][27:12];
+    assign rd_tag   = bank_r[rd_which_r][11:0];
 
     logic walked_all;      // nothing left to fetch or walk
     assign walked_all = (fstate == F_IDLE) && !next_valid;
-    assign busy = (wstate != W_IDLE) || (fstate != F_IDLE) || a_valid;
+    assign busy = (wstate != W_IDLE) || (fstate != F_IDLE) || a_valid || b_valid;
 
     always_ff @(posedge clk) begin
-        a_valid <= 1'b0;
+        a_valid  <= 1'b0;
+        b_valid  <= a_valid;
+        b_inside <= a_inside;
+        b_depth  <= a_depth;
+        b_place  <= a_place;
+        b_tag    <= a_tag;
 
         unique case (wstate)
             W_IDLE: ;
@@ -321,17 +347,28 @@ module tile_hsr #(
                     pa[i] <= ea[i] * $signed({1'b0, first_x});
                     pb[i] <= eb[i] * $signed({1'b0, first_y});
                 end
-                pzx    <= dzdx * 32'(first_x);
-                pzy    <= dzdy * 32'(first_y);
+                pzxl   <= dzdx[15:0] * 26'(first_x);
+                pzxh   <= 16'(dzdx[31:16] * 26'(first_x));
+                pzyl   <= dzdy[15:0] * 26'(first_y);
+                pzyh   <= 16'(dzdy[31:16] * 26'(first_y));
+                wstate <= W_ADD;
+            end
+            W_ADD: begin
+                for (int i = 0; i < 3; i++) e_first[i] <= (32'(pa[i]) + 32'(pb[i])) <<< 4;
+                pzx    <= 32'(pzxl) + {pzxh, 16'd0};
+                pzy    <= 32'(pzyl) + {pzyh, 16'd0};
                 wstate <= W_SUM;
             end
             W_SUM: begin
                 for (int i = 0; i < 3; i++) begin
-                    e_row[i] <= e0[i] + ((32'(pa[i]) + 32'(pb[i])) <<< 4);
-                    e_cur[i] <= e0[i] + ((32'(pa[i]) + 32'(pb[i])) <<< 4);
+                    e_row[i] <= e0[i] + e_first[i];
+                    e_cur[i] <= e0[i] + e_first[i];
                 end
                 z_row  <= z0 + pzx + pzy;
                 z_cur  <= z0 + pzx + pzy;
+                row_end   <= (6'(qx) + 6'd2 > 6'(x1));
+                first_end <= (6'(qx) + 6'd2 > 6'(x1));
+                last_row  <= (6'(qy) + 6'd2 > 6'(y1));
                 wstate <= W_WALK;
             end
             W_WALK: begin
@@ -342,10 +379,13 @@ module tile_hsr #(
                 a_tag    <= tag;
                 quads    <= quads + 32'd1;
                 if (!row_end) begin
+                    row_end <= (6'(qx) + 6'd4 > 6'(x1));
                     qx <= qx + 5'd2;
                     for (int i = 0; i < 3; i++) e_cur[i] <= e_cur[i] + (ex[i] <<< 1);
                     z_cur <= z_cur + (dzdx << 1);
                 end else begin
+                    row_end  <= first_end;
+                    last_row <= (6'(qy) + 6'd4 > 6'(y1));
                     qx <= x0;
                     qy <= qy + 5'd2;
                     for (int i = 0; i < 3; i++) begin
@@ -368,6 +408,7 @@ module tile_hsr #(
         if (rst) begin
             wstate  <= W_IDLE;
             a_valid <= 1'b0;
+            b_valid <= 1'b0;
             quads   <= 32'd0;
         end
     end

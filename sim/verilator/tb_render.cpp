@@ -184,8 +184,8 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
             std::printf("\n    triangle %zu covers it: depth %d, colour %04x", n, d, shade_pixel(r, value, d, x, y, world));
         }
     }
-    std::printf("\n  clocks %u (%.1f frames a second at 100 MHz): Pass 1 %u, a tile %.0f on average, %u the longest, %u of 300 over 5,600\n",
-                clocks, 1e8 / clocks, bin, (clocks - bin) / 300.0, worst, over);
+    std::printf("\n  clocks %u (%.1f frames a second at 83.3 MHz, %.1f at 100): Pass 1 %u, a tile %.0f on average, %u the longest, %u of 300 over 5,600\n",
+                clocks, 5e8 / 6 / clocks, 1e8 / clocks, bin, (clocks - bin) / 300.0, worst, over);
     std::printf("  quads %u (the model %llu), second records fetched %u (the model %llu), texture blocks %u, list entries dropped %u\n", quads,
                 (unsigned long long)stats.hsr.quads, records, (unsigned long long)stats.shade.hw_fetches, blocks, dropped);
     std::fflush(stdout);

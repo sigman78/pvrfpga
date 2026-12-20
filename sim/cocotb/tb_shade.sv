@@ -51,7 +51,7 @@ module tb_shade #(
     logic [3:0][BLOCK-3:0]    lk_word;
     logic [3:0][15:0]         lk_data;
 
-    shade_pipe #(.AW(AW), .IW(IW), .BLOCK(BLOCK)) u_pipe (.*);
+    shade_pipe #(.AW(AW), .IW(IW), .BLOCK(BLOCK)) u_pipe (.in_two_only(1'b0), .*);
 
     /* verilator lint_off PINCONNECTEMPTY */
     rast_cache #(.AW(AW), .BLOCK(BLOCK), .SETS(SETS)) u_cache (

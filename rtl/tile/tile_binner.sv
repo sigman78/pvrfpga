@@ -12,7 +12,7 @@
 // list full is left out of that tile and counted (`dropped`).
 //
 // Clocks: 300 to empty the counts, then for a triangle four words read and,
-// for each tile, a word written: three clocks and the memory's time.
+// for each tile, a word written: four clocks and the memory's time.
 module tile_binner #(
     parameter int unsigned AW        = 24,
     parameter int unsigned LIST_BITS = 9,           // a list has 2**LIST_BITS places
@@ -43,7 +43,7 @@ module tile_binner #(
     input  logic [15:0]          rsp_rdata
     /* verilator lint_on UNUSEDSIGNAL */
 );
-    typedef enum logic [3:0] {S_IDLE, S_CLEAR, S_ASK, S_WAIT, S_BOX, S_READ, S_GOT, S_WRITE, S_NEXT} state_t;
+    typedef enum logic [3:0] {S_IDLE, S_CLEAR, S_ASK, S_WAIT, S_BOX, S_READ, S_HERE, S_GOT, S_WRITE, S_NEXT} state_t;
     state_t state;
 
     logic [LIST_BITS:0] counts [TILES];
@@ -51,6 +51,7 @@ module tile_binner #(
     logic [8:0]         cnt_waddr;
     logic [LIST_BITS:0] cnt_wdata;
     logic [8:0]         cnt_raddr;
+    logic [LIST_BITS:0] cnt_now;      // the tile's count, out of the memory's register into one more
 
     always_ff @(posedge clk) begin
         if (cnt_we) counts[cnt_waddr] <= cnt_wdata;
@@ -74,12 +75,12 @@ module tile_binner #(
     always_comb begin
         cnt_we    = 1'b0;
         cnt_waddr = tile;
-        cnt_wdata = cnt_value + (LIST_BITS + 1)'(1);
+        cnt_wdata = cnt_now + (LIST_BITS + 1)'(1);
         if (state == S_CLEAR) begin
             cnt_we    = 1'b1;
             cnt_waddr = clear_at;
             cnt_wdata = '0;
-        end else if (state == S_GOT && cnt_value != full) begin
+        end else if (state == S_GOT && cnt_now != full) begin
             cnt_we = 1'b1;
         end
     end
@@ -123,8 +124,9 @@ module tile_binner #(
                 tx1      <= (box[1][9:5] > 5'd19) ? 5'd19 : box[1][9:5];
                 ty       <= box[2][8:5];
                 ty1      <= (box[3][9:5] > 5'd14) ? 4'd14 : box[3][8:5];
-                tile     <= 9'(box[2][8:5]) * 9'd20 + 9'(box[0][9:5]);
-                row_tile <= 9'(box[2][8:5]) * 9'd20 + 9'(box[0][9:5]);
+                // (20 times the row as 16 times and 4 times: no multiplier.)
+                tile     <= {1'b0, box[2][8:5], 4'd0} + {3'd0, box[2][8:5], 2'd0} + 9'(box[0][9:5]);
+                row_tile <= {1'b0, box[2][8:5], 4'd0} + {3'd0, box[2][8:5], 2'd0} + 9'(box[0][9:5]);
                 if (box[0] > box[1] || box[2] > box[3] || box[0][9:5] > 5'd19 || box[2][9:5] > 5'd14) begin
                     n     <= n + 12'd1;
                     state <= S_ASK;
@@ -132,12 +134,16 @@ module tile_binner #(
                     state <= S_READ;
                 end
             end
-            S_READ: state <= S_GOT;       // the tile's count is asked for
-            S_GOT: begin                  // and here it is
-                if (cnt_value != full) begin
+            S_READ: state <= S_HERE;      // the tile's count is asked for
+            S_HERE: begin                 // and here it is
+                cnt_now <= cnt_value;
+                state   <= S_GOT;
+            end
+            S_GOT: begin
+                if (cnt_now != full) begin
                     req_valid <= 1'b1;
                     req_write <= 1'b1;
-                    req_addr  <= list_base + AW'({tile, LIST_BITS'(0)}) + AW'(cnt_value);
+                    req_addr  <= list_base + AW'({tile, LIST_BITS'(0)}) + AW'(cnt_now);
                     req_wdata <= {4'd0, n};
                     state     <= S_WRITE;
                 end else begin

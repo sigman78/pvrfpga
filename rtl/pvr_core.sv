@@ -1,7 +1,7 @@
 // The board-independent system: host port, register bus and its targets,
-// SDRAM controller, and the video picture. The tile renderer is not here yet
-// (docs/plan.md); this is the frame it goes into, taken over from the sibling
-// project (docs/reuse-audit.md). A board wrapper supplies the clocks
+// SDRAM controller, the video picture and the tile renderer (rtl/tile/). The
+// frame around the renderer was taken over from the sibling project
+// (docs/reuse-audit.md). A board wrapper supplies the clocks
 // and resets, connects the serial lines, turns the SDRAM signals into pins and
 // sends the picture to the display.
 //
@@ -14,6 +14,7 @@
 //   0x01..  rtl/mem/mem_regs.sv    word-at-a-time memory access for the PC
 //   0x02..  rtl/mem/mem_bist.sv    memory self-test
 //   0x03..  rtl/video/fb_regs.sv   framebuffer
+//   0x04..  rtl/tile/tile_render.sv  the tile renderer
 // Any other address reads as zero and ignores writes.
 //
 // The framebuffer is the size of the picture, 640x480 words, with 1024 words
@@ -119,8 +120,9 @@ module pvr_core #(
     wire         sel_mem  = (bus_addr[15:8] == 8'h01);
     wire         sel_bist = (bus_addr[15:8] == 8'h02);
     wire         sel_fb   = (bus_addr[15:8] == 8'h03);
-    logic        sys_ready, mem_ready, bist_ready, fb_ready;
-    logic [31:0] sys_rdata, mem_rdata, bist_rdata, fb_rdata;
+    wire         sel_pvr  = (bus_addr[15:8] == 8'h04);
+    logic        sys_ready, mem_ready, bist_ready, fb_ready, pvr_ready;
+    logic [31:0] sys_rdata, mem_rdata, bist_rdata, fb_rdata, pvr_rdata;
 
     logic        bus_done;
     wire         tgt_valid = bus_valid && !bus_done;
@@ -128,25 +130,28 @@ module pvr_core #(
                            : sel_mem  ? mem_ready
                            : sel_bist ? bist_ready
                            : sel_fb   ? fb_ready
+                           : sel_pvr  ? pvr_ready
                            :            1'b1;
 
-    logic [3:0]  sel_q;
-    logic [31:0] sys_rdata_q, mem_rdata_q, bist_rdata_q, fb_rdata_q;
+    logic [4:0]  sel_q;
+    logic [31:0] sys_rdata_q, mem_rdata_q, bist_rdata_q, fb_rdata_q, pvr_rdata_q;
 
     always_ff @(posedge clk) begin
         bus_done     <= !rst && tgt_valid && tgt_ready;
-        sel_q        <= {sel_fb, sel_bist, sel_mem, sel_sys};
+        sel_q        <= {sel_pvr, sel_fb, sel_bist, sel_mem, sel_sys};
         sys_rdata_q  <= sys_rdata;
         mem_rdata_q  <= mem_rdata;
         bist_rdata_q <= bist_rdata;
         fb_rdata_q   <= fb_rdata;
+        pvr_rdata_q  <= pvr_rdata;
     end
 
     assign bus_ready = bus_done;
     assign bus_rdata = ({32{sel_q[0]}} & sys_rdata_q)
                      | ({32{sel_q[1]}} & mem_rdata_q)
                      | ({32{sel_q[2]}} & bist_rdata_q)
-                     | ({32{sel_q[3]}} & fb_rdata_q);
+                     | ({32{sel_q[3]}} & fb_rdata_q)
+                     | ({32{sel_q[4]}} & pvr_rdata_q);
 
     sys_regs u_sys_regs (
         .clk         (clk),
@@ -167,9 +172,10 @@ module pvr_core #(
     // ---- memory: three users, one SDRAM controller -----------------------------
     // rtl/mem/mem_arbiter.sv shares the controller, lowest port first:
     //   0  the display, which must have each line in time
-    //   1  the self-test
-    //   2  the PC
-    // (the tile renderer's ports come after these)
+    //   1  the tile renderer's passes
+    //   2  its texture cache
+    //   3  the self-test
+    //   4  the PC
     // Two pipeline registers, each registered in both directions, keep the
     // logic between flip-flops short enough for a 10 ns clock. One sits
     // between the PC's requests and the arbiter: those come out of the bus
@@ -208,13 +214,23 @@ module pvr_core #(
     logic [23:0] req_addr;
     logic [15:0] req_wdata, rsp_rdata, user_rdata;
 
-    logic [2:0]  arb_ready, arb_rsp_valid;
+    logic        pvr_req_valid, pvr_req_ready, pvr_req_write, pvr_rsp_valid;
+    logic [23:0] pvr_req_addr;
+    logic [15:0] pvr_req_wdata;
+    logic        tex_req_valid, tex_req_ready, tex_rsp_valid;
+    logic [23:0] tex_req_addr;
+
+    logic [4:0]  arb_ready, arb_rsp_valid;
     assign fb_req_ready   = arb_ready[0];
-    assign bist_req_ready = arb_ready[1];
-    assign pc_req_ready   = arb_ready[2];
+    assign pvr_req_ready  = arb_ready[1];
+    assign tex_req_ready  = arb_ready[2];
+    assign bist_req_ready = arb_ready[3];
+    assign pc_req_ready   = arb_ready[4];
     assign fb_rsp_valid   = arb_rsp_valid[0];
-    assign bist_rsp_valid = arb_rsp_valid[1];
-    assign mem_rsp_valid  = arb_rsp_valid[2];
+    assign pvr_rsp_valid  = arb_rsp_valid[1];
+    assign tex_rsp_valid  = arb_rsp_valid[2];
+    assign bist_rsp_valid = arb_rsp_valid[3];
+    assign mem_rsp_valid  = arb_rsp_valid[4];
 
     wire pc_hold = bist_busy;
     assign mem_req_ready = mem_pipe_ready && !pc_hold;
@@ -230,14 +246,14 @@ module pvr_core #(
         .out_ready(pc_req_ready)
     );
 
-    mem_arbiter #(.PORTS(3), .AW(24)) u_arbiter (
+    mem_arbiter #(.PORTS(5), .AW(24)) u_arbiter (
         .clk         (clk),
         .rst         (rst),
-        .req_valid   ({pc_req_valid && !bist_busy, bist_req_valid, fb_req_valid}),
+        .req_valid   ({pc_req_valid && !bist_busy, bist_req_valid, tex_req_valid, pvr_req_valid, fb_req_valid}),
         .req_ready   (arb_ready),
-        .req_write   ({pc_req_write, bist_req_write, 1'b0}),
-        .req_addr    ({pc_req_addr, bist_req_addr, fb_req_addr}),
-        .req_wdata   ({pc_req_wdata, bist_req_wdata, 16'h0000}),
+        .req_write   ({pc_req_write, bist_req_write, 1'b0, pvr_req_write, 1'b0}),
+        .req_addr    ({pc_req_addr, bist_req_addr, tex_req_addr, pvr_req_addr, fb_req_addr}),
+        .req_wdata   ({pc_req_wdata, bist_req_wdata, 16'h0000, pvr_req_wdata, 16'h0000}),
         .rsp_valid   (arb_rsp_valid),
         .rsp_rdata   (user_rdata),
         .out_valid   (sel_req_valid),
@@ -335,6 +351,33 @@ module pvr_core #(
         .sdram_dq_oe (sdram_dq_oe),
         .sdram_dq_in (sdram_dq_in)
     );
+
+    // ---- the tile renderer -------------------------------------------------------
+    /* verilator lint_off PINCONNECTEMPTY */
+    tile_render #(.AW(24), .STRIDE_BITS($clog2(FB_STRIDE))) u_render (
+        .clk          (clk),
+        .rst          (rst),
+        .bus_valid    (tgt_valid && sel_pvr),
+        .bus_write    (bus_write),
+        .bus_addr     (bus_addr[7:0]),
+        .bus_wdata    (bus_wdata),
+        .bus_ready    (pvr_ready),
+        .bus_rdata    (pvr_rdata),
+        .busy         (),
+        .req_valid    (pvr_req_valid),
+        .req_ready    (pvr_req_ready),
+        .req_write    (pvr_req_write),
+        .req_addr     (pvr_req_addr),
+        .req_wdata    (pvr_req_wdata),
+        .rsp_valid    (pvr_rsp_valid),
+        .rsp_rdata    (user_rdata),
+        .tex_req_valid(tex_req_valid),
+        .tex_req_ready(tex_req_ready),
+        .tex_req_addr (tex_req_addr),
+        .tex_rsp_valid(tex_rsp_valid),
+        .tex_rsp_rdata(user_rdata)
+    );
+    /* verilator lint_on PINCONNECTEMPTY */
 
     // ---- video: timing, test pattern, framebuffer -----------------------------
     logic        fb_show, fb_overrun;

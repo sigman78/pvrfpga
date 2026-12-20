@@ -29,7 +29,7 @@ module top_ulx3s #(
     assign wifi_gpio0 = 1'b1;
 
     // ---- clocks and reset ------------------------------------------------------
-    logic clk_sys;     // 100 MHz: host port, memory, renderer
+    logic clk_sys;     // 500 MHz / SYS_DIV: host port, memory, renderer
     logic clk_pix;     // 25 MHz pixel clock
     logic clk_shift;   // 125 MHz serialiser clock, 5x clk_pix
     logic clk_sdram;   // the same, delayed: the SDRAM's clock pin

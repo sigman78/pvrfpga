@@ -33,12 +33,20 @@
 //           and those behind it up to the queue are dropped from the stages
 //           and the queue gives them again
 //   30      the four in order
-//   31, 32  mixed by the fractions of u and of v
-//   33      with two levels: mixed with the colour from the other level
-//   34      times the pixel's own colour
-//   35, 36  towards the fog's colour by the amount of fog at its depth
-//   37      the dithering pattern's number added
-//   38      cut to 16 bits: out
+//   31, 32  mixed by the fraction of u: an upper and a lower colour
+//   33, 34  those mixed by the fraction of v
+//   35, 36  with two levels: mixed with the colour from the other level
+//   37      times the pixel's own colour
+//   38      how far it is from the fog's colour; the amount of fog at its depth
+//   39      the two multiplied
+//   40      the colour moved that much towards the fog's
+//   41      the dithering pattern's number added
+//   42      cut to 16 bits: out
+//
+// (The sibling has one stage for each of the pairs here, and is done at 38:
+// at 100 MHz a difference, its multiplication and the addition after it do
+// not fit into one clock. The registers' names below still carry the
+// sibling's numbers.)
 //
 // Two levels: such a pixel goes through twice, one clock after the other;
 // `in_ready` is low for its first clock. The first time it leaves its own
@@ -79,6 +87,7 @@ module shade_pipe #(
     input  logic                 in_filter,
     input  logic                 in_mip,
     input  logic                 in_two,        // a mix of two levels
+    input  logic                 in_two_only,   // in_two says it all: texture, levels and the rest are in it
     input  logic                 in_fog,
     input  logic                 in_dither,
     /* verilator lint_off UNUSEDSIGNAL */
@@ -108,9 +117,10 @@ module shade_pipe #(
     // ---- taking a pixel ---------------------------------------------------------
     localparam int unsigned CW = $clog2(DEPTH + 1);
     logic [CW-1:0] on_the_way;
-    wire           room = (on_the_way != CW'(DEPTH));
+    logic          room;              // on_the_way != DEPTH, in a register of its own:
+                                      // it goes a long way, to whoever sends the pixels
 
-    wire  two = in_two && in_texture && in_mip && in_tex_levels;
+    wire  two = in_two && (in_two_only || (in_texture && in_mip && in_tex_levels));
     logic again;                      // a pixel of two levels has gone in once
 
     wire  emit = in_valid && room;
@@ -171,44 +181,46 @@ module shade_pipe #(
     endfunction
 
     /* verilator lint_off UNUSEDSIGNAL */
-    function automatic logic [11:0] across(input logic [7:0] from, input logic [7:0] to, input logic [3:0] f);
+    function automatic logic [11:0] across(input logic [7:0] from, input logic signed [8:0] gap, input logic [3:0] f);
         logic signed [17:0] sum;
-        sum = 18'({from, 4'd0}) + times($signed({6'd0, to}) - $signed({6'd0, from}), f);
+        sum = 18'({from, 4'd0}) + times(14'(gap), f);
         return sum[11:0];
     endfunction
 
-    function automatic logic [11:0] rest(input logic [7:0] from, input logic [3:0] f);
+    // An 8-bit part's f/16, in sixteenths (0..3825). The sibling's `rest`
+    // is {part, 0000} less this, its `with_rest` what was kept plus this.
+    function automatic logic [11:0] share16(input logic [7:0] part, input logic [3:0] f);
         logic signed [17:0] share;
-        share = times($signed({6'd0, from}), f);
-        return {from, 4'd0} - share[11:0];
+        share = times($signed({6'd0, part}), f);
+        return share[11:0];
     endfunction
 
-    function automatic logic [7:0] with_rest(input logic [11:0] kept, input logic [7:0] to, input logic [3:0] f);
-        logic signed [17:0] share;
-        logic [11:0]        sixteenths;
-        share    = times($signed({6'd0, to}), f);
-        sixteenths = kept + share[11:0];
-        return sixteenths[11:4];
-    endfunction
-
-    function automatic logic [7:0] down(input logic [11:0] from, input logic [11:0] to, input logic [3:0] f);
+    function automatic logic [7:0] down(input logic [11:0] from, input logic signed [13:0] gap, input logic [3:0] f);
         logic signed [17:0] sum;
-        sum = 18'({from, 4'd0}) + times($signed({2'd0, to}) - $signed({2'd0, from}), f) + 18'sd128;
+        sum = 18'({from, 4'd0}) + times(gap, f) + 18'sd128;
         return sum[15:8];
     endfunction
 
-    function automatic logic [7:0] lit(input logic [7:0] part, input logic [7:0] by);
+    // `by1` is the pixel's own colour plus one (1..256), worked out a stage
+    // before: the addition in front of the multiplier was too much for a clock.
+    function automatic logic [7:0] lit(input logic [7:0] part, input logic [8:0] by1);
         logic [16:0] times_by;
-        times_by = {9'd0, part} * ({9'd0, by} + 17'd1);
+        times_by = {9'd0, part} * {8'd0, by1};
         return times_by[15:8];
     endfunction
 
-    function automatic logic [7:0] towards(input logic [7:0] part, input logic signed [8:0] step,
-                                           input logic [8:0] weight);
+    // A part moved towards the fog's (the sibling's `towards`, in two
+    // halves): `step` is the fog's part less this one, `weight` (0..256) how
+    // many 256ths of that way it goes.
+    function automatic logic signed [10:0] share_of(input logic signed [8:0] step, input logic [8:0] weight);
         logic signed [18:0] share;
-        logic signed [10:0] sum;
         share = step * $signed({1'b0, weight});
-        sum   = $signed({3'b000, part}) + 11'(share >>> 8);
+        return 11'(share >>> 8);
+    endfunction
+
+    function automatic logic [7:0] moved(input logic [7:0] part, input logic signed [10:0] share);
+        logic signed [10:0] sum;
+        sum = $signed({3'b000, part}) + share;
         return sum[7:0];
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
@@ -217,10 +229,10 @@ module shade_pipe #(
     localparam int unsigned QIN = DIV + 1;    // 21: the stage that goes into the queue
     localparam int unsigned QO  = DIV + 4;    // 24: out of the queue
     localparam int unsigned HIT = QO + 5;     // 29: the cache's answer
-    localparam int unsigned MIX = HIT + 3;    // 32: has the texture's colour, from one level
-    localparam int unsigned TEX = MIX + 1;    // 33: has it from both
-    localparam int unsigned FOG = TEX + 2;    // 35: has the amount of fog
-    localparam int unsigned OUT = FOG + 3;    // 38: the 16-bit colour
+    localparam int unsigned MIX = HIT + 5;    // 34: has the texture's colour, from one level
+    localparam int unsigned TEX = MIX + 2;    // 36: has it from both
+    localparam int unsigned FOG = TEX + 2;    // 38: has the amount of fog
+    localparam int unsigned OUT = FOG + 4;    // 42: the 16-bit colour
 
     // What goes with the pixel all the way, as one word.
     typedef struct packed {
@@ -291,24 +303,33 @@ module shade_pipe #(
                                        //   and the registers after that are left out by the tools)
     /* verilator lint_on UNUSEDSIGNAL */
     logic [3:0]     fl [QO+1:MIX];
-    logic [3:0]     fu [QO+1:HIT+1];
-    logic [3:0]     fv [QO+1:HIT+2];
+    logic [3:0]     fu [QO+1:HIT+2];
+    logic [3:0]     fv [QO+1:HIT+4];
 
     logic [2*TB-1:0] su0_25, su1_25;
     logic [2*TB-1:0] sv0_25, sv1_25;
     logic [2*TB+1:0] start_25;
     logic [7:0]      from [QO+2:HIT];
     logic [15:0]    t00_30, t01_30, t10_30, t11_30;
+    logic signed [8:0] gapu_30 [3], gapl_30 [3];   // the right texel's part less the left's
+    logic [7:0]     leftu_30 [3], leftl_30 [3];
     logic [11:0]    upper_31 [3];
     logic [11:0]    lower_31 [3];
+    logic signed [13:0] gap_32 [3];    // the lower less the upper
+    logic [11:0]    up_32 [3];
     logic [7:0]     tex_32 [3];
+    logic [11:0]    share_33 [3];      // the colour's f/16, in sixteenths
+    logic [7:0]     t_33 [3];          // the colour itself, a stage on
     logic [11:0]    own_33 [3];
     logic           merged;
     logic [7:0]     tex_33 [3];
     logic [23:0]       c_34, c_35;
+    logic [8:0]        by1 [3];         // the colour's parts plus one, for stage TEX
     logic signed [8:0] step_35 [3];
     logic [8:0]        weight_35;
     logic [23:0]       c_36;
+    logic signed [10:0] share_36 [3];   // the step's share, in whole parts
+    logic [23:0]       c_37f;           // in the fog
     /* verilator lint_off UNUSEDSIGNAL */
     logic [23:0]       c_37;
     /* verilator lint_on UNUSEDSIGNAL */
@@ -322,11 +343,10 @@ module shade_pipe #(
         .we    (fog_we),
         .at    (fog_at),
         .value (fog_value),
-        .on    (1'b1),
-        .depth (sa[HIT+2].z),
+        .on    (sa[FOG-1].fog),
+        .depth (sa[FOG-4].z),
         .weight(weight_35)
     );
-    wire [8:0] fog_35 = sa[FOG].fog ? weight_35 : 9'd0;
 
     rast_queue #(.WIDTH(QW), .DEPTH(DEPTH)) u_queue (
         .clk      (clk),
@@ -429,13 +449,13 @@ module shade_pipe #(
         for (int i = QO + 2; i <= OUT; i++) begin
             if (i <= HIT)          sv[i] <= sv[i-1] && !lk_miss && !rst;
             else if (i == HIT + 1) sv[i] <= sv[i-1] && lk_hit && !rst;
-            else if (i == TEX)     sv[i] <= sv[i-1] && !sa[MIX].h && !rst;   // the first time ends here
+            else if (i == TEX)     sv[i] <= sv[i-1] && !sa[TEX-1].h && !rst;   // the first time ends here
             else                   sv[i] <= sv[i-1] && !rst;
             sa[i] <= sa[i-1];
         end
         for (int i = QO + 2; i <= MIX; i++)     fl[i] <= fl[i-1];
-        for (int i = QO + 2; i <= HIT + 1; i++) fu[i] <= fu[i-1];
-        for (int i = QO + 2; i <= HIT + 2; i++) fv[i] <= fv[i-1];
+        for (int i = QO + 2; i <= HIT + 2; i++) fu[i] <= fu[i-1];
+        for (int i = QO + 2; i <= HIT + 4; i++) fv[i] <= fv[i-1];
 
         // 25
         su0_25   <= share(u0_24, turns_24, 1'b0);
@@ -460,36 +480,50 @@ module shade_pipe #(
         t10_30 <= lk_data[from[HIT][5:4]];
         t11_30 <= lk_data[from[HIT][7:6]];
 
-        // 31, 32
+        // 31, 32, 33, 34
         for (int part = 0; part < 3; part++) begin
-            upper_31[part] <= across(t00[8*part +: 8], t01[8*part +: 8], fu[HIT+1]);
-            lower_31[part] <= across(t10[8*part +: 8], t11[8*part +: 8], fu[HIT+1]);
-            tex_32[part]   <= down(upper_31[part], lower_31[part], fv[HIT+2]);
+            gapu_30[part]  <= $signed({1'b0, t01[8*part +: 8]}) - $signed({1'b0, t00[8*part +: 8]});
+            gapl_30[part]  <= $signed({1'b0, t11[8*part +: 8]}) - $signed({1'b0, t10[8*part +: 8]});
+            leftu_30[part] <= t00[8*part +: 8];
+            leftl_30[part] <= t10[8*part +: 8];
+            upper_31[part] <= across(leftu_30[part], gapu_30[part], fu[HIT+2]);
+            lower_31[part] <= across(leftl_30[part], gapl_30[part], fu[HIT+2]);
+            gap_32[part]   <= $signed({2'd0, lower_31[part]}) - $signed({2'd0, upper_31[part]});
+            up_32[part]    <= upper_31[part];
+            tex_32[part]   <= down(up_32[part], gap_32[part], fv[HIT+4]);
         end
 
-        // 33
+        // 33, 34: the two levels. First the colour's f/16 (four shifted copies
+        // added up), then what is done with it: the first visit keeps the
+        // colour less that share, the second adds its own share to what was
+        // kept. (One stage in the sibling; at 100 MHz it is two.)
         for (int part = 0; part < 3; part++) begin
-            if (sv[MIX] && sa[MIX].h) own_33[part] <= rest(tex_32[part], fl[MIX]);
-            tex_33[part] <= sa[MIX].two ? with_rest(own_33[part], tex_32[part], fl[MIX]) : tex_32[part];
+            share_33[part] <= share16(tex_32[part], fl[MIX]);
+            t_33[part]     <= tex_32[part];
+            if (sv[TEX-1] && sa[TEX-1].h) own_33[part] <= {t_33[part], 4'd0} - share_33[part];
+            tex_33[part] <= sa[TEX-1].two ? 8'((own_33[part] + share_33[part]) >> 4) : t_33[part];
         end
-        merged <= sv[MIX] && sa[MIX].h && !rst;
+        merged <= sv[TEX-1] && sa[TEX-1].h && !rst;
 
         // 34
-        c_34 <= sa[TEX].texture ? {lit(tex_33[2], sa[TEX].c[23:16]), lit(tex_33[1], sa[TEX].c[15:8]),
-                                   lit(tex_33[0], sa[TEX].c[7:0])}
+        c_34 <= sa[TEX].texture ? {lit(tex_33[2], by1[2]), lit(tex_33[1], by1[1]),
+                                   lit(tex_33[0], by1[0])}
                                 : sa[TEX].c;
 
-        // 35, 36: the fog
+        // 35, 36, 37: the fog
+        for (int part = 0; part < 3; part++) by1[part] <= 9'(sa[TEX-1].c[8*part +: 8]) + 9'd1;
         c_35 <= c_34;
+        c_36 <= c_35;
         for (int part = 0; part < 3; part++) begin
             step_35[part]      <= $signed({1'b0, fog_wide[8*part +: 8]}) - $signed({1'b0, c_34[8*part +: 8]});
-            c_36[8*part +: 8]  <= towards(c_35[8*part +: 8], step_35[part], fog_35);
+            share_36[part]     <= share_of(step_35[part], weight_35);
+            c_37f[8*part +: 8] <= moved(c_36[8*part +: 8], share_36[part]);
         end
 
-        // 37, 38
-        c_37 <= {plus(c_36[23:16], sa[FOG+1].dither ? c_36[23:21] : 3'd0,         sa[FOG+1].dither ? sa[FOG+1].t : 3'd0),
-                 plus(c_36[15:8],  sa[FOG+1].dither ? {1'b0, c_36[15:14]} : 3'd0, sa[FOG+1].dither ? {1'b0, sa[FOG+1].t[2:1]} : 3'd0),
-                 plus(c_36[7:0],   sa[FOG+1].dither ? c_36[7:5] : 3'd0,           sa[FOG+1].dither ? sa[FOG+1].t : 3'd0)};
+        // 38, 39
+        c_37 <= {plus(c_37f[23:16], sa[FOG+2].dither ? c_37f[23:21] : 3'd0,         sa[FOG+2].dither ? sa[FOG+2].t : 3'd0),
+                 plus(c_37f[15:8],  sa[FOG+2].dither ? {1'b0, c_37f[15:14]} : 3'd0, sa[FOG+2].dither ? {1'b0, sa[FOG+2].t[2:1]} : 3'd0),
+                 plus(c_37f[7:0],   sa[FOG+2].dither ? c_37f[7:5] : 3'd0,           sa[FOG+2].dither ? sa[FOG+2].t : 3'd0)};
         c_38 <= {c_37[23:19], c_37[15:10], c_37[7:3]};
     end
 
@@ -498,8 +532,13 @@ module shade_pipe #(
     assign out_color = c_38;
 
     always_ff @(posedge clk) begin
-        if (rst) on_the_way <= '0;
-        else     on_the_way <= on_the_way + CW'(emit) - CW'(merged) - CW'(out_valid);
+        if (rst) begin
+            on_the_way <= '0;
+            room       <= 1'b1;
+        end else begin
+            on_the_way <= on_the_way + CW'(emit) - CW'(merged) - CW'(out_valid);
+            room       <= (on_the_way + CW'(emit) - CW'(merged) - CW'(out_valid)) != CW'(DEPTH);
+        end
     end
 
     assign busy = (on_the_way != '0);
