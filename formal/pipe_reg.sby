@@ -1,0 +1,32 @@
+# SymbiYosys job for rtl/common/pipe_reg.sv, in both of its forms.
+#   prove - what comes out is what went in, in order, nothing lost or twice
+#           (checked against a queue kept by the proof); a word offered stays
+#           until taken; with REGISTER_READY, in_ready comes from a flip-flop
+#   cover - words pass at one per clock when neither side pauses; with
+#           REGISTER_READY, the spare register is used and emptied again
+
+[tasks]
+prove     fwd
+cover     fwd
+reg_prove reg
+reg_cover reg
+
+[options]
+prove:     mode prove
+reg_prove: mode prove
+cover:     mode cover
+reg_cover: mode cover
+depth 10
+prove:     depth 3
+reg_prove: depth 3
+
+[engines]
+smtbmc yices
+
+[script]
+fwd: read_slang --top pipe_reg -D FORMAL -G WIDTH=4 pipe_reg.sv
+reg: read_slang --top pipe_reg -D FORMAL -G WIDTH=4 -G REGISTER_READY=1 pipe_reg.sv
+prep -top pipe_reg
+
+[files]
+rtl/common/pipe_reg.sv

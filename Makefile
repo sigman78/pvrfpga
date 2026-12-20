@@ -1,0 +1,187 @@
+# Top-level build. Every tool comes from .tools/ and .venv/ (`make bootstrap`).
+SHELL := bash
+.DEFAULT_GOAL := help
+
+ROOT  := $(CURDIR)
+TOOLS := $(ROOT)/.tools
+
+# .venv/bin goes first: oss-cad-suite ships its own python3, which would
+# otherwise shadow the venv and break cocotb. Keep in sync with scripts/env.sh.
+export PATH := $(ROOT)/.venv/bin:$(TOOLS)/bin:$(TOOLS)/oss-cad-suite/bin:$(PATH)
+export UV_CACHE_DIR := $(TOOLS)/cache/uv
+export UV_PYTHON_INSTALL_DIR := $(TOOLS)/python
+export UV_PYTHON_PREFERENCE := only-managed
+
+BUILD     := build
+TOP       := top_ulx3s
+LPF       := boards/ulx3s/ulx3s_v20.lpf
+BOARD_RTL := $(sort $(wildcard boards/ulx3s/*.sv))
+RTL       := $(shell find rtl -name '*.sv' | sort)
+
+# Port declarations of the ECP5 primitives (PLL, DDR cells), for lint only.
+ECP5_CELLS := $(TOOLS)/oss-cad-suite/share/yosys/ecp5/cells_bb.v
+
+# ULX3S 85F: LFE5U-85F-6BG381C
+NEXTPNR_DEVICE := --85k --package CABGA381 --speed 6
+
+# Baud rate of the USB serial link: 3 Mbaud is the most the board's USB chip does. To try
+# another: make -B bit UART_BAUD=1000000, and --baud 1000000 for the programs in sw/host.
+UART_BAUD ?= 3000000
+# System clock: 500 MHz / SYS_DIV. 6 is 83.3 MHz, 5 is 100 MHz, 8 is 62.5 MHz (boards/ulx3s/pll_sys.sv).
+# The SDRAM pin timing below belongs to this choice and has to be measured again for another.
+SYS_DIV ?= 6
+# SDRAM pin timing, see boards/ulx3s/sdram_pads.sv and scripts/sdram_scan.py.
+SDRAM_PHASE_DEG  ?= 255
+SDRAM_READ_DELAY ?= 6
+# Place and route starts from a random arrangement, and the clock frequency it
+# reaches varies by several percent with the seed of that randomness. If a
+# build misses the clock frequency by a little, another seed may well meet it:
+#   make bit SEED=7
+SEED ?= 7
+
+# How many lint runs, test files and formal jobs to run side by side.
+JOBS ?= $(shell nproc)
+
+.PHONY: help bootstrap docs lint synth pnr seeds bit prog flash sim view test formal check clean
+
+# A recipe that fails leaves no target behind. Without this, place and route
+# that misses the clock frequency still writes its result, and the next
+# `make bit` would pack that into a bitstream without a word.
+.DELETE_ON_ERROR:
+
+help:
+	@echo "setup:   bootstrap  docs (vendor PDFs into docs/vendor/)"
+	@echo "checks:  lint  sim  test  formal  check (= all four); run side by side, JOBS=N to limit"
+	@echo "         test and formal pass over what has not changed since it passed; FRESH=1 runs all"
+	@echo "view:    live window showing the simulated video output (needs libsdl2-dev)"
+	@echo "build:   synth  pnr  bit;  seeds (place with 8 seeds, print each one's worst path)"
+	@echo "board:   prog (load into SRAM, lost at power-off)  flash (write SPI flash)"
+	@echo "other:   clean"
+
+bootstrap:
+	./scripts/bootstrap.sh
+
+docs:
+	./scripts/fetch_docs.sh
+
+# --- host-side checks ---------------------------------------------------------
+
+# Lints the board top, then every rtl/ module on its own, with and without the
+# formal properties (JOBS at a time). Relies on one module per file, named
+# after the file. Vendor files are waived in boards/ulx3s/lint.vlt.
+lint:
+	verilator --lint-only -Wall --top-module $(TOP) boards/ulx3s/lint.vlt \
+	    $(BOARD_RTL) $(RTL) -v $(ECP5_CELLS)
+	@for f in $(RTL); do echo "$$f"; echo "$$f -DFORMAL"; done | xargs -P $(JOBS) -L 1 bash -c \
+	    'verilator --lint-only -Wall $$1 --top-module $$(basename $$0 .sv) $(RTL) || { echo "lint failed: $$0 $$1"; exit 1; }'
+	@echo "lint: $(words $(RTL)) modules, each with and without FORMAL"
+	verilator --lint-only -Wall --top-module top_sim sim/verilator/top_sim.sv $(RTL)
+
+# The video simulator is built twice from the same sources: headless for
+# `make sim`, and with the SDL2 window for `make view`.
+SIM_VIDEO_SRC  := sim/verilator/top_sim.sv $(RTL) sim/verilator/main_sdl.cpp
+VERILATE_VIDEO := verilator --cc --exe --build -j 0 -Wall -O3 --top-module top_sim -o sim_video
+
+sim:
+	@mkdir -p $(BUILD)/sim/blinky $(BUILD)/sim/video
+	verilator --cc --exe --build -j 0 -Wall --trace-fst -GWIDTH=12 \
+	    --top-module blinky -Mdir $(BUILD)/sim/blinky -o tb_blinky \
+	    rtl/blinky.sv sim/verilator/tb_blinky.cpp
+	$(BUILD)/sim/blinky/tb_blinky
+	$(VERILATE_VIDEO) -Mdir $(BUILD)/sim/video -CFLAGS "-O2" $(SIM_VIDEO_SRC)
+	$(BUILD)/sim/video/sim_video --headless --frames 2 --dump $(BUILD)/sim/video/frame.ppm
+
+view:
+	@pkg-config --exists sdl2 || \
+	    { echo "SDL2 development files not found: sudo apt install libsdl2-dev"; exit 1; }
+	@mkdir -p $(BUILD)/sim/view
+	$(VERILATE_VIDEO) -Mdir $(BUILD)/sim/view \
+	    -CFLAGS "-O2 -DHAVE_SDL $$(pkg-config --cflags sdl2)" \
+	    -LDFLAGS "$$(pkg-config --libs sdl2)" $(SIM_VIDEO_SRC)
+	$(BUILD)/sim/view/sim_video
+
+# Each test file builds in its own directory, so they can run side by side.
+# A test file is passed over while nothing it reads has changed since it last
+# passed (sim/cocotb/conftest.py keeps the list); FRESH=1 runs them all.
+FRESH ?=
+
+test:
+	pytest -n $(JOBS) $(if $(FRESH),--fresh)
+
+# One proof job per .sby file, JOBS at a time; sby runs the tasks inside a file
+# side by side too. It is started without make's MAKEFLAGS: with them it takes
+# itself for a part of this make's job pool, which a plain recipe line has no
+# way into, and runs its tasks one after another. A job that passes leaves build/formal/<name>.ok behind and is
+# passed over until its .sby file, a file in its [files] section or the
+# toolchain changes. A job that fails makes the target fail once all have
+# finished.
+#   make formal SBY=formal/pipe_reg.sby      one file only
+#   make formal FRESH=1                      all of them, changed or not
+SBY ?= $(sort $(wildcard formal/*.sby))
+FORMAL_OK := $(patsubst formal/%.sby,$(BUILD)/formal/%.ok,$(SBY))
+sby_files  = $(shell awk '/^\[files\]/ {f=1; next} /^\[/ {f=0} f && NF && substr($$1,1,1) != "\#" {print $$NF}' $(1))
+
+define formal_needs
+$(BUILD)/formal/$(1).ok: formal/$(1).sby $(call sby_files,formal/$(1).sby) $(wildcard $(TOOLS)/oss-cad-suite/VERSION)
+endef
+$(foreach s,$(SBY),$(eval $(call formal_needs,$(basename $(notdir $(s))))))
+
+$(BUILD)/formal/%.ok:
+	@echo "$*" >> $(BUILD)/formal/ran
+	@set -o pipefail; env -u MAKEFLAGS -u MFLAGS sby -f --prefix $(BUILD)/formal/$* formal/$*.sby \
+	    | grep --line-buffered -E "DONE|reached cover|failed assertion|ERROR"
+	@touch $@
+
+formal:
+	@mkdir -p $(BUILD)/formal
+	@: > $(BUILD)/formal/ran
+	@$(MAKE) -s -k -j $(JOBS) $(if $(FRESH),-B) $(FORMAL_OK)
+	@echo "formal: pass, $(words $(SBY)) job files; run now: $$(sort $(BUILD)/formal/ran | xargs echo | sed 's/^$$/none (nothing they read has changed)/')"
+
+check: lint sim test formal
+
+# --- bitstream ----------------------------------------------------------------
+
+synth: $(BUILD)/$(TOP).json
+pnr:   $(BUILD)/$(TOP).config
+bit:   $(BUILD)/$(TOP).bit
+
+$(BUILD)/$(TOP).json: $(BOARD_RTL) $(RTL)
+	@mkdir -p $(BUILD)
+	yosys -m slang -q -l $(BUILD)/yosys.log \
+	    -p "read_slang --top $(TOP) -G SYS_DIV=$(SYS_DIV) -G UART_BAUD=$(UART_BAUD) -G SDRAM_PHASE_DEG=$(SDRAM_PHASE_DEG) -G SDRAM_READ_DELAY=$(SDRAM_READ_DELAY) $^ $(ECP5_CELLS); \
+	        synth_ecp5 -top $(TOP) -json $@"
+
+# Place and route with several seeds side by side, and print each one's worst
+# path on the system clock, then the registers where the slow paths end over
+# all the seeds (scripts/seed_table.py): how much of the timing is the design
+# and how much the luck of one placement.
+#   make seeds            make seeds SEEDS="1 2 3"
+SEEDS ?= 1 2 3 4 5 6 7 8
+
+seeds: $(BUILD)/$(TOP).json $(LPF)
+	@mkdir -p $(BUILD)/seeds
+	@for n in $(SEEDS); do \
+	    nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $$n \
+	        --textcfg $(BUILD)/seeds/$$n.config --report $(BUILD)/seeds/$$n.json --detailed-timing-report \
+	        -q -l $(BUILD)/seeds/$$n.log > /dev/null 2>&1 & \
+	done; wait
+	@python scripts/seed_table.py $(patsubst %,$(BUILD)/seeds/%.log,$(SEEDS))
+
+$(BUILD)/$(TOP).config: $(BUILD)/$(TOP).json $(LPF)
+	nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $(SEED) \
+	    --textcfg $@ --report $(BUILD)/$(TOP).report.json -q -l $(BUILD)/nextpnr.log
+	@grep -E "TRELLIS_(FF|COMB|IO):|DP16KD:|MULT18X18D:|EHXPLLL:" $(BUILD)/nextpnr.log | tail -n 6
+	@grep -E "Max frequency" $(BUILD)/nextpnr.log | tail -n 4
+
+$(BUILD)/$(TOP).bit: $(BUILD)/$(TOP).config
+	ecppack --compress $< $@
+
+prog: $(BUILD)/$(TOP).bit
+	openFPGALoader -b ulx3s $<
+
+flash: $(BUILD)/$(TOP).bit
+	openFPGALoader -b ulx3s -f $<
+
+clean:
+	rm -rf $(BUILD)
