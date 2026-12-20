@@ -161,6 +161,11 @@ int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, int tx, int ty, c
             if (t != TAG_NONE) {
                 c = colour(pb[t], move(pb[t]), x, y);
                 showing.insert(t);
+                if (std::find(hw_kept.begin(), hw_kept.end(), t) == hw_kept.end()) {
+                    hw_fetches++;
+                    if (hw_kept.size() == 16) hw_kept.erase(hw_kept.begin());
+                    hw_kept.push_back(t);
+                }
                 for (int k = 0; k < STORES; k++) {
                     auto& st = store[k];
                     auto at = std::find(st.begin(), st.end(), t);

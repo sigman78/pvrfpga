@@ -123,7 +123,7 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     b.write(0x18, world.background);
     b.write(0x1C, world.fog_colour);
     for (unsigned i = 0; i < 64; i++) b.write(0x20, i << 8 | world.fog[i]);
-    uint32_t quads0 = b.read(0x34), records0 = b.read(0x38), blocks0 = b.read(0x3C);
+    uint32_t quads0 = b.read(0x34), records0 = b.read(0x38);
     b.write(0x00, 3);   // draw, and forget the textures of the scene before
     uint64_t limit = b.clock + 8'000'000;
     b.tick();
@@ -164,7 +164,7 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     }
 
     uint32_t clocks = b.read(0x24), bin = b.read(0x28), worst = b.read(0x2C), dropped = b.read(0x30);
-    uint32_t quads = b.read(0x34) - quads0, records = b.read(0x38) - records0, blocks = b.read(0x3C) - blocks0;
+    uint32_t quads = b.read(0x34) - quads0, records = b.read(0x38) - records0, blocks = b.read(0x3C);   // counted from the forgetting
     uint32_t over = b.read(0x40);
     std::printf("%s (seed %u): %zu triangles; %s", name.c_str(), seed, pb.size(), differ ? "DIFFERS" : "the model's picture");
     if (differ) std::printf(": %ld pixels, the first at %d,%d (%04x, the model %04x)", differ, first_x, first_y,
@@ -186,10 +186,10 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     }
     std::printf("\n  clocks %u (%.1f frames a second at 100 MHz): Pass 1 %u, a tile %.0f on average, %u the longest, %u of 300 over 5,600\n",
                 clocks, 1e8 / clocks, bin, (clocks - bin) / 300.0, worst, over);
-    std::printf("  quads %u (the model %llu), second records fetched %u, texture blocks %u, list entries dropped %u\n", quads,
-                (unsigned long long)stats.hsr.quads, records, blocks, dropped);
+    std::printf("  quads %u (the model %llu), second records fetched %u (the model %llu), texture blocks %u, list entries dropped %u\n", quads,
+                (unsigned long long)stats.hsr.quads, records, (unsigned long long)stats.shade.hw_fetches, blocks, dropped);
     std::fflush(stdout);
-    bool ok = !differ && quads == stats.hsr.quads && dropped == 0;
+    bool ok = !differ && quads == stats.hsr.quads && records == stats.shade.hw_fetches && dropped == 0;
     if (b.dut->model_errors) {
         std::printf("  the SDRAM model counted %u broken rules\n", b.dut->model_errors);
         ok = false;

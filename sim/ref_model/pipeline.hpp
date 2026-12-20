@@ -106,6 +106,10 @@ struct Shade {
     uint64_t a_fetches = 0;                   // way A: records fetched (= triangles showing, summed over tiles)
     uint64_t a_pixels = 0;                    //        pixels walked
     std::array<uint64_t, STORES> b_fetches{}; // way B: records fetched, by size of the store
+    // As the hardware has it (rtl/tile/tile_shade.sv): 16 records, kept from
+    // tile to tile, the one fetched first goes first.
+    std::vector<uint16_t> hw_kept;
+    uint64_t hw_fetches = 0;
 
     // Colours the tile at (tx, ty) from the tags in `hsr` into `frame`.
     // Returns the number of triangles that show.

@@ -69,6 +69,16 @@ std::vector<Record> sheet(Rng& rng, int cell, double z_near, double z_far, std::
     return pb;
 }
 
+// Two triangles over the whole screen, of one colour that the seed chooses.
+// Two of these after each other look alike to everything but the colour.
+std::vector<Record> scene_plain(unsigned seed, World&) {
+    std::vector<Record> pb;
+    uint16_t colour = rgb565(int(seed * 97 % 256), int(seed * 181 % 256), int(seed * 53 % 256));
+    submit(pb, {0, 0, 0.5}, {SCREEN_W, 0, 0.5}, {SCREEN_W, SCREEN_H, 0.5}, colour, false);
+    submit(pb, {0, 0, 0.5}, {SCREEN_W, SCREEN_H, 0.5}, {0, SCREEN_H, 0.5}, colour, false);
+    return pb;
+}
+
 std::vector<Record> scene_sheet(unsigned seed, World&) {
     Rng rng(seed);
     return sheet(rng, 20, 0.2, 0.8);
@@ -206,6 +216,7 @@ const std::vector<Scene>& scenes() {
         {"random", "1,500 triangles up to 120 pixels across, anywhere", scene_random},
         {"small", "4,000 triangles up to 24 pixels across", scene_small},
         {"large", "300 triangles up to 600 pixels across", scene_large},
+        {"plain", "two triangles of one colour over the whole screen", scene_plain},
         {"sheet", "one layer of triangles over the whole screen, every pixel once", scene_sheet},
         {"layers", "four such layers through each other", scene_layers},
     };
