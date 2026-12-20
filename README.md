@@ -5,8 +5,16 @@ toolchain, for the ULX3S (ECP5-85F): 640x480 at 60 Hz. Triangles are sorted into
 for each tile the hidden surfaces are removed in block RAM, four pixels a clock, and only the
 pixels that show are shaded and textured.
 
-**State:** the frame is up (host link, SDRAM, 640x480 framebuffer on DVI), taken from the
-sibling project `vgafpga`. The renderer itself is not built yet; `docs/plan.md` has the order.
+**State:** the renderer is in the design and runs on the board at 83.3 MHz: binner, hidden
+surfaces, shading with textures in perspective (filter, MIP levels, fog, dither), flush, and
+drawing into a texture. Its frames equal the C++ reference model's in every pixel, in
+simulation and on the board; the sibling's demo plays at 640x480, 59.5 frames a second. The board
+frame (host link, SDRAM, DVI) and the per-pixel arithmetic come from the sibling project
+[fpga3d](https://github.com/sigman78/fpga3d), which the docs call `../vgafpga`. Not there
+yet: translucent triangles, triangle set-up on the board (records come from the PC), 100 MHz.
+`docs/plan.md` has the design, the feature table and what is open.
+
+![The reference model's picture of the scene `town`](docs/hist/2026-12-20-oracle-town.png)
 
 ## Quick start
 
@@ -33,6 +41,9 @@ python sw/host/hostlink.py bist          # in-FPGA self-test of all 32 MB
 python sw/host/hostlink.py fb pattern    # test picture in the 640x480 framebuffer
 python sw/host/hostlink.py fb image cat.png
 python sw/host/hostlink.py fb off        # back to the built-in test pattern
+
+build/ref/pvr_ref export town -o build/town.scene    # a scene from the reference model (make ref)
+python sw/host/hostlink.py render build/town.scene   # drawn by the board, compared with the model
 ```
 
 ## Layout
@@ -47,7 +58,7 @@ sim/models/       simulation model of the SDRAM
 formal/           SymbiYosys jobs
 sw/host/          PC-side Python tools
 scripts/          bootstrap, docs fetch, worklog helper, SDRAM timing scan, seed table
-docs/             handoff, plan, audit of what was reused, lessons, worklog, history
+docs/             design and state (plan.md), architecture diagram, worklog, history
 ```
 
 ## Licence

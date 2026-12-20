@@ -1,7 +1,7 @@
 // The board-independent system: host port, register bus and its targets,
 // SDRAM controller, the video picture and the tile renderer (rtl/tile/). The
 // frame around the renderer was taken over from the sibling project
-// (docs/reuse-audit.md). A board wrapper supplies the clocks
+// (docs/plan.md). A board wrapper supplies the clocks
 // and resets, connects the serial lines, turns the SDRAM signals into pins and
 // sends the picture to the display.
 //

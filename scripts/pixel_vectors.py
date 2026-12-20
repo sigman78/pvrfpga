@@ -10,7 +10,7 @@ board, and are to be taken over as they are; so the model here must not
 drift from them. The file is committed; this script is only needed to make
 it again:
 
-    python scripts/pixel_vectors.py 
+    python scripts/pixel_vectors.py
 
 Lines (whole numbers):
     E word r g b                          expand565

@@ -2,18 +2,16 @@
 
 | File | What it is |
 | --- | --- |
-| `handoff.md` | The specification the project started from, as given |
-| `plan.md` | The machine in one page, decisions, open questions, roadmap and next steps |
+| `plan.md` | The machine in one page, decisions, the feature table against the sibling, what is open |
 | `diagrams/` | Block diagrams as Mermaid sources with their rendered SVG (`make diagrams`): `architecture` is the whole design, blocks by clock and a frame's way through the tile renderer |
-| `reuse-audit.md` | What was taken from `../vgafpga`, what was changed, and where the handoff's picture of it was off |
-| `lessons.md` | What the first project taught, and what each lesson means here |
 | `worklog.md` | Append-only log, one line per completed step (`scripts/log.sh "..."`) |
-| `hist/` | One longer entry per change or decision: what was built, what was found on the way, and why. Named `YYYY-MM-DD-topic.md` |
+| `hist/` | One longer entry per change or decision: what was built, what was found on the way, and why. Named `YYYY-MM-DD-topic.md`. The early ones name the documents the project started from (`handoff.md`, `reuse-audit.md`, `lessons.md`) and the numbered questions and phases of the plan as it then was; those are in the git history |
 | `board/` | ULX3S files from [emard/ulx3s](https://github.com/emard/ulx3s), licence in `board/LICENSE-ulx3s.md` |
 | `vendor/` | Vendor PDFs, gitignored. Run `make docs` after a fresh clone |
 
-The sibling's `docs/README.md` has the table of which vendor document answers what, and the
-board's quick facts; they hold here unchanged.
+The sibling is [fpga3d](https://github.com/sigman78/fpga3d), `../vgafpga` in these documents.
+Its `docs/README.md` has the table of which vendor document answers what, and the board's
+quick facts; they hold here unchanged.
 
 ## Architecture
 
