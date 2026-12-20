@@ -23,8 +23,10 @@ std::vector<Record> random_triangles(unsigned seed, int count, double size) {
     for (int i = 0; i < count; i++) {
         double cx = uniform(rng, -40, SCREEN_W + 40), cy = uniform(rng, -40, SCREEN_H + 40);
         Point p[3];
-        for (auto& q : p) q = {cx + uniform(rng, -size, size), cy + uniform(rng, -size, size), uniform(rng, 0, 1)};
-        submit(pb, p[0], p[1], p[2], any_colour(rng));
+        for (auto& q : p)
+            q = {cx + uniform(rng, -size, size), cy + uniform(rng, -size, size), uniform(rng, 0, 1),
+                 uniform(rng, 0, 255), uniform(rng, 0, 255), uniform(rng, 0, 255)};
+        submit(pb, p[0], p[1], p[2]);
     }
     return pb;
 }
@@ -105,10 +107,18 @@ std::vector<Record> scene_boxes(unsigned seed) {
         // Seen from its front, a b c d go round clockwise on the screen.
         Point p[4];
         if (!project(a, p[0]) || !project(b, p[1]) || !project(c, p[2]) || !project(d, p[3])) return;
+        // A colour per corner: the floor fades with distance, a box gets
+        // darker towards its foot.
+        const V w[4] = {a, b, c, d};
+        for (int i = 0; i < 4; i++) {
+            double f = w[i].y > 0 || a.y != d.y || a.y != b.y ? 0.55 + 0.45 * std::min(1.0, w[i].y / 4.0)
+                                                              : 1.0 - 0.7 * std::min(1.0, w[i].z / 90.0);
+            p[i].r = r * f, p[i].g = g * f, p[i].b = bl * f;
+        }
         double turn = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[2].x - p[0].x) * (p[1].y - p[0].y);
         if (turn <= 0) return;
-        submit(pb, p[0], p[1], p[2], rgb565(r, g, bl));
-        submit(pb, p[0], p[2], p[3], rgb565(r, g, bl));
+        submit(pb, p[0], p[1], p[2]);
+        submit(pb, p[0], p[2], p[3]);
     };
 
     // The floor, in squares of two colours.

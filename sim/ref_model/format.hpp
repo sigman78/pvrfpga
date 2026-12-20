@@ -28,7 +28,11 @@
 // than 1/128 of a depth unit. For a triangle thinner than a pixel the steps
 // are a difference divided by next to nothing, and nothing is promised.
 //
-// A record is 64 bytes: 16 fields of 32 bits, low half first in the SDRAM's
+// A triangle has two records, kept in two tables: one for the binner and
+// Pass 2A (where it is, how deep), one for Pass 2B (what it looks like). Pass
+// 2B reads its record only for triangles of which a pixel shows.
+//
+// The first is 64 bytes: 16 fields of 32 bits, low half first in the SDRAM's
 // 16-bit words.
 //
 //   field  bits
@@ -42,12 +46,27 @@
 //    8     z0
 //    9     dzdx
 //   10     dzdy
-//   11     [15:0] colour, RGB565 (one colour a triangle, until Pass 2B has more)
-//   12-15  0
+//   11-15  0
 //
-// Pass 2A reads fields 0 to 10 (22 memory words). What Pass 2B needs for
-// shading and textures will not fit in the four fields left: see
-// docs/plan.md, question 7.
+// Pass 2A reads fields 0 to 10 (22 memory words).
+//
+// The second is 128 bytes, 32 fields. So far it holds the colour: red, green
+// and blue are planes like the depth,
+//     c(px, py) = c0 + dcdx * px + dcdy * py   modulo 2^32, in 16.16
+// with 0 .. 255 at the corners. The pixel's value is bits 25:16 read as a
+// signed number and cut to 0 .. 255. Within what is promised the cut never
+// acts (the plane stays between the corners' values); it is there for the
+// triangles thinner than a pixel, so that a step gone wild gives a pixel
+// too dark or too bright and not one that wraps from one to the other.
+//
+//   field
+//    0-2   red:   c0, dcdx, dcdy
+//    3-5   green
+//    6-8   blue
+//    9-31  0 (texture and the rest, to come)
+//
+// Pass 2B reads fields 0 to 8 (18 memory words) for now. The pixel's colour
+// goes to the framebuffer as RGB565, the low bits dropped.
 #pragma once
 #include <array>
 #include <cstdint>
@@ -70,9 +89,12 @@ inline constexpr int COORD_MAX = 1024 * SUB - 1;     // largest corner coordinat
 
 inline constexpr int RECORD_FIELDS = 16;
 inline constexpr int HSR_FIELDS = 11;                // what Pass 2A reads
+inline constexpr int SHADE_RECORD_FIELDS = 32;
+inline constexpr int SHADE_FIELDS = 9;               // what Pass 2B reads
 
 struct Record {
-    std::array<uint32_t, RECORD_FIELDS> f{};
+    std::array<uint32_t, RECORD_FIELDS> f{};         // the first record
+    std::array<uint32_t, SHADE_RECORD_FIELDS> g{};   // the second
 
     int xmin() const { return f[0] & 0x3FF; }
     int xmax() const { return (f[0] >> 16) & 0x3FF; }
@@ -85,7 +107,19 @@ struct Record {
     uint32_t z0() const { return f[8]; }
     uint32_t dzdx() const { return f[9]; }
     uint32_t dzdy() const { return f[10]; }
-    uint16_t colour() const { return uint16_t(f[11]); }
+
+    // A colour plane's value at a pixel, and the pixel's colour as it goes
+    // to the framebuffer. (x, y) and the plane's start belong together: the
+    // screen's corner with g[], or a tile's corner with values moved there.
+    static int channel(uint32_t v) {
+        int c = int32_t(v << 6) >> 22;   // bits 25:16, signed
+        return c < 0 ? 0 : c > 255 ? 255 : c;
+    }
+    uint16_t colour(uint32_t x, uint32_t y) const {
+        int c[3];
+        for (int i = 0; i < 3; i++) c[i] = channel(g[3 * i] + g[3 * i + 1] * x + g[3 * i + 2] * y);
+        return uint16_t((c[0] >> 3) << 11 | (c[1] >> 2) << 5 | (c[2] >> 3));
+    }
 };
 
 }  // namespace pvr

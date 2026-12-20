@@ -75,11 +75,72 @@ int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty) {
     return visited;
 }
 
+int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, int tx, int ty, uint16_t background,
+                std::vector<uint16_t>& frame) {
+    // A triangle's colour planes with their start moved to the tile's corner.
+    struct Moved {
+        uint32_t start[3], dx[3], dy[3];
+    };
+    auto move = [&](const Record& r) {
+        Moved m;
+        for (int i = 0; i < 3; i++) {
+            m.dx[i] = r.g[3 * i + 1];
+            m.dy[i] = r.g[3 * i + 2];
+            m.start[i] = r.g[3 * i] + m.dx[i] * uint32_t(TILE * tx) + m.dy[i] * uint32_t(TILE * ty);
+        }
+        return m;
+    };
+    auto colour = [](const Moved& m, int x, int y) {
+        int c[3];
+        for (int i = 0; i < 3; i++) c[i] = Record::channel(m.start[i] + m.dx[i] * uint32_t(x) + m.dy[i] * uint32_t(y));
+        return uint16_t((c[0] >> 3) << 11 | (c[1] >> 2) << 5 | (c[2] >> 3));
+    };
+
+    // Way B draws the picture; its stores are only counted (a record is the
+    // same wherever it is kept).
+    std::array<std::vector<uint16_t>, STORES> store;   // most lately used last
+    std::set<uint16_t> showing;
+    for (int y = 0; y < TILE; y++) {
+        for (int x = 0; x < TILE; x++) {
+            uint16_t t = hsr.tag_at(x, y);
+            uint16_t c = background;
+            if (t != TAG_NONE) {
+                c = colour(move(pb[t]), x, y);
+                showing.insert(t);
+                for (int k = 0; k < STORES; k++) {
+                    auto& st = store[k];
+                    auto at = std::find(st.begin(), st.end(), t);
+                    if (at == st.end()) {
+                        b_fetches[k]++;
+                        if (int(st.size()) == STORE_SIZE[k]) st.erase(st.begin());
+                    } else {
+                        st.erase(at);
+                    }
+                    st.push_back(t);
+                }
+            }
+            frame[(ty * TILE + y) * SCREEN_W + tx * TILE + x] = c;
+        }
+    }
+
+    // Way A, counted: the bounding box's part in the tile, for each
+    // triangle that shows.
+    for (uint16_t t : showing) {
+        const Record& r = pb[t];
+        int w = std::min(r.xmax(), TILE * tx + TILE - 1) - std::max(r.xmin(), TILE * tx) + 1;
+        int h = std::min(r.ymax(), TILE * ty + TILE - 1) - std::max(r.ymin(), TILE * ty) + 1;
+        a_fetches++;
+        a_pixels += uint64_t(w * h);
+    }
+    return int(showing.size());
+}
+
 Frame render(const std::vector<Record>& pb, uint16_t background, Stats* stats) {
     Frame frame(SCREEN_W * SCREEN_H);
     Binner binner;
     Lists lists = binner.run(pb);
     Hsr hsr{};
+    Shade shade;
     Stats local;
     Stats& s = stats ? *stats : local;
     s.triangles = int(pb.size());
@@ -103,21 +164,14 @@ Frame render(const std::vector<Record>& pb, uint16_t background, Stats* stats) {
             s.list_length[tile] = int(list.size());
             s.hsr_clocks[tile] = clocks;
 
-            // Pass 2B, as far as it goes: the colour of the triangle named.
+            // Pass 2B
+            int showing = shade.tile(pb, hsr, tx, ty, background, frame);
             std::set<uint16_t> seen;
-            for (int y = 0; y < TILE; y++) {
-                for (int x = 0; x < TILE; x++) {
-                    uint16_t t = hsr.tag_at(x, y);
-                    uint16_t colour = background;
-                    if (t == TAG_NONE) {
-                        s.pixels_background++;
-                    } else {
-                        colour = pb[t].colour();
-                        seen.insert(t);
-                    }
-                    frame[(ty * TILE + y) * SCREEN_W + tx * TILE + x] = colour;
-                }
-            }
+            for (int y = 0; y < TILE; y++)
+                for (int x = 0; x < TILE; x++)
+                    if (hsr.tag_at(x, y) == TAG_NONE) s.pixels_background++;
+                    else seen.insert(hsr.tag_at(x, y));
+            (void)showing;
             s.visible[tile] = int(seen.size());
             s.visible_entries += seen.size();
             for (int k = 0; k < 3; k++) {
@@ -131,6 +185,7 @@ Frame render(const std::vector<Record>& pb, uint16_t background, Stats* stats) {
     }
     s.binner = binner;
     s.hsr = hsr;
+    s.shade = shade;
     return frame;
 }
 
@@ -148,7 +203,7 @@ Frame immediate(const std::vector<Record>& pb, uint16_t background) {
                 uint16_t d = uint16_t((r.z0() + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
                 if (d < depth[y * SCREEN_W + x]) {
                     depth[y * SCREEN_W + x] = d;
-                    frame[y * SCREEN_W + x] = r.colour();
+                    frame[y * SCREEN_W + x] = r.colour(uint32_t(x), uint32_t(y));
                 }
             }
         }

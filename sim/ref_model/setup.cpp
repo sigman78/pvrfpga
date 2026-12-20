@@ -18,7 +18,7 @@ uint32_t fixed16(double v) {
 
 }  // namespace
 
-std::optional<Record> setup(Corner c0, Corner c1, Corner c2, uint16_t colour, bool translucent) {
+std::optional<Record> setup(Corner c0, Corner c1, Corner c2, bool translucent) {
     // Twice the area, in 1/256 pixel^2. Positive is the winding the edge
     // functions below are written for; the other one gets two corners swapped.
     auto area2 = [](Corner p, Corner q, Corner r) {
@@ -54,30 +54,41 @@ std::optional<Record> setup(Corner c0, Corner c1, Corner c2, uint16_t colour, bo
         r.f[3 + 2 * i] = (uint32_t(a) & 0xFFFF) | (uint32_t(b) & 0xFFFF) << 16;
     }
 
-    // Depth plane through the three corners. Steps per sixteenth of a pixel
-    // first, in floating point; then the value at pixel (0, 0)'s centre.
-    double dz1 = c[1].z - c[0].z, dz2 = c[2].z - c[0].z;
+    // A plane through the three corners' values, in 16.16: its steps for a
+    // pixel, in floating point and then rounded; its value at the first
+    // pixel of the bounding box, worked out from a corner, with half a unit
+    // added so that taking the bits from 16 up rounds to the nearest instead
+    // of down; and from there back to pixel (0, 0) with the rounded steps, so
+    // that the value inside the triangle is the one meant and the rounding
+    // error is all in the start value.
     double dx1 = c[1].x - c[0].x, dx2 = c[2].x - c[0].x;
     double dy1 = c[1].y - c[0].y, dy2 = c[2].y - c[0].y;
-    double zx = (dz1 * dy2 - dz2 * dy1) / double(area);
-    double zy = (dz2 * dx1 - dz1 * dx2) / double(area);
-    uint32_t dzdx = fixed16(zx * SUB), dzdy = fixed16(zy * SUB);
-    // The plane's value at the first pixel of the bounding box, worked out
-    // from the corner; half a unit is added so that taking bits 31:16
-    // rounds to the nearest instead of down. From there back to pixel (0, 0)
-    // with the rounded steps, so that the value in the triangle is the one
-    // meant and the rounding error is all in z0.
-    double z_first = c[0].z + zx * (xmin * SUB + 8 - c[0].x) + zy * (ymin * SUB + 8 - c[0].y) + 0.5;
-    r.f[8] = fixed16(z_first) - dzdx * uint32_t(xmin) - dzdy * uint32_t(ymin);
-    r.f[9] = dzdx;
-    r.f[10] = dzdy;
-    r.f[11] = colour;
+    auto plane = [&](double v0, double v1, double v2, uint32_t* out) {
+        double d1 = v1 - v0, d2 = v2 - v0;
+        double sx = (d1 * dy2 - d2 * dy1) / double(area), sy = (d2 * dx1 - d1 * dx2) / double(area);
+        uint32_t step_x = fixed16(sx * SUB), step_y = fixed16(sy * SUB);
+        double first = v0 + sx * (xmin * SUB + 8 - c[0].x) + sy * (ymin * SUB + 8 - c[0].y) + 0.5;
+        out[0] = fixed16(first) - step_x * uint32_t(xmin) - step_y * uint32_t(ymin);
+        out[1] = step_x;
+        out[2] = step_y;
+    };
+    plane(c[0].z, c[1].z, c[2].z, &r.f[8]);
+    plane(c[0].r, c[1].r, c[2].r, &r.g[0]);
+    plane(c[0].g, c[1].g, c[2].g, &r.g[3]);
+    plane(c[0].b, c[1].b, c[2].b, &r.g[6]);
     return r;
 }
 
 int submit(std::vector<Record>& out, Point p0, Point p1, Point p2, uint16_t colour, bool translucent) {
+    double r = (colour >> 11) * 255.0 / 31, g = ((colour >> 5) & 63) * 255.0 / 63, b = (colour & 31) * 255.0 / 31;
+    for (Point* p : {&p0, &p1, &p2}) p->r = r, p->g = g, p->b = b;
+    return submit(out, p0, p1, p2, translucent);
+}
+
+int submit(std::vector<Record>& out, Point p0, Point p1, Point p2, bool translucent) {
     // Cut against the four sides of the screen, one after the other
-    // (Sutherland-Hodgman); depth is linear on the screen, so it is cut along.
+    // (Sutherland-Hodgman); depth and colour are linear on the screen, so
+    // they are cut along.
     std::vector<Point> poly = {p0, p1, p2}, next;
     auto cut = [&](auto inside, auto cross) {
         next.clear();
@@ -92,13 +103,13 @@ int submit(std::vector<Record>& out, Point p0, Point p1, Point p2, uint16_t colo
     auto at_x = [](double x) {
         return [x](Point a, Point b) {
             double t = (x - a.x) / (b.x - a.x);
-            return Point{x, a.y + t * (b.y - a.y), a.z + t * (b.z - a.z)};
+            return Point{x, a.y + t * (b.y - a.y), a.z + t * (b.z - a.z), a.r + t * (b.r - a.r), a.g + t * (b.g - a.g), a.b + t * (b.b - a.b)};
         };
     };
     auto at_y = [](double y) {
         return [y](Point a, Point b) {
             double t = (y - a.y) / (b.y - a.y);
-            return Point{a.x + t * (b.x - a.x), y, a.z + t * (b.z - a.z)};
+            return Point{a.x + t * (b.x - a.x), y, a.z + t * (b.z - a.z), a.r + t * (b.r - a.r), a.g + t * (b.g - a.g), a.b + t * (b.b - a.b)};
         };
     };
     cut([](Point p) { return p.x >= 0; }, at_x(0));
@@ -110,12 +121,14 @@ int submit(std::vector<Record>& out, Point p0, Point p1, Point p2, uint16_t colo
     auto corner = [](Point p) {
         return Corner{std::clamp(int(std::lround(p.x * SUB)), 0, COORD_MAX),
                       std::clamp(int(std::lround(p.y * SUB)), 0, COORD_MAX),
-                      std::clamp(int(std::lround(1 + p.z * 65533.0)), 1, 65534)};
+                      std::clamp(int(std::lround(1 + p.z * 65533.0)), 1, 65534),
+                      std::clamp(int(std::lround(p.r)), 0, 255), std::clamp(int(std::lround(p.g)), 0, 255),
+                      std::clamp(int(std::lround(p.b)), 0, 255)};
     };
     int made = 0;
     for (size_t i = 1; i + 1 < poly.size(); i++) {
         if (out.size() >= size_t(MAX_TRIANGLES)) break;
-        if (auto r = setup(corner(poly[0]), corner(poly[i]), corner(poly[i + 1]), colour, translucent)) {
+        if (auto r = setup(corner(poly[0]), corner(poly[i]), corner(poly[i + 1]), translucent)) {
             out.push_back(*r);
             made++;
         }

@@ -69,7 +69,7 @@ void test_coverage() {
             p.y = (oy + int(rng() % span)) / grain * grain;
             p.z = 1 + int(rng() % 65534);
         }
-        auto r = setup(c[0], c[1], c[2], 0);
+        auto r = setup(c[0], c[1], c[2]);
         int x0 = ox / 16 - 1, x1 = (ox + span) / 16 + 1, y0 = oy / 16 - 1, y1 = (oy + span) / 16 + 1;
         for (int y = std::max(y0, 0); y <= std::min(y1, SCREEN_H - 1); y++) {
             for (int x = std::max(x0, 0); x <= std::min(x1, SCREEN_W - 1); x++) {
@@ -88,12 +88,14 @@ void test_coverage() {
 void test_depth() {
     std::mt19937 rng(12);
     long looked = 0;
-    double worst = 0;
+    double worst = 0, worst_colour = 0;
     for (int n = 0; n < 20000; n++) {
         Corner c[3];
         int ox = int(rng() % (16 * 500)), oy = int(rng() % (16 * 380));
-        for (auto& p : c) p = {ox + int(rng() % 1600), oy + int(rng() % 1600), 1 + int(rng() % 65534)};
-        auto r = setup(c[0], c[1], c[2], 0);
+        for (auto& p : c)
+            p = {ox + int(rng() % 1600), oy + int(rng() % 1600), 1 + int(rng() % 65534), int(rng() % 256),
+                 (rng() & 1) ? 255 : 0, int(rng() % 256)};
+        auto r = setup(c[0], c[1], c[2]);
         if (!r) continue;
         // The plane, in floating point, from the corners as given.
         double area = double(c[1].x - c[0].x) * (c[2].y - c[0].y) - double(c[2].x - c[0].x) * (c[1].y - c[0].y);
@@ -108,10 +110,23 @@ void test_depth() {
                 looked++;
                 worst = std::max(worst, std::fabs(got - want));
                 CHECK(std::fabs(got - want) <= 0.52, "triangle %d pixel %d,%d: depth %d, plane says %.3f", n, x, y, got, want);
+                // Colour the same way; a value the plane puts a fraction
+                // outside 0 .. 255 is cut to the end.
+                const int corner[3][3] = {{c[0].r, c[0].g, c[0].b}, {c[1].r, c[1].g, c[1].b}, {c[2].r, c[2].g, c[2].b}};
+                for (int k = 0; k < 3; k++) {
+                    double d1 = corner[1][k] - corner[0][k], d2 = corner[2][k] - corner[0][k];
+                    double cx = (d1 * (c[2].y - c[0].y) - d2 * (c[1].y - c[0].y)) / area;
+                    double cy = (d2 * (c[1].x - c[0].x) - d1 * (c[2].x - c[0].x)) / area;
+                    double wantc = corner[0][k] + cx * (16 * x + 8 - c[0].x) + cy * (16 * y + 8 - c[0].y);
+                    int gotc = Record::channel(r->g[3 * k] + r->g[3 * k + 1] * uint32_t(x) + r->g[3 * k + 2] * uint32_t(y));
+                    worst_colour = std::max(worst_colour, std::fabs(gotc - wantc));
+                    CHECK(std::fabs(gotc - wantc) <= 0.52 && gotc >= 0 && gotc <= 255,
+                          "triangle %d pixel %d,%d colour %d: %d, plane says %.3f", n, x, y, k, gotc, wantc);
+                }
             }
         }
     }
-    std::printf("depth: %ld pixels looked at, furthest from the plane %.3f\n", looked, worst);
+    std::printf("depth and colour: %ld pixels looked at, furthest from the plane %.3f and %.3f\n", looked, worst, worst_colour);
 }
 
 void test_sheet() {
@@ -146,8 +161,10 @@ void test_clip() {
             z[i] = 0.2 + 0.6 * (rng() % 1000) / 1000.0;
         }
         std::vector<Record> pb;
-        pieces += submit(pb, {c[0].x / 16.0, c[0].y / 16.0, z[0]}, {c[1].x / 16.0, c[1].y / 16.0, z[1]},
-                         {c[2].x / 16.0, c[2].y / 16.0, z[2]}, 0);
+        // Red goes with the depth (0.2 .. 0.8 becomes 51 .. 204), so one
+        // plane serves to check both.
+        pieces += submit(pb, {c[0].x / 16.0, c[0].y / 16.0, z[0], 255 * z[0]}, {c[1].x / 16.0, c[1].y / 16.0, z[1], 255 * z[1]},
+                         {c[2].x / 16.0, c[2].y / 16.0, z[2], 255 * z[2]});
         // The uncut triangle's depth plane, a step for a sixteenth of a pixel.
         double area = double(c[1].x - c[0].x) * (c[2].y - c[0].y) - double(c[2].x - c[0].x) * (c[1].y - c[0].y);
         double d0 = 1 + z[0] * 65533, d1 = (z[1] - z[0]) * 65533, d2 = (z[2] - z[0]) * 65533;
@@ -164,6 +181,10 @@ void test_clip() {
                     depths++;
                     CHECK(std::fabs(got - want) <= 1.5 + std::fabs(zx) + std::fabs(zy),
                           "clip %d pixel %d,%d: depth %d, the uncut plane says %.2f", n, x, y, got, want);
+                    double want_red = (want - 1) * 255 / 65533;
+                    int red = Record::channel(r.g[0] + r.g[1] * uint32_t(x) + r.g[2] * uint32_t(y));
+                    CHECK(std::fabs(red - want_red) <= 1.5 + (std::fabs(zx) + std::fabs(zy)) * 255 / 65533,
+                          "clip %d pixel %d,%d: red %d, the uncut plane says %.2f", n, x, y, red, want_red);
                 }
             }
         }

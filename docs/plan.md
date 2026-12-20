@@ -66,7 +66,7 @@ Mine unless it says otherwise; each can be undone.
 | 1 | How do 4,096 triangles a frame reach the board? | Phase 3 demos that move | The UART carries 78 triangles of 64 bytes in a 60th of a second. Ways out: send corners and set up in the FPGA (sibling's `rast_setup`, 148 clocks a triangle, would be 43% of a frame for 4,096: needs a faster one); the ESP32 over SPI; a soft processor; or still scenes with a moving camera done by none of these. Phases 1 and 2 do not depend on it |
 | 2 | Two framebuffers and two sets of lists, swapped at vsync? | Phase 2, top level | Tiles finish out of step with the display, so drawing into the shown frame tears. Memory is no obstacle (two frames are 6%) |
 | 3 | Tile lists: a fixed number of places a tile, or chunks handed out as needed? | Phase 1 measures | Peak triangles a tile decides. First numbers: 18.5 on average and 123 at most in one scene, so chunks, or long fixed lists |
-| 4 | Shading by walking the visible triangles again (A) or by scanning the tags with a cache of triangle records (B)? | Phase 1 measures | Handoff's benchmark |
+| 4 | Shading by walking the visible triangles again (A) or by scanning the tags with a cache of triangle records (B)? | B, with 16 places | Counted in the model (`hist/2026-12-20-colour-per-corner.md`): B takes 1,100 to 1,314 clocks a tile where A takes 1,730 to 7,382; 16 places fetch each triangle once a tile, 64 buy nothing more |
 | 5 | Texture blocks of 16 words (handoff) or 64 (sibling), cache of 32 or 64 KiB? | Phase 1 measures | The sibling's study found size and placement decide, two ways do not help |
 | 6 | Depth: 16 bits of what? | answered | Linear on the screen, smaller is nearer, as in the sibling (`sim/ref_model/format.hpp`). Translucent order is the host's |
 | 7 | One record a triangle or two? | two, for now (user: take the best, revisit later) | Counted in the model: with records of 64, 32 or 16 words the SDRAM changes row 3 to 34% less often while Pass 2A fetches (most scenes around 10%), a clock or so a triangle. So memory hardly decides; what does: Pass 2B's record can then be as big as shading needs without Pass 2A's getting bigger, and Pass 2A's can get smaller later. Before: | 64 bytes hold what Pass 2A needs (44) or what Pass 2B needs (72 for colour and texture planes), not both. Two records kept apart suit the passes: 2B reads only triangles that show: about 40% of the list entries in scenes with things behind things, nine in ten where nothing hides anything |
@@ -94,8 +94,12 @@ Each step ends with `make check` passing, a line in `worklog.md` and an entry in
    tag; the same picture as a plain depth buffer. Figures and what they say:
    `hist/2026-12-20-oracle-first-picture.md`.
 3a. Next: question 8, the walk and the fetch, measured in the model.
-4. Pass 2B: Gouraud, perspective, textures without a cache; ways A and B counted.
-   Question 4.
+4. Pass 2B. Done: the second record with a colour per corner, ways A and B counted
+   (question 4: B). To come, in the sibling's order, each checked against its model
+   (`../vgafpga/sim/models/raster_model.py`) where the arithmetic can be the same, so that
+   its proven units (`rast_recip`, `rast_persp`, `rast_fog`) can be taken as they are:
+   dithering; textures without perspective, unfiltered then filtered; perspective; MIP
+   levels and the two-level mix; fog.
 5. Texture cache in front of a modelled SDRAM; question 5.
 6. Translucent lists.
 7. Clocks and memory words a tile, added up against 5,600 clocks and 200 MB/s.

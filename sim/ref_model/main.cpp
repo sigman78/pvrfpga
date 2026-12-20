@@ -70,6 +70,17 @@ int run(const Scene& scene, unsigned seed, const std::string& out) {
                 (unsigned long long)s.hsr.words_read);
     std::printf("  list entries with a pixel showing %llu (%.0f%%)\n", (unsigned long long)s.visible_entries,
                 s.binner.entries ? 100.0 * s.visible_entries / s.binner.entries : 0.0);
+    {
+        const Shade& sh = s.shade;
+        std::printf("  Pass 2B clocks a tile, way A (walk each showing triangle's box): %.0f = %.1f fetches + %.0f pixels\n",
+                    double(sh.a_fetches * SHADE_FETCH_CLOCKS + sh.a_pixels) / TILES, double(sh.a_fetches) / TILES,
+                    double(sh.a_pixels) / TILES);
+        std::printf("  Pass 2B clocks a tile, way B (1,024 pixels + fetches), store of");
+        for (int k = 0; k < Shade::STORES; k++)
+            std::printf(" %d: %.0f (%.1f fetches)%s", Shade::STORE_SIZE[k],
+                        1024 + double(sh.b_fetches[k] * SHADE_FETCH_CLOCKS) / TILES, double(sh.b_fetches[k]) / TILES,
+                        k + 1 < Shade::STORES ? "," : "\n");
+    }
     std::printf("  SDRAM row changes fetching, record of 64 / 32 / 16 words: Pass 2A %llu / %llu / %llu, Pass 2B %llu / %llu / %llu\n",
                 (unsigned long long)s.hsr_row_changes[0], (unsigned long long)s.hsr_row_changes[1],
                 (unsigned long long)s.hsr_row_changes[2], (unsigned long long)s.shade_row_changes[0],

@@ -4,7 +4,7 @@
 //
 //   Binner   parameter buffer -> a list of triangle numbers for every tile
 //   Hsr      one tile's list  -> depth and tag for its 1,024 pixels (Pass 2A)
-//   shade    tags             -> colours (Pass 2B; one colour a triangle so far)
+//   Shade    tags             -> colours (Pass 2B; a colour per corner so far)
 //
 // immediate() draws the same records the plain way, triangle after triangle
 // into a depth buffer the size of the screen. The passes must give the same
@@ -53,6 +53,34 @@ struct Hsr {
     static int place(int x, int y) { return (y >> 1) << 4 | (x >> 1); }
 };
 
+// Pass 2B. Two ways to get from tags to colours are counted side by side;
+// the picture is the same.
+//
+//   A  For each triangle of the list that shows: fetch its second record,
+//      move its planes to the tile's corner, walk its bounding box in the
+//      tile a pixel a clock, and colour the pixels whose tag is its number.
+//      Additions only; clocks go to pixels that are not its own.
+//   B  Go through the tile's 1,024 pixels once. A pixel's triangle is looked
+//      up in a small store of records moved to the tile's corner; if it is
+//      not there, it is fetched and takes the place of the one unused for
+//      longest. Every pixel's value is its plane's start plus two products
+//      with a 5-bit number.
+struct Shade {
+    static constexpr int STORES = 5;
+    static constexpr std::array<int, STORES> STORE_SIZE = {1, 4, 16, 64, 4096};
+
+    uint64_t a_fetches = 0;                   // way A: records fetched (= triangles showing, summed over tiles)
+    uint64_t a_pixels = 0;                    //        pixels walked
+    std::array<uint64_t, STORES> b_fetches{}; // way B: records fetched, by size of the store
+
+    // Colours the tile at (tx, ty) from the tags in `hsr` into `frame`.
+    // Returns the number of triangles that show.
+    int tile(const std::vector<Record>& pb, const Hsr& hsr, int tx, int ty, uint16_t background,
+             std::vector<uint16_t>& frame);
+};
+
+inline constexpr int SHADE_FETCH_CLOCKS = 2 * SHADE_FIELDS;
+
 struct Stats {
     int triangles = 0;                         // records in the parameter buffer
     std::array<int, TILES> list_length{};      // opaque triangles a tile
@@ -60,6 +88,7 @@ struct Stats {
     std::array<int, TILES> visible{};          // triangles with a pixel showing
     Binner binner;
     Hsr hsr;                                   // counters only
+    Shade shade;
     uint64_t pixels_background = 0;
     uint64_t visible_entries = 0;              // list entries with a pixel showing: what Pass 2B fetches
     // Row changes of the SDRAM (a row is 512 words) while Pass 2A fetches a
