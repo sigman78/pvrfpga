@@ -1,0 +1,237 @@
+// The frame out of the memory into block RAM, once, before the first tile:
+// vertex positions and attributes, triangles, materials, and the tile lists
+// the PC made.
+//
+// The frame's words are sim/ref_model/indexed.hpp's, from frame_base:
+//
+//   4            how many vertices, triangles, materials, list entries
+//   3 a vertex   positions: [13:0] x, [27:14] y, [43:28] depth, [47:44] e
+//   6 a vertex   attributes: [23:0] q, [47:24] s, [71:48] t, [79:72] red,
+//                [87:80] green, [95:88] blue
+//   3 a triangle [11:0] a vertex, [15:12] four bits of the material
+//   4 a material modes, the MIP word's bias, the texture; of the first word
+//                [6] no depth test, [7] no depth write, [11:10] culling are
+//                kept a second time, for Pass 2A
+//   301          where each tile's list starts among the entries
+//   1 an entry   [11:0] the triangle, [15] it is translucent
+//
+// Each part is one run of reads; nothing is read twice and the memory's rows
+// are taken in order. Afterwards the tile pass reads the memories here: a
+// word comes two clocks after its address (one for the memory, one for a
+// register that has nothing to do but stand next to it: a block RAM's word is
+// late in its clock, and the large ones are spread over the chip), the
+// offsets one clock after.
+//
+// A frame that claims more than the memories hold (4,096 vertices and
+// triangles, 256 materials, LIST_LEN entries) is read up to that and no
+// further; the parts behind are still looked for where the claimed sizes put
+// them.
+module tile_load #(
+    parameter int unsigned AW       = 24,
+    parameter int unsigned LIST_AW  = 14           // the lists have 2**LIST_AW entries in all
+) (
+    input  logic                 clk,
+    input  logic                 rst,        // synchronous, active high
+
+    input  logic                 start,      // one clock, not while busy
+    output logic                 busy,
+    input  logic [AW-1:0]        frame_base,
+    output logic [12:0]          triangles,  // how many the frame has, 0 .. 4096
+
+    // The memories. Positions and triangles are read by one pass at a time.
+    input  logic [11:0]          pos_raddr,
+    output logic [47:0]          pos_q,      // [13:0] x, [27:14] y, [43:28] depth, [47:44] e
+    input  logic [11:0]          att_raddr,
+    output logic [95:0]          att_q,      // the attributes' six words, the first lowest
+    input  logic [11:0]          tri_raddr,
+    output logic [43:0]          tri_q,      // [11:0], [23:12], [35:24] its vertices, [43:36] its material
+    input  logic [7:0]           mat_raddr,
+    output logic [3:0]           mat_q,      // [0] no depth test, [1] no depth write, [3:2] culling
+    input  logic [7:0]           look_raddr,
+    output logic [63:0]          look_q,     // a material's four words, the first lowest
+    input  logic [8:0]           off_raddr,  // 0 .. 300
+    output logic [15:0]          off_q,
+    input  logic [LIST_AW-1:0]   list_raddr,
+    output logic [12:0]          list_q,     // [11:0] the triangle, [12] translucent
+
+    output logic                 req_valid,  // reads only
+    input  logic                 req_ready,
+    output logic [AW-1:0]        req_addr,
+    input  logic                 rsp_valid,
+    input  logic [15:0]          rsp_rdata
+);
+    typedef enum logic [2:0] {P_HEAD, P_POS, P_ATT, P_TRI, P_MAT, P_OFF, P_ENT, P_DONE} part_t;
+    typedef enum logic [1:0] {L_IDLE, L_PLAN, L_GO, L_RUN} state_t;
+    part_t  part;
+    state_t state;
+
+    logic [15:0]   n_vertices, n_triangles, n_materials, n_entries;
+    logic [AW-1:0] part_base;                // where the part to come starts
+    logic [16:0]   len, asked, got;          // of the run: words in all, asked for, there
+    logic [15:0]   item;                     // which vertex, triangle, ... the word belongs to
+    logic [2:0]    sub;                      // which of its words
+    logic [15:0]   w0, w1, w2, w3, w4;       // its words so far
+
+    function automatic logic [16:0] at_most(input logic [16:0] n, input logic [16:0] most);
+        return (n > most) ? most : n;
+    endfunction
+
+    // How long the part's run is, and how far its words reach in the memory:
+    // sums of shifted counts, into registers before anything is decided by them.
+    wire [16:0] vertices_c  = at_most(17'(n_vertices), 17'd4096);
+    wire [16:0] triangles_c = at_most(17'(n_triangles), 17'd4096);
+    wire [16:0] materials_c = at_most(17'(n_materials), 17'd256);
+    logic [16:0] part_len, part_len_c;
+    logic [19:0] part_words, part_words_c;
+    always_comb begin
+        unique case (part)
+            P_HEAD:  begin part_len_c = 17'd4;                              part_words_c = 20'd4; end
+            P_POS:   begin part_len_c = vertices_c + (vertices_c << 1);     part_words_c = 20'(n_vertices) + (20'(n_vertices) << 1); end
+            P_ATT:   begin part_len_c = (vertices_c << 1) + (vertices_c << 2); part_words_c = (20'(n_vertices) << 1) + (20'(n_vertices) << 2); end
+            P_TRI:   begin part_len_c = triangles_c + (triangles_c << 1);   part_words_c = 20'(n_triangles) + (20'(n_triangles) << 1); end
+            P_MAT:   begin part_len_c = materials_c << 2;                   part_words_c = 20'(n_materials) << 2; end
+            P_OFF:   begin part_len_c = 17'd301;                            part_words_c = 20'd301; end
+            default: begin part_len_c = at_most(17'(n_entries), 17'd1 << LIST_AW); part_words_c = 20'd0; end
+        endcase
+    end
+
+    assign busy      = (state != L_IDLE);
+    assign triangles = 13'(at_most(17'(n_triangles), 17'd4096));
+
+    // ---- the memories ---------------------------------------------------------------
+    logic        pos_we, att_we, tri_we, mat_we, look_we, off_we, list_we;
+
+    assign pos_we  = (state == L_RUN) && rsp_valid && part == P_POS && sub == 3'd2;
+    assign att_we  = (state == L_RUN) && rsp_valid && part == P_ATT && sub == 3'd5;
+    assign tri_we  = (state == L_RUN) && rsp_valid && part == P_TRI && sub == 3'd2;
+    assign mat_we  = (state == L_RUN) && rsp_valid && part == P_MAT && sub == 3'd0;
+    assign look_we = (state == L_RUN) && rsp_valid && part == P_MAT && sub == 3'd3;
+    assign off_we  = (state == L_RUN) && rsp_valid && part == P_OFF;
+    assign list_we = (state == L_RUN) && rsp_valid && part == P_ENT;
+
+    logic [47:0] pos_m;
+    logic [95:0] att_m;
+    logic [43:0] tri_m;
+    logic [3:0]  mat_m;
+    logic [63:0] look_m;
+    logic [12:0] list_m;
+
+    ram_sync #(.WIDTH(48), .DEPTH(4096)) u_pos (
+        .clk, .wr_en(pos_we), .wr_addr(item[11:0]), .wr_data({rsp_rdata, w1, w0}),
+        .rd_en(1'b1), .rd_addr(pos_raddr), .rd_data(pos_m)
+    );
+    ram_sync #(.WIDTH(96), .DEPTH(4096)) u_att (
+        .clk, .wr_en(att_we), .wr_addr(item[11:0]), .wr_data({rsp_rdata, w4, w3, w2, w1, w0}),
+        .rd_en(1'b1), .rd_addr(att_raddr), .rd_data(att_m)
+    );
+    ram_sync #(.WIDTH(44), .DEPTH(4096)) u_tri (
+        .clk, .wr_en(tri_we), .wr_addr(item[11:0]),
+        .wr_data({w1[15:12], w0[15:12], rsp_rdata[11:0], w1[11:0], w0[11:0]}),
+        .rd_en(1'b1), .rd_addr(tri_raddr), .rd_data(tri_m)
+    );
+    ram_sync #(.WIDTH(4), .DEPTH(256)) u_mat (
+        .clk, .wr_en(mat_we), .wr_addr(item[7:0]), .wr_data({rsp_rdata[11:10], rsp_rdata[7:6]}),
+        .rd_en(1'b1), .rd_addr(mat_raddr), .rd_data(mat_m)
+    );
+    ram_sync #(.WIDTH(64), .DEPTH(256)) u_look (
+        .clk, .wr_en(look_we), .wr_addr(item[7:0]), .wr_data({rsp_rdata, w2, w1, w0}),
+        .rd_en(1'b1), .rd_addr(look_raddr), .rd_data(look_m)
+    );
+    ram_sync #(.WIDTH(16), .DEPTH(512)) u_off (
+        .clk, .wr_en(off_we), .wr_addr(item[8:0]), .wr_data(rsp_rdata),
+        .rd_en(1'b1), .rd_addr(off_raddr), .rd_data(off_q)
+    );
+    ram_sync #(.WIDTH(13), .DEPTH(1 << LIST_AW)) u_list (
+        .clk, .wr_en(list_we), .wr_addr(item[LIST_AW-1:0]), .wr_data({rsp_rdata[15], rsp_rdata[11:0]}),
+        .rd_en(1'b1), .rd_addr(list_raddr), .rd_data(list_m)
+    );
+
+    always_ff @(posedge clk) begin
+        pos_q  <= pos_m;
+        att_q  <= att_m;
+        look_q <= look_m;
+        tri_q  <= tri_m;
+        mat_q  <= mat_m;
+        list_q <= list_m;
+    end
+
+    // ---- the runs -------------------------------------------------------------------
+    wire [2:0] sub_last = (part == P_POS || part == P_TRI) ? 3'd2 : (part == P_HEAD || part == P_MAT) ? 3'd3 :
+                          (part == P_ATT) ? 3'd5 : 3'd0;
+
+    always_ff @(posedge clk) begin
+        unique case (state)
+            L_IDLE: ;
+            L_PLAN: begin
+                part_len   <= part_len_c;
+                part_words <= part_words_c;
+                state      <= L_GO;
+            end
+            // The part's run is set off, or the part passed over if it is empty.
+            L_GO: begin
+                asked     <= 17'd0;
+                got       <= 17'd0;
+                item      <= 16'd0;
+                sub       <= 3'd0;
+                len       <= part_len;
+                req_addr  <= part_base;
+                part_base <= part_base + AW'(part_words);
+                if (part == P_DONE) begin
+                    state <= L_IDLE;
+                end else if (part_len == 17'd0) begin
+                    part  <= part_t'(part + 3'd1);
+                    state <= L_PLAN;
+                end else begin
+                    req_valid <= 1'b1;
+                    state     <= L_RUN;
+                end
+            end
+            L_RUN: begin
+                if (req_valid && req_ready) begin
+                    asked    <= asked + 17'd1;
+                    req_addr <= req_addr + AW'(1);
+                    if (asked + 17'd1 == len) req_valid <= 1'b0;
+                end
+                if (rsp_valid) begin
+                    got <= got + 17'd1;
+                    if (sub == 3'd0) w0 <= rsp_rdata;
+                    if (sub == 3'd1) w1 <= rsp_rdata;
+                    if (sub == 3'd2) w2 <= rsp_rdata;
+                    if (sub == 3'd3) w3 <= rsp_rdata;
+                    if (sub == 3'd4) w4 <= rsp_rdata;
+                    if (sub == sub_last) begin
+                        sub  <= 3'd0;
+                        item <= item + 16'd1;
+                    end else begin
+                        sub <= sub + 3'd1;
+                    end
+                    if (part == P_HEAD) begin
+                        unique case (sub)
+                            3'd0:    n_vertices  <= rsp_rdata;
+                            3'd1:    n_triangles <= rsp_rdata;
+                            3'd2:    n_materials <= rsp_rdata;
+                            default: n_entries   <= rsp_rdata;
+                        endcase
+                    end
+                    if (got + 17'd1 == len) begin
+                        part  <= part_t'(part + 3'd1);
+                        state <= L_PLAN;
+                    end
+                end
+            end
+            default: state <= L_IDLE;
+        endcase
+
+        if (start) begin
+            part      <= P_HEAD;
+            part_base <= frame_base;
+            state     <= L_PLAN;
+        end
+
+        if (rst) begin
+            state       <= L_IDLE;
+            req_valid   <= 1'b0;
+            n_triangles <= 16'd0;
+        end
+    end
+endmodule

@@ -1,0 +1,516 @@
+#include "indexed.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <map>
+#include <set>
+#include <stdexcept>
+
+namespace pvr {
+
+namespace {
+
+__extension__ typedef __int128 Wide;
+
+// ---- words ---------------------------------------------------------------------
+
+// Fields of up to 32 bits, the first in the lowest bits, into whole words.
+struct Packer {
+    std::vector<uint16_t>& out;
+    uint64_t held = 0;
+    int bits = 0;
+    void put(uint32_t value, int width) {
+        held |= uint64_t(value & (width == 32 ? 0xFFFFFFFFu : (1u << width) - 1)) << bits;
+        bits += width;
+        while (bits >= 16) {
+            out.push_back(uint16_t(held));
+            held >>= 16;
+            bits -= 16;
+        }
+    }
+};
+
+struct Unpacker {
+    const std::vector<uint16_t>& in;
+    size_t at = 0;
+    uint64_t held = 0;
+    int bits = 0;
+    uint32_t get(int width) {
+        while (bits < width) {
+            if (at >= in.size()) throw std::invalid_argument("a frame's words end too soon");
+            held |= uint64_t(in[at++]) << bits;
+            bits += 16;
+        }
+        uint32_t value = uint32_t(held & (width == 32 ? 0xFFFFFFFFull : (1ull << width) - 1));
+        held >>= width;
+        bits -= width;
+        return value;
+    }
+    int32_t get_signed(int width) {
+        uint32_t v = get(width);
+        return int32_t(v << (32 - width)) >> (32 - width);
+    }
+};
+
+}  // namespace
+
+bool IndexedFrame::fits() const {
+    if (vertices.size() > size_t(MAX_VERTICES) || triangles.size() > size_t(MAX_TRIANGLES) ||
+        materials.size() > size_t(MAX_MATERIALS) || entries.size() > size_t(MAX_ENTRIES))
+        return false;
+    for (const IndexedVertex& v : vertices)
+        if (v.x < 0 || v.x > COORD_MAX || v.y < 0 || v.y > COORD_MAX || v.z < 0 || v.z > 0xFFFF || v.e < 0 || v.e > 15 ||
+            v.q >= 1u << 24 || v.s < -(1 << 23) || v.s >= 1 << 23 || v.t < -(1 << 23) || v.t >= 1 << 23)
+            return false;
+    for (const IndexedMaterial& m : materials)
+        if (m.lod < -32768 || m.lod > 32767 || m.tex_base >= 1u << 24) return false;
+    return true;
+}
+
+size_t IndexedFrame::words() const {
+    return 4 + vertices.size() * size_t(POSITION_WORDS + ATTRIBUTE_WORDS) + triangles.size() * size_t(TRIANGLE_WORDS) +
+           materials.size() * size_t(MATERIAL_WORDS) + offset.size() + entries.size();
+}
+
+std::vector<uint16_t> IndexedFrame::pack() const {
+    if (!fits()) throw std::invalid_argument("a frame beyond the format's limits");
+    std::vector<uint16_t> w;
+    w.reserve(words());
+    Packer p{w};
+    p.put(uint32_t(vertices.size()), 16);
+    p.put(uint32_t(triangles.size()), 16);
+    p.put(uint32_t(materials.size()), 16);
+    p.put(uint32_t(entries.size()), 16);
+    for (const IndexedVertex& v : vertices) {
+        p.put(uint32_t(v.x), 14), p.put(uint32_t(v.y), 14), p.put(uint32_t(v.z), 16), p.put(uint32_t(v.e), 4);
+    }
+    for (const IndexedVertex& v : vertices) {
+        p.put(v.q, 24), p.put(uint32_t(v.s), 24), p.put(uint32_t(v.t), 24);
+        p.put(uint32_t(v.r), 8), p.put(uint32_t(v.g), 8), p.put(uint32_t(v.b), 8);
+    }
+    for (const IndexedTriangle& t : triangles) {
+        p.put(t.v[0], 12), p.put(t.material & 15u, 4);
+        p.put(t.v[1], 12), p.put(uint32_t(t.material >> 4), 4);
+        p.put(t.v[2], 12), p.put(0, 4);
+    }
+    for (const IndexedMaterial& m : materials) {
+        p.put(uint32_t(m.texture) | uint32_t(m.filter) << 1 | uint32_t(m.mip) << 2 | uint32_t(m.trilinear) << 3 |
+                  uint32_t(m.fog) << 4 | uint32_t(m.dither) << 5 | uint32_t(m.no_test) << 6 | uint32_t(m.no_write) << 7 |
+                  uint32_t(m.tex_levels) << 8 | uint32_t(m.named_level) << 9 | uint32_t(m.cull) << 10,
+              16);
+        p.put(uint32_t(m.lod), 16);
+        p.put(m.tex_base, 24), p.put(uint32_t(m.tex_nu), 4), p.put(uint32_t(m.tex_nv), 4);
+    }
+    for (uint32_t o : offset) p.put(o, 16);
+    for (uint16_t e : entries) p.put(e, 16);
+    return w;
+}
+
+IndexedFrame IndexedFrame::unpack(const std::vector<uint16_t>& words) {
+    Unpacker u{words};
+    IndexedFrame f;
+    f.vertices.resize(u.get(16));
+    f.triangles.resize(u.get(16));
+    f.materials.resize(u.get(16));
+    f.entries.resize(u.get(16));
+    for (IndexedVertex& v : f.vertices) v.x = int(u.get(14)), v.y = int(u.get(14)), v.z = int(u.get(16)), v.e = int(u.get(4));
+    for (IndexedVertex& v : f.vertices) {
+        v.q = u.get(24), v.s = u.get_signed(24), v.t = u.get_signed(24);
+        v.r = int(u.get(8)), v.g = int(u.get(8)), v.b = int(u.get(8));
+    }
+    for (IndexedTriangle& t : f.triangles) {
+        uint32_t low, high;
+        t.v[0] = uint16_t(u.get(12)), low = u.get(4);
+        t.v[1] = uint16_t(u.get(12)), high = u.get(4);
+        t.v[2] = uint16_t(u.get(12)), u.get(4);
+        t.material = uint8_t(high << 4 | low);
+    }
+    for (IndexedMaterial& m : f.materials) {
+        uint32_t w = u.get(16);
+        m.texture = w & 1, m.filter = w >> 1 & 1, m.mip = w >> 2 & 1, m.trilinear = w >> 3 & 1, m.fog = w >> 4 & 1;
+        m.dither = w >> 5 & 1, m.no_test = w >> 6 & 1, m.no_write = w >> 7 & 1, m.tex_levels = w >> 8 & 1;
+        m.named_level = w >> 9 & 1, m.cull = int(w >> 10 & 3);
+        m.lod = u.get_signed(16);
+        m.tex_base = u.get(24), m.tex_nu = int(u.get(4)), m.tex_nv = int(u.get(4));
+    }
+    for (uint32_t& o : f.offset) o = u.get(16);
+    for (uint16_t& e : f.entries) e = uint16_t(u.get(16));
+    return f;
+}
+
+// ---- the board's set-up -----------------------------------------------------------
+
+namespace {
+
+// 16 log2(1 + (i + 1/2) / 16), rounded.
+const int LOG_TABLE[16] = {1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 14, 15, 16};
+
+// The MIP word is 16 log2 of the length (below) plus this: 16 (12 + log2 3 + 0.5 - 0.086) - 32 (31 + log2 3),
+// which is what setup.cpp's sums come to with the vertices' sums in place of their means.
+const int MIP_CONSTANT = -819;
+
+// p / 2^k, rounded to the nearest; k may be below 0.
+Wide shifted(Wide p, int k) { return k > 0 ? (p + (Wide(1) << (k - 1))) >> k : p << -k; }
+
+struct Plane {
+    uint32_t start, step_x, step_y;
+    double error[2];   // how far it is from v1 and v2 there, in the plane's units
+};
+
+}  // namespace
+
+std::optional<Record> board_setup(const IndexedFrame& frame, size_t n, IndexedStats* stats) {
+    const IndexedTriangle& tri = frame.triangles[n];
+    const IndexedMaterial& m = frame.materials[tri.material];
+    IndexedVertex c[3] = {frame.vertices[tri.v[0]], frame.vertices[tri.v[1]], frame.vertices[tri.v[2]]};
+
+    // The edges first: their constants add up to twice the area, and its sign
+    // says which way round the triangle is.
+    auto area2 = [&] {
+        return int64_t(c[1].x - c[0].x) * (c[2].y - c[0].y) - int64_t(c[2].x - c[0].x) * (c[1].y - c[0].y);
+    };
+    int64_t area = area2();
+    if (area == 0) return std::nullopt;
+    if ((area < 0 && m.cull == CULL_NEGATIVE) || (area > 0 && m.cull == CULL_POSITIVE)) return std::nullopt;
+    if (area < 0) {
+        std::swap(c[1], c[2]);
+        area = -area;
+    }
+
+    int xlo = std::min({c[0].x, c[1].x, c[2].x}), xhi = std::max({c[0].x, c[1].x, c[2].x});
+    int ylo = std::min({c[0].y, c[1].y, c[2].y}), yhi = std::max({c[0].y, c[1].y, c[2].y});
+    int xmin = std::max((xlo - 8 + 15) >> 4, 0), xmax = std::min((xhi - 8) >> 4, SCREEN_W - 1);
+    int ymin = std::max((ylo - 8 + 15) >> 4, 0), ymax = std::min((yhi - 8) >> 4, SCREEN_H - 1);
+    if (xmin > xmax || ymin > ymax) return std::nullopt;
+
+    Record r;
+    r.geom[0] = uint32_t(xmin) | uint32_t(xmax) << 16;
+    r.geom[1] = uint32_t(ymin) | uint32_t(ymax) << 16 | uint32_t(m.no_test) << 30 | uint32_t(m.no_write) << 29;
+    for (int i = 0; i < 3; i++) {
+        const IndexedVertex &p = c[i], &q = c[(i + 1) % 3];
+        int a = p.y - q.y, b = q.x - p.x;
+        int64_t cc = int64_t(p.x) * q.y - int64_t(q.x) * p.y;
+        bool left_or_top = a > 0 || (a == 0 && b > 0);
+        int64_t e0 = int64_t(a) * 8 + int64_t(b) * 8 + cc - (left_or_top ? 0 : 1);
+        r.geom[2 + 2 * i] = uint32_t(int32_t(e0));
+        r.geom[3 + 2 * i] = (uint32_t(a) & 0xFFFF) | (uint32_t(b) & 0xFFFF) << 16;
+    }
+
+    // 1 / area as a 17-bit number and a shift: area is about top * 2^(16 - zeros), and recip is 2^31 / top.
+    int zeros = std::countl_zero(uint32_t(area));
+    int recip = reciprocal(int(((uint32_t(area) << zeros) >> 16) & 0x7FFF));
+    int dx1 = c[1].x - c[0].x, dx2 = c[2].x - c[0].x, dy1 = c[1].y - c[0].y, dy2 = c[2].y - c[0].y;
+    // `fraction` is 16 for a plane in 16.16 (with half a unit added to the start), 0 for whole numbers.
+    auto plane = [&](int64_t v0, int64_t v1, int64_t v2, int fraction) {
+        int64_t d1 = v1 - v0, d2 = v2 - v0;
+        int64_t across = d1 * dy2 - d2 * dy1, down = d2 * dx1 - d1 * dx2;
+        // across / area for a sixteenth of a pixel, times 16 for a pixel, times 2^fraction.
+        int back = 47 - zeros - 4 - fraction;
+        Plane p;
+        // A step can be beyond 32 bits (a triangle thinner than a pixel). Its low 32 bits are kept, and that is
+        // enough at whole pixels; the way from the vertex to a pixel's centre is in sixteenths, so the start
+        // takes four bits more of each step.
+        Wide sx = shifted(Wide(across) * recip, back), sy = shifted(Wide(down) * recip, back);
+        p.step_x = uint32_t(sx), p.step_y = uint32_t(sy);
+        uint32_t half = fraction ? 1u << (fraction - 1) : 0;
+        p.start = uint32_t(uint64_t(v0) << fraction) + half + uint32_t((sx * (8 - c[0].x) + sy * (8 - c[0].y)) >> 4);
+        const int64_t v[3] = {v0, v1, v2};
+        for (int k = 1; k < 3; k++)
+            p.error[k - 1] = (double(sx) * (c[k].x - c[0].x) + double(sy) * (c[k].y - c[0].y)) / 16 / double(1u << fraction) -
+                             double(v[k] - v0);
+        return p;
+    };
+    auto store = [](const Plane& p, uint32_t* out) { out[0] = p.start, out[1] = p.step_x, out[2] = p.step_y; };
+
+    Plane depth = plane(c[0].z, c[1].z, c[2].z, 16);
+    store(depth, &r.geom[8]);
+    store(plane(c[0].r, c[1].r, c[2].r, 16), &r.shade[0]);
+    store(plane(c[0].g, c[1].g, c[2].g, 16), &r.shade[3]);
+    store(plane(c[0].b, c[1].b, c[2].b, 16), &r.shade[6]);
+    if (stats)
+        for (double e : depth.error) {
+            stats->depth_error_max = std::max(stats->depth_error_max, std::abs(e));
+            stats->depth_error_sum += std::abs(e);
+            stats->depth_errors++;
+        }
+
+    uint32_t mode = uint32_t(m.fog) << 20 | uint32_t(m.dither) << 21;
+    if (m.texture) {
+        // Q, S and T on one scale: the nearest vertex's.
+        int nearest = std::min({c[0].e, c[1].e, c[2].e});
+        int64_t q[3], s[3], t[3];
+        for (int i = 0; i < 3; i++) {
+            int by = c[i].e - nearest;
+            q[i] = int64_t(uint64_t(c[i].q) << 7 >> by);
+            s[i] = (int64_t(c[i].s) * 128) >> by;
+            t[i] = (int64_t(c[i].t) * 128) >> by;
+        }
+        Plane ps = plane(s[0], s[1], s[2], 0), pt = plane(t[0], t[1], t[2], 0), pq = plane(q[0], q[1], q[2], 0);
+        store(ps, &r.shade[9]), store(pt, &r.shade[12]), store(pq, &r.shade[15]);
+        if (stats)
+            for (int k = 1; k < 3; k++) {
+                double qk = double(q[k]) + pq.error[k - 1];
+                if (q[k] <= 0 || qk <= 0) continue;
+                for (auto [value, error] : {std::pair{s[k], ps.error[k - 1]}, std::pair{t[k], pt.error[k - 1]}}) {
+                    double off = std::abs(4096 * ((double(value) + error) / qk - double(value) / double(q[k])));
+                    stats->texel_error_max = std::max(stats->texel_error_max, off);
+                    stats->texel_error_sum += off;
+                    stats->texel_errors++;
+                }
+            }
+
+        int base = m.lod;
+        if (!m.named_level) {
+            int64_t s3 = s[0] + s[1] + s[2], t3 = t[0] + t[1] + t[2], q3 = q[0] + q[1] + q[2];
+            Wide most = 0;
+            for (int way = 0; way < 2; way++) {
+                int64_t ss = int32_t(way ? ps.step_y : ps.step_x), ts = int32_t(way ? pt.step_y : pt.step_x),
+                        qs = int32_t(way ? pq.step_y : pq.step_x);
+                Wide gu = Wide(ss) * q3 - Wide(s3) * qs, gv = Wide(ts) * q3 - Wide(t3) * qs;
+                if (gu < 0) gu = -gu;
+                if (gv < 0) gv = -gv;
+                Wide larger = std::max(gu, gv), smaller = std::min(gu, gv);
+                most = std::max({most, larger, larger - (larger >> 3) + (smaller >> 1)});
+            }
+            if (most == 0) {
+                base = -32768;
+            } else {
+                int first = 0;
+                for (Wide v = most; v > 1; v >>= 1) first++;
+                int below = int((first >= 4 ? most >> (first - 4) : most << (4 - first)) & 15);
+                base = std::clamp(16 * first + LOG_TABLE[below] + MIP_CONSTANT + m.lod, -32768, 32767);
+            }
+        }
+        mode |= uint32_t(base) & 0xFFFF;
+        mode |= 1u << 16 | uint32_t(m.filter) << 17 | uint32_t(m.mip) << 18 | uint32_t(m.trilinear) << 19 |
+                uint32_t(m.tex_levels) << 22;
+        r.shade[19] = (m.tex_base & 0xFFFFFF) | uint32_t(m.tex_nu) << 24 | uint32_t(m.tex_nv) << 28;
+    }
+    r.shade[18] = mode;
+    return r;
+}
+
+// ---- the PC's part ----------------------------------------------------------------
+
+namespace {
+
+// Can a pixel of the tile be inside? Each edge function at the pixel of the
+// bounding box's part in the tile where it is largest. Never says no to a
+// tile with a pixel of the triangle in it.
+bool may_touch(const Record& r, int tx, int ty) {
+    int x0 = std::max(r.xmin(), TILE * tx), x1 = std::min(r.xmax(), TILE * tx + TILE - 1);
+    int y0 = std::max(r.ymin(), TILE * ty), y1 = std::min(r.ymax(), TILE * ty + TILE - 1);
+    for (int i = 0; i < 3; i++) {
+        int64_t e = int64_t(r.e0(i)) + int64_t(16 * r.a(i)) * (r.a(i) > 0 ? x1 : x0) + int64_t(16 * r.b(i)) * (r.b(i) > 0 ? y1 : y0);
+        if (e < 0) return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, const BuildOptions& options) {
+    IndexedFrame f;
+    std::vector<const Source*> sources;
+    double nearest = 0;   // the largest 1 / w of the frame
+    for (const Record& r : pb) {
+        const Source* s = log.find(r);
+        if (!s) throw std::invalid_argument("a record that submit() did not log");
+        sources.push_back(s);
+        if (s->material.texture)
+            for (const FixedVertex& v : s->v) nearest = std::max(nearest, v.iw);
+    }
+
+    std::map<IndexedVertex, uint16_t> vertex_at;
+    std::map<IndexedMaterial, uint8_t> material_at;
+    for (const Source* s : sources) {
+        const Material& look = s->material;
+        IndexedMaterial m;
+        m.fog = look.fog, m.dither = look.dither, m.no_test = !look.depth_test, m.no_write = !look.depth_write;
+        if (look.texture) {
+            m.texture = true, m.filter = look.filter, m.mip = look.mip, m.trilinear = look.trilinear;
+            m.tex_levels = look.tex.levels, m.tex_base = look.tex.base, m.tex_nu = look.tex.nu, m.tex_nv = look.tex.nv;
+            m.named_level = look.level >= 0;
+            m.lod = m.named_level ? 16 * look.level : int(std::lround(16 * look.mip_bias));
+        }
+        auto [mat, new_material] = material_at.try_emplace(m, uint8_t(f.materials.size()));
+        if (new_material) f.materials.push_back(m);
+
+        IndexedTriangle t;
+        t.material = mat->second;
+        for (int k = 0; k < 3; k++) {
+            const FixedVertex& p = s->v[k];
+            IndexedVertex v;
+            v.x = p.x, v.y = p.y, v.z = p.z, v.r = p.r, v.g = p.g, v.b = p.b;
+            if (look.texture) {
+                int exponent;
+                double mantissa = std::frexp(p.iw / nearest, &exponent);   // 1/2 .. 1, times 2^exponent
+                int64_t q = std::llround(mantissa * 16777216.0);
+                if (q == 1 << 24) q >>= 1, exponent++;
+                v.e = 1 - exponent;
+                if (v.e > 15) q = std::max<int64_t>(q >> std::min(v.e - 15, 24), 1), v.e = 15;
+                v.q = uint32_t(q);
+                const double limit = (1 << 23) - 1;
+                v.s = int32_t(std::clamp(std::round(p.uw / p.iw * double(q) / 4096), -limit, limit));
+                v.t = int32_t(std::clamp(std::round(p.vw / p.iw * double(q) / 4096), -limit, limit));
+            }
+            auto [at, new_vertex] = vertex_at.try_emplace(v, uint16_t(f.vertices.size()));
+            if (new_vertex) f.vertices.push_back(v);
+            t.v[size_t(k)] = at->second;
+        }
+        f.triangles.push_back(t);
+    }
+
+    // The lists: the board's own set-up says where a triangle is.
+    std::array<std::vector<uint16_t>, TILES> lists;
+    for (size_t n = 0; n < f.triangles.size(); n++) {
+        auto r = board_setup(f, n);
+        if (!r) continue;
+        for (int ty = r->ymin() / TILE; ty <= r->ymax() / TILE; ty++)
+            for (int tx = r->xmin() / TILE; tx <= r->xmax() / TILE; tx++)
+                if (!options.exact || may_touch(*r, tx, ty))
+                    lists[size_t(ty * TILES_X + tx)].push_back(uint16_t(n) | (sources[n]->translucent ? ENTRY_TRANSLUCENT : 0));
+    }
+    for (int tile = 0; tile < TILES; tile++) {
+        f.offset[size_t(tile)] = uint32_t(f.entries.size());
+        f.entries.insert(f.entries.end(), lists[size_t(tile)].begin(), lists[size_t(tile)].end());
+    }
+    f.offset[TILES] = uint32_t(f.entries.size());
+
+    if (options.by_tile) {
+        std::vector<int> number(f.vertices.size(), -1);
+        std::vector<IndexedVertex> ordered;
+        auto place = [&](uint16_t& v) {
+            if (number[v] < 0) {
+                number[v] = int(ordered.size());
+                ordered.push_back(f.vertices[v]);
+            }
+        };
+        for (uint16_t e : f.entries)
+            for (uint16_t& v : f.triangles[e & 0xFFF].v) place(v);
+        for (IndexedTriangle& t : f.triangles)
+            for (uint16_t& v : t.v) place(v);   // those of triangles in no list
+        for (IndexedTriangle& t : f.triangles)
+            for (uint16_t& v : t.v) v = uint16_t(number[v]);
+        f.vertices = std::move(ordered);
+    }
+    return f;
+}
+
+// ---- a frame ----------------------------------------------------------------------
+
+std::vector<Record> board_records(const IndexedFrame& frame, Lists* lists_out, IndexedStats* stats, const std::vector<Record>* against);
+
+size_t fitting(const std::vector<Record>& pb, const SourceLog& log) {
+    size_t low = 0, high = pb.size();   // `low` triangles fit
+    auto fits = [&](size_t count) {
+        std::vector<Record> first(pb.begin(), pb.begin() + long(count));
+        IndexedFrame f = build_indexed(first, log, {.exact = false, .by_tile = false});
+        return f.fits();
+    };
+    if (fits(high)) return high;
+    while (low + 1 < high) {
+        size_t middle = (low + high) / 2;
+        (fits(middle) ? low : high) = middle;
+    }
+    return low;
+}
+
+IndexedScene build_indexed_scene(std::vector<Record>& pb, const World& world, const SourceLog& log, const BuildOptions& options) {
+    IndexedScene scene;
+    for (const Pass& pass : world.before) scene.before.push_back({build_indexed(pass.records, log, options), pass.target});
+    pb.resize(fitting(pb, log));
+    scene.frame = build_indexed(pb, log, options);
+    return scene;
+}
+
+std::vector<Record> board_records(const IndexedFrame& frame, Lists* lists_out, IndexedStats* stats, const std::vector<Record>* against) {
+    IndexedStats local;
+    IndexedStats& s = stats ? *stats : local;
+    Lists none;
+    Lists& lists = lists_out ? *lists_out : none;
+
+    std::vector<Record> pb(frame.triangles.size());
+    std::vector<bool> drawn(frame.triangles.size());
+    for (size_t n = 0; n < pb.size(); n++) {
+        auto r = board_setup(frame, n, stats);
+        drawn[n] = bool(r);
+        if (r) pb[n] = *r;
+        if (r && against && r->textured() && !frame.materials[frame.triangles[n].material].named_level) {
+            // The two have Q on different scales, and the word goes with the scale: what is compared is the
+            // level a pixel gets, at the middle of the bounding box.
+            auto lod = [&](const Record& rec) {
+                uint32_t x = uint32_t(r->xmin() + r->xmax()) / 2, y = uint32_t(r->ymin() + r->ymax()) / 2;
+                return mip_lod(rec.shade[15] + rec.shade[16] * x + rec.shade[17] * y, rec.lod_base());
+            };
+            int off = std::abs(lod(*r) - lod((*against)[n]));
+            s.lod_off_max = std::max(s.lod_off_max, off);
+            s.lod_off_sum += off;
+            s.lods++;
+        }
+    }
+
+    for (int tile = 0; tile < TILES; tile++) {
+        for (uint32_t i = frame.offset[size_t(tile)]; i < frame.offset[size_t(tile) + 1] && i < frame.entries.size(); i++) {
+            uint16_t e = frame.entries[i];
+            size_t n = e & 0xFFF;
+            if (n >= pb.size()) continue;   // the board passes over an entry that names no triangle
+            s.entries++;
+            if (!drawn[n]) {
+                s.entries_culled++;
+                continue;
+            }
+            (e & ENTRY_TRANSLUCENT ? lists.translucent : lists.opaque)[size_t(tile)].push_back(uint16_t(n));
+        }
+    }
+    return pb;
+}
+
+std::vector<Record> board_records(const IndexedFrame& frame, Lists* lists, IndexedStats* stats) {
+    return board_records(frame, lists, stats, nullptr);
+}
+
+Frame render_indexed_scene(const IndexedScene& scene, const World& world, IndexedStats* stats, World* after) {
+    World w = world;
+    w.before.clear();
+    for (const IndexedPass& pass : scene.before) {
+        Lists lists;
+        std::vector<Record> pb = board_records(pass.frame, &lists);
+        draw_into(pb, w, pass.target, nullptr, &lists);
+    }
+    Frame image = render_indexed(scene.frame, w, stats);
+    if (after) *after = w;
+    return image;
+}
+
+Frame render_indexed(const IndexedFrame& frame, const World& world, IndexedStats* stats, const std::vector<Record>* against) {
+    IndexedStats local;
+    IndexedStats& s = stats ? *stats : local;
+
+    Lists lists;
+    std::vector<Record> pb = board_records(frame, &lists, &s, against);
+    Frame image = render(pb, world, &s.passes, &lists);
+
+    s.shade_setups = s.passes.shade.hw_fetches;
+    std::set<uint16_t> used;
+    for (const auto& seen : s.passes.seen) {
+        std::set<uint16_t> here;
+        for (uint16_t n : seen)
+            for (uint16_t v : frame.triangles[n].v) here.insert(v), used.insert(v);
+        s.visible_vertices += here.size();
+    }
+    s.vertices_used = used.size();
+
+    s.caches.clear();
+    for (int line : {1, 4, 8})
+        for (int sets : {16, 64, 256}) {
+            TexCache cache(line, sets);
+            for (uint16_t n : s.passes.shade.hw_log)
+                for (uint16_t v : frame.triangles[n].v) cache.use(v);
+            s.caches.push_back({line, sets, cache.fetched});
+        }
+    return image;
+}
+
+}  // namespace pvr

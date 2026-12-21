@@ -18,7 +18,23 @@ uint32_t fixed16(double v) {
     return uint32_t(int64_t(std::llround(v * 65536.0)));
 }
 
+SourceLog* source_log = nullptr;
+
+std::array<uint32_t, GEOM_RECORD_FIELDS + SHADE_RECORD_FIELDS> words_of(const Record& r) {
+    std::array<uint32_t, GEOM_RECORD_FIELDS + SHADE_RECORD_FIELDS> w;
+    std::copy(r.geom.begin(), r.geom.end(), w.begin());
+    std::copy(r.shade.begin(), r.shade.end(), w.begin() + GEOM_RECORD_FIELDS);
+    return w;
+}
+
 }  // namespace
+
+void log_sources(SourceLog* log) { source_log = log; }
+
+const Source* SourceLog::find(const Record& r) const {
+    auto at = by_record.find(words_of(r));
+    return at == by_record.end() ? nullptr : &at->second;
+}
 
 std::optional<Record> setup(FixedVertex c0, FixedVertex c1, FixedVertex c2, bool translucent, const Material& material) {
     // Twice the area, in 1/256 pixel^2. Positive is the winding the edge
@@ -223,6 +239,8 @@ int submit(std::vector<Record>& out, Vertex p0, Vertex p1, Vertex p2, bool trans
     for (size_t i = 1; i + 1 < poly.size(); i++) {
         if (out.size() >= size_t(MAX_TRIANGLES)) break;
         if (auto r = setup(snap(poly[0]), snap(poly[i]), snap(poly[i + 1]), translucent, material)) {
+            if (source_log)
+                source_log->by_record[words_of(*r)] = Source{{snap(poly[0]), snap(poly[i]), snap(poly[i + 1])}, material, translucent};
             out.push_back(*r);
             made++;
         }

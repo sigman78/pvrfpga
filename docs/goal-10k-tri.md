@@ -83,12 +83,12 @@ compute.**
 |---|---|---|---|---|
 | 1 | Geometry records in block RAM; Pass 1 streams them out of the SDRAM once, sequentially | Pass 2A never touches the SDRAM; a record in one or two clocks | 4,095 x 352 bits = about 80 block RAMs. **Does not scale to 10k** (3.5 Mbit of the FPGA's 3.7) | superseded by 6 for the 10k goal; still valid up to about 4k |
 | 2 | Tile lists in block RAM, packed by a counting binner (count, prefix sum, fill) | no list traffic, no row change per entry in Pass 1, no fixed 512 entries a tile | about 11 block RAMs for 16,000 entries at 12 bits; more at 14 bits and 10k | proposed |
-| 3 | Shading records fetched ahead: a scanner over the tags runs in front of the shading point | hides the stall of 40 words plus a row change per miss | a scanner, a deeper record cache | proposed |
+| 3 | Shading records fetched ahead: a scanner over the tags runs in front of the shading point | hides the stall of 40 words plus a row change per miss | a scanner, a deeper record cache | built 2026-12-21 with 7: the tags are read 64 pixels ahead, 16 keys and 32 places for records |
 | 3b | Mode word first in the shading record; S, T, Q skipped for untextured triangles | fewer words for flat and Gouraud triangles | format change, model first | proposed |
 | 4 | Pass 2A of the next tile overlaps Pass 2B of this one | a tile costs the longer of the two passes, not the sum | a second set of depth and tag memories (8 small block RAMs); pays only once 2A is off the SDRAM | proposed |
 | 5 | Prefetch pipelines and a record cache for the scattered reads (user) | hides stalls | **removes no words**: a record is fetched only about 1.4 times a frame, so a cache recovers little | useful with 3, not sufficient alone |
 | 6 | Vertices in block RAM, triangle set-up on the board | geometry off the SDRAM at 10k: 3 vertices of x, y, depth are about 132 bits, 10k in about 74 block RAMs; also more than halves what the serial line carries | set-up logic (edges: subtractions and two multiplies; the depth plane: one reciprocal), fed ahead of the walk; its arithmetic defined in the reference model first. The plan's open item "vertices sent and set up in the FPGA" | proposed, the big one |
-| 7 | Shading records from vertex attributes, set up on the board | about 21 words instead of 40 | shares 6's reciprocal; 12 more multiplies | proposed, after 6 |
+| 7 | Shading records from vertex attributes, set up on the board | about 21 words instead of 40 | shares 6's reciprocal; 12 more multiplies | built 2026-12-21 (`tile_attr`): no shading words in the SDRAM at all, the attributes are in block RAM; 24 multipliers and a reciprocal of its own |
 | 8 | Triangles sorted by tile on the PC before submission | a tile's shading records mostly contiguous: the scattered row changes largely go | PC side only; order matters only for triangles with the depth test off | proposed |
 | 9 | Tags of 14 bits | more than 4,095 triangles at all | tag memories, lists, record cache keys, `TRIANGLES` | required for 10k |
 | 10 | A walk that skips empty quads (a row's first and last quad from the edges; 8x8 blocks rejected whole) | the model says 29 to 49% of today's quads | Pass 2A logic | proposed, for overdraw; already in `plan.md` |
@@ -96,6 +96,9 @@ compute.**
 | 12 | Compressed framebuffer, fixed rate (user): a 2x2 block of pixels in 2 words, luma per pixel and chroma shared (4:2:0), in YCoCg, 8 bits a pixel instead of 16. Candidate split: 4 x 5 bits Y, 6 bits Co, 6 bits Cg | halves both framebuffer streams and the flush's row changes: about 700,000 slots a frame down to about 350,000 (estimate), a quarter of a frame's slots. The only idea that lowers the framebuffer floor | lossy: chroma at half resolution (colour fringes on sharp coloured edges), green loses a bit against RGB565; Pass 2C encodes (adds and shifts), the display decodes, one block row fetched per two display lines; dithering to the new depths; render targets stay RGB565; the model must define the encoding since frames are compared word for word | proposed; quality to be measured in the model first |
 | 13 | Tile signatures: a checksum of a tile's colours, kept per framebuffer; a tile whose checksum is unchanged is not written | no flush traffic for tiles that did not change; lossless, nothing changes for the display | a checksum in Pass 2C, 2 x 300 signatures; saves nothing where everything moves | proposed, cheap, independent of 12 |
 | 14 | A second memory on the GPIO header (user). Realistic: a HyperRAM PMOD (64 Mbit, 3.3 V, 100 MHz DDR, 8-bit bus, two PMOD connectors) holding the framebuffers | the framebuffer streams leave the SDRAM altogether: about 700,000 of its slots a frame freed (estimate); a frame needs about 74 MB/s of the HyperRAM's 200 MB/s at best | a HyperRAM controller (DDR pins, latency, bursts cut short by the chip's refresh); one bus, so display reads and flush writes take turns; speed over the header unproven; the design then needs an add-on board. Not realistic: QSPI PSRAM (about 50 MB/s, too slow for the framebuffer), async SRAM or a second SDRAM (about 40 pins, no ready-made module, a board of our own), DDR memory (3.3 V banks) | proposed; alternative or companion to 12 |
+| 15 | Vertex attributes left in the SDRAM behind a cache keyed by vertex number, lines of 8 vertices (48 words, one run), the PC ordering vertices by tile (user) | attributes cost about 3 block RAMs instead of 22 and no longer bound the vertex count; they drop out of the copy at the frame's start (half of it); only visible triangles' vertices are ever read. Unlike the record cache (5) this one should hit: a vertex is shared by about six triangles | SDRAM slots for the misses (guess: 50,000 to 100,000 a frame against 250,000 uncached), stalls in shading set-up unless fetched ahead, a cache like `rast_cache`. At 4,095 block RAM is not short, so it is not needed there; it is the way to a higher cap: at 10,000, positions, triangles and lists are about 74 block RAMs | proposed; the model is to count distinct vertices a tile and the hit rate before anything is built |
+| 16 | Geometry set-up faster than a triangle every 46 clocks: a unit that takes a new triangle every few clocks, or two units, or the edges and plane kept for a triangle that is in the next tile too | Pass 2A no longer waits for set-up where triangles are small: about 320,000 clocks a frame in `mesh` (7,026 entries), over a quarter of it | multipliers no longer shared between the unit's steps (87 of 156 are in use with everything else), or a small memory of set-up triangles keyed by number | seen 2026-12-21 when step 2 ran; its share in the other scenes not measured |
+| 17 | Shading set-up that takes a new triangle before the one before is done. The unit is one triangle at a time, 44 clocks without a texture and 70 with the MIP word. Cheapest first: the MIP word's 23 clocks overlapped with the next triangle's start; then the read and the wait for the reciprocal (28 clocks) overlapped as well | pixels wait for a set-up for 67,000 clocks a frame in `town` (6%), 183,000 in `mesh` (20%), 317,000 in `fine` (33%): measured by the bench | the stages are there already (six planes go through one line); what a triangle holds for its whole set-up (vertices, differences, material) must be kept once per stage group | seen 2026-12-21 when step 3 ran; not worth it for `town`, where the texture cache and the pixels themselves are Pass 2B's time |
 
 With 6, 7, 8 and 9 the SDRAM would carry about 1.1 million slots a frame (700,000
 framebuffer traffic, 90,000 for one sequential vertex stream, 300,000 shading): 60 frames a
@@ -105,6 +108,82 @@ with it the total would be about 0.75 million slots (estimate).
 
 Estimates for `small` (3,286 triangles, 1.37 million clocks now) if 1 to 3 were built: about
 0.75 million clocks; with 4, under 0.5 million.
+
+## A cap of 4,096 triangles and a fast link (2026-12-21)
+
+A narrower question, asked with three premises: the link is 20 to 30 times today's (100,000
+to 150,000 bytes a frame), the SDRAM is as it is, a frame has at most 4,096 triangles. Under
+these the proposed split is below. All figures are estimates; nothing is counted in the model
+or built.
+
+The link decides the first point. The fields the passes read are 124 bytes a triangle,
+508,000 bytes a frame at the cap: four to five times what the link carries. So records
+cannot be streamed, and plane and edge set-up must be on the board. Indexed vertices fit:
+a vertex of 18 bytes (x, y in 14 bits, depth 16; colour 24, S, T, Q 24 each), a triangle of
+8 bytes (three 12-bit indices, a material number, the MIP word): about 90,000 to 105,000
+bytes at 0.75 to 1 vertex a triangle. Unindexed (254,000) does not fit.
+
+| Function | Where | Why |
+|---|---|---|
+| Transform, lighting, clipping, division by w, snapping, culling, winding | PC | floating point, divisions, a variable number of triangles out; free there |
+| MIP word of a triangle | board, with the S, T, Q planes: leading zeros and a table of 16 for the logarithm, larger-plus-half-smaller for the length | (user) it is a binary logarithm and a small table; it also depends on the shift of Q, which is the board's. A triangle is then 6 bytes |
+| Material: modes, texture address and size | PC, a table of up to 256; a triangle names one | state, not arithmetic |
+| Binning, and the order within a tile | PC: packed lists, about 13,000 bytes a frame | Pass 1 goes; exact triangle-tile tests instead of bounding boxes; no fixed 512, no drops. On the board (counting binner, idea 2) if the link is at the 20x end |
+| Q scaled to 2^31 at the nearest vertex | board, as a shift by the leading zeros of the largest | it is per triangle, and vertices are shared |
+| Edge functions, bounding box in the tile | board, per triangle and tile, in tile coordinates | whole numbers, 6 small multiplies; replaces today's 4 set-up clocks |
+| Depth plane | board, per triangle and tile | the area normalised and its reciprocal taken as `rast_recip` does for perspective (17 bits), then multiplies; no divider. Worst error about a depth unit or two across a triangle that spans the whole depth range |
+| Colour, S, T, Q planes | board, per visible triangle and tile, the depth plane's unit used six times | only visible triangles pay; a miss costs about 20 clocks of block RAM and arithmetic, not 40 SDRAM words and a row change |
+
+Set-up is repeated for each tile a triangle touches (about 1.6 times) rather than done once
+and stored: stored geometry records are 77 block RAMs, stored shading records 146, and a
+store has to be filled before the first tile, which a slow set-up unit (the sibling's 148
+clocks) would take 44% of a frame to do. Run ahead of the walk, per-tile set-up costs no
+more clocks than today's 22-word fetch.
+
+| Data | Memory | Size |
+|---|---|---|
+| Vertex positions | block RAM | 10 |
+| Vertex attributes | block RAM | 22 |
+| Triangles: indices, material, MIP word | block RAM | 14 |
+| Tile lists and their offsets | block RAM | 6 |
+| Materials | block RAM | 1 |
+| Framebuffers, textures | SDRAM | as now |
+| The frame as it arrives from the link | SDRAM, sequential; copied to the block RAM at the frame's start, about 56,000 words (4% of a frame) | keeps the memory window and `play` as they are. Two sets of block RAM instead (106 of the 157 free) would save the copy |
+
+The SDRAM then carries about 850,000 slots a frame of 1,389,000 (framebuffer 700,000, the
+copy and the link's writes about 120,000, textures), and Pass 2A does not touch it, so the
+flush of the tile before no longer competes with anything. A tile is about 1,600 clocks of
+Pass 2A and 1,400 of Pass 2B at 1.5x depth complexity: about 0.95 million clocks a frame with
+the copy, 0.55 million with the passes overlapped (4).
+
+What it changes for the model: a plane's start is worked out from the rounded steps and a
+vertex (so every tile gets the same plane), the reciprocal and the shift of Q are the
+board's, and the frame's format is vertices, triangles, materials and lists.
+
+### Order under the cap (2026-12-21)
+
+Replaces "Proposed order" below while the cap of 4,095 triangles (12-bit tags, `0xFFF` is
+"none") stands. Model first, each RTL step held to it frame for frame as now.
+
+1. Reference model: the frame as vertices, triangles, materials and packed lists; set-up in
+   whole numbers with the reciprocal, per tile, the start anchored at a vertex; Q's shift;
+   the MIP word from leading zeros and a table; the exact binner on the PC side; two cull
+   bits in the material (the board has the area's sign anyway; the PC still culls). Measure
+   against today's images, and count entries, set-ups and clocks: the estimates above become
+   numbers here.
+2. RTL, geometry side: the copy from the SDRAM into block RAM, lists in block RAM, the
+   binner removed, Pass 2A set up from vertices. The model keeps a switch for today's
+   shading records until step 3.
+   Done 2026-12-21, in simulation and on the board
+   (`hist/2026-12-21-geometry-set-up-on-the-board.md`).
+3. RTL, shading side: planes and MIP word set up per visible triangle, fetched ahead (3).
+   Done 2026-12-21, in simulation and on the board
+   (`hist/2026-12-21-shading-set-up-on-the-board.md`).
+4. Pass 2A and 2B overlapped (4).
+5. Then the walk (10): with the SDRAM out of Pass 2A, quads are what is left of its time.
+
+Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a second memory
+(14), a second tile core (11). The fast link itself is still a premise without a design.
 
 ## Proposed order
 
@@ -158,3 +237,88 @@ Estimates for `small` (3,286 triangles, 1.37 million clocks now) if 1 to 3 were 
   on the adapter, for sequential streams) needs about 21 signals, three PMOD positions, and
   a board of our own; a HyperRAM does that job in one chip on 13 pins. (d) stays the only
   SRAM option, and only if a board is made anyway.
+- 2026-12-21: User: with a link 20 to 30 times faster, the memory as it is and frames capped
+  at 4,096 triangles, what belongs on the PC and what on the board, and in which memory?
+  Answer: the section "A cap of 4,096 triangles and a fast link". Per-vertex work, binning,
+  materials and the MIP word on the PC; edges and all planes on the board, per tile, from
+  indexed vertices in block RAM; the SDRAM keeps framebuffers and textures. Nothing built.
+- 2026-12-21: User: is an exact division needed for the planes, or will a reciprocal and a
+  multiply do; can the MIP word be a binary logarithm and a small table; why binning on the
+  PC, and what does it do to submission? Answer: a reciprocal will do: a 17-bit reciprocal of
+  the normalised area bounds the error at about 2^-15 of a plane's range across the
+  triangle, the per-pixel perspective division already works that way, and what matters is
+  that the start is anchored at a vertex with the rounded steps. The MIP word moves to the
+  board (table above corrected). Binning on the PC is a moderate gain, not a decisive one:
+  it removes Pass 1 and the two-pass counting binner, gives exact lists, and makes the
+  translucent list free; it costs about 10% of the link and a check of every entry on the
+  board. A frame becomes one block in the SDRAM (header, vertices, triangles, 301 tile
+  offsets, list entries) behind one register, `FRAME_BASE`; the byte commands do not change.
+- 2026-12-21: User: variable lists are fine if they cost no time (they do not: two offsets
+  and a run of block RAM reads); is there culling by winding? Answer: none on the board or
+  in the format; `setup()` swaps a triangle of negative area and draws it, the scenes cull
+  before submitting. With set-up on the board: two cull bits in the material, and the PC
+  goes on culling. "Order under the cap" added.
+- 2026-12-21: User: 4,095 triangles is the test target for now; 10,000 is slightly out of
+  reach without a memory upgrade or a lower resolution. On dropping the binner: is it
+  progress? Answer: progress, small, and not a commitment: the board's list format (offsets
+  and packed entries in block RAM) is the same whether the PC fills it or a counting binner
+  on the board does later. Against that binner the PC's lists save about 50,000 clocks a
+  frame and the logic, and cost link bytes and about twice the list words in SDRAM slots.
+  Correction to the section above: `town` has 2.7 list entries a triangle, not 1.6, so at
+  the cap count on about 11,000 entries (22,000 bytes, 16,000 packed to 12 bits), and a
+  pool of 16,384 entries (11 block RAMs, not 6). The total is the new limit, where today
+  it is 512 a tile and 153,600 in all; the PC knows the count before it sends and decides
+  what to leave out. The board checks every entry and offset and counts what it rejects.
+- 2026-12-21: User: a real vertex and index buffer will not fit the memory bandwidth.
+  Answer: true in the SDRAM (three scattered vertex reads per triangle and tile: about
+  610,000 slots a frame on top of the framebuffer's 700,000, worse than today's records),
+  which is why the indexed tables are in block RAM and the SDRAM only carries them once,
+  in order (about 100,000 slots with the copy). What that is: a frame's transformed
+  vertices, at most 4,096, sent anew each frame; not a kept buffer of model vertices, which
+  would need transform and clipping on the board.
+- 2026-12-21: User: positions, indices and lists in block RAM, attributes behind a cache?
+  Answer: it works, and better than the record cache did, because vertices are shared (15).
+  Not needed at 4,095, where block RAM is not short and attributes in block RAM have no
+  stalls; build that first, have the model count what a vertex cache would hit, and take
+  the cache when the cap is to rise.
+- 2026-12-21: Step 1 of "Order under the cap" is in the reference model (`indexed.hpp`,
+  `pvr_ref indexed SCENE`); numbers in `hist/2026-12-21-indexed-frame-in-the-model.md`.
+  Against the estimates above: lists by the edge functions save more than guessed (7 to 55%
+  of the entries); the vertex cache (15) saves less (half at best, of 31,500 words a frame
+  in `town`, and lines of several vertices do not pay); reciprocal planes are within 2 depth
+  units; and the test scenes have 1.4 to 3 vertices a triangle, so 4,096 vertices are used
+  up long before 4,095 triangles. Open: what to do about vertices, and Q's scale.
+- 2026-12-21: User: one number a vertex stays (no separate numbers for position and
+  attributes); Q's scale by shifts is fine, "images could drift under control". So the
+  format stands as it is in `indexed.hpp`, 4,096 vertices remain the limit that binds
+  first, and `pvr_ref test` now holds the drift: against the image from records at most
+  0.2% of the pixels without textures, 12% with, 3% by more than a step of a channel
+  (measured: 168 pixels, 8.7%, 2.0%).
+- 2026-12-21: Step 2 is in the hardware (simulation and place and route; the board not yet).
+  `town` 1,099,980 clocks where it took 1,222,467 (75.8 frames a second for 68.2); `mesh`,
+  4,050 triangles on 2,116 vertices, 1,133,977 (73.5). The load is 24,000 to 27,000 clocks
+  at the cap, 107,000 to 118,000 with a second reader on the memory. 88 block RAMs of 208.
+  Timing took seven rounds of registers and the set-up unit went from 35 to 41 clocks;
+  88.28 MHz on seed 1, 3 of 8 seeds meet 83.33. New idea 16: the set-up unit runs once per
+  list entry, about 46 clocks with the entry's fetch, one triangle ahead of the walk. A
+  walk shorter than that waits for it, which is every walk in `mesh` (7,026 entries, about
+  320,000 clocks, over a quarter of the frame). Ways: a unit that takes a new triangle
+  every few clocks (the steps are already separate, it needs the multipliers not shared
+  between steps); two units; or keeping the edges and plane of a triangle that is in the
+  next tile too (2.3 to 2.7 entries a triangle in `town`, 1.7 in `mesh`). Not measured yet
+  which part of Pass 2A's time this is in the other scenes.
+- 2026-12-21: Step 2 on the board: every scene the model's image; with the display on the
+  memory `town` 1,193,380 clocks (69.8 frames a second), `mesh` 1,348,436 (61.8).
+- 2026-12-21: Step 3 is in the hardware, in simulation and on the board: the shading is set
+  up from the vertices for the triangles that are visible (7), and the tags are read 64
+  pixels ahead so that a set-up is under way before its pixels come (3). After the load the
+  passes read nothing of the SDRAM but textures. On the board `mesh` 943,220 clocks (88.3
+  frames a second, 30% fewer), `town` 1,136,204 (73.3, 5% fewer), `small` 607,418 (17%
+  fewer). Costs: the load is twice as long (the attributes: 49,000 clocks in simulation,
+  65,000 on the board for 4,096 vertices), 114 block RAMs of 208 and 87 multipliers of 156,
+  4 of 8 seeds meet 83.33 MHz (seed 8, 85.86). What the bench now counts: in `town` Pass
+  2A is 414,000 clocks and Pass 2B 635,000, of which 67,000 wait for a set-up, so step 4
+  (the passes at the same time) is `town`'s next gain; a set-up unit that overlaps
+  triangles (17) is worth 20% in `mesh` and a third in `fine`, 6% in `town`. For step 4:
+  positions and triangles are read by one pass at a time now, and the passes will need a
+  copy each (22 block RAMs) or turns.

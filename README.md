@@ -5,13 +5,16 @@ toolchain, for the ULX3S (ECP5-85F): 640x480 at 60 Hz. Triangles are sorted into
 for each tile the hidden surfaces are removed in block RAM, four pixels a clock, and only the
 pixels that are visible are shaded and textured.
 
-**State:** the renderer is in the design and runs on the board at 83.3 MHz: binner, hidden
+**State:** the renderer is in the design and runs on the board at 83.3 MHz: hidden
 surfaces, shading with textures in perspective (filter, MIP levels, fog, dither), flush, and
 render to texture. Its frames equal the C++ reference model's in every pixel, in
-simulation and on the board; the sibling's demo plays at 640x480, 59.5 frames a second. The board
+simulation and on the board; the sibling's demo plays at 640x480, 59.5 frames a second.
+Since 2026-12-21 a frame arrives as vertices, triangles and tile lists, and the board sets
+every triangle up itself (`docs/submission.md`): geometry, checked in simulation and on the
+board, and shading, both checked in simulation and on the board. The board
 frame (host link, SDRAM, DVI) and the per-pixel arithmetic come from the sibling project
 [fpga3d](https://github.com/sigman78/fpga3d), which the docs call `../vgafpga`. Not there
-yet: translucent triangles, triangle set-up on the board (records come from the PC), 100 MHz.
+yet: translucent triangles, 100 MHz.
 `docs/plan.md` has the design, the feature table and what is open; `docs/submission.md` how a
 frame is submitted: the parameter buffer, the command stream and the Python API.
 

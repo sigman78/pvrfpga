@@ -1,0 +1,460 @@
+// Triangle set-up for Pass 2B: from a triangle's number to its shading
+// record, out of the vertices in block RAM (rtl/tile/tile_load.sv).
+//
+// What comes out is sim/ref_model/indexed.cpp, board_setup, word for word:
+// the 40 words that Pass 2B used to fetch (sim/ref_model/format.hpp: six
+// planes of start, step across and step down for red, green, blue, S, T, Q;
+// the modes with the MIP word; the texture). It is only asked for triangles
+// that Pass 2A found visible, so nothing is culled here.
+//
+//   area    as in tile_setup; below 0: vertices 1 and 2 change places
+//   Q, S, T on one scale: each vertex's q, s, t shifted left by 7 and right by
+//           its exponent less the smallest of the three
+//   a plane through the values v0, v1, v2 (a colour times 2**16):
+//           across = (v1 - v0) dy2 - (v2 - v0) dy1,
+//           down   = (v2 - v0) dx1 - (v1 - v0) dx2;
+//           a step is 16 across / area, done as a product with the reciprocal
+//           of the area's upper 16 bits (rast_recip) and a shift, rounded; 36
+//           bits are kept; the start is
+//           v0 (+ 1/2 for a colour) + (step_x (8 - x0) + step_y (8 - y0)) / 16
+//   the MIP word, unless the material names a level: with S3, T3, Q3 the
+//           sums of the three vertices' values, for each direction
+//           gu = ss Q3 - S3 qs, gv = ts Q3 - T3 qs; the larger of the two, or
+//           7/8 of it plus half the smaller if that is more; of the larger of
+//           the two directions, 16 times the place of its first 1 plus a
+//           table of 16 for the four bits below, plus a constant and the
+//           material's bias
+//
+// One triangle at a time. The six planes go one behind the other through one
+// line of stages (13 clocks, 18 multipliers), the first when the reciprocal
+// is nearly there; the eight products of the MIP word go through one
+// multiplier of 34 x 34 bits. From `start` to `done`: 44 clocks without a
+// texture, 47 with a named level, 70 with the MIP word.
+module tile_attr (
+    input  logic          clk,
+    input  logic          rst,        // synchronous, active high
+
+    input  logic          start,      // one clock, not while busy
+    input  logic [11:0]   triangle,
+    output logic          busy,
+    output logic          done,       // one clock: `record` is there
+    output logic [639:0]  record,     // holds until the next `start`
+
+    // The memories.
+    output logic [11:0]   tri_raddr,
+    input  logic [43:0]   tri_q,
+    output logic [11:0]   vtx_raddr,  // positions and attributes
+    input  logic [47:0]   pos_q,
+    input  logic [95:0]   att_q,
+    output logic [7:0]    look_raddr,
+    input  logic [63:0]   look_q
+);
+    logic [6:0] step;                 // the clock within a triangle; 0: idle
+
+    // ---- the vertices ---------------------------------------------------------------
+    logic [11:0] v1, v2;
+    logic [13:0] x [3], y [3];
+    logic [3:0]  e [3];
+    logic [23:0] colour [3];          // [7:0] red, [15:8] green, [23:16] blue
+    logic [23:0] q24 [3];
+    logic signed [23:0] s24 [3], t24 [3];
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [63:0] look;                // the material
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    wire textured = look[0];
+    wire named    = look[9];
+
+    // Q, S, T on the triangle's scale.
+    logic [3:0]         emin, by [3];
+    logic signed [31:0] qv [3], sv [3], tv [3];
+    logic signed [33:0] s3, t3, q3;
+
+    function automatic logic [3:0] least4(input logic [3:0] a, input logic [3:0] b, input logic [3:0] c);
+        logic [3:0] m;
+        m = (a < b) ? a : b;
+        return (m < c) ? m : c;
+    endfunction
+
+    // ---- differences, the area, its reciprocal ----------------------------------------
+    logic signed [14:0] dx1, dx2, dy1, dy2;
+    logic signed [29:0] m1, m2;
+    logic signed [30:0] area;
+    logic [31:0]        area_abs;
+    logic [4:0]         zeros, zeros_r;
+    always_comb begin
+        zeros = 5'd31;
+        for (int i = 0; i < 32; i++)
+            if (area_abs[i]) zeros = 5'(31 - i);
+    end
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire [31:0]  normal = area_abs << zeros_r;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [14:0] mantissa;
+    logic [5:0]  back;                // a product is shifted right by this
+    logic signed [67:0] half;         // and this added first: rounded to the nearest
+    logic [16:0] recip;
+    logic [14:0] mx, my;              // 8 - x0, 8 - y0: 15 bits with their sign
+
+    rast_recip u_recip (.clk, .mantissa, .r(recip));
+
+    // ---- the planes' stages -----------------------------------------------------------
+    // Plane k's values are chosen in clock 28 + k; it is in stage A in clock 29 + k and in the last, L, in
+    // clock 41 + k. Which plane is where is counted in registers of its own, not worked out of `step`.
+    function automatic logic signed [31:0] value(input logic [2:0] k, input logic [1:0] v);
+        unique case (k)
+            3'd0:    return {8'd0, colour[v][7:0], 16'd0};
+            3'd1:    return {8'd0, colour[v][15:8], 16'd0};
+            3'd2:    return {8'd0, colour[v][23:16], 16'd0};
+            3'd3:    return sv[v];
+            3'd4:    return tv[v];
+            default: return qv[v];
+        endcase
+    endfunction
+
+    logic [2:0]         k0, kk, kl;        // the plane whose values are chosen, the plane in stage K, in stage L
+    logic               l_on;              // a plane is in stage L
+    logic signed [31:0] va0, va1, va2;     // its three values
+    logic [31:0]        base;              // K: its start at vertex 0
+
+    logic signed [32:0] pd1, pd2;                    // A: v1 - v0, v2 - v0
+    logic signed [32:0] b1l, b2l, b3l, b4l;          // B: the four products, in two parts
+    logic signed [30:0] b1h, b2h, b3h, b4h;
+    logic signed [47:0] n1, n2, n3, n4;              // C
+    logic signed [48:0] across, down;                // D
+    logic [33:0]        xl, xm, yl, ym;              // E: times the reciprocal, in three parts
+    logic signed [32:0] xh, yh;
+    logic signed [50:0] xhm, yhm;                    // F1
+    logic [33:0]        xll, yll;
+    logic signed [67:0] px, py;                      // F2
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic signed [67:0] rx, ry;                      // G
+    wire  signed [67:0] rx_s = rx >>> back;
+    wire  signed [67:0] ry_s = ry >>> back;
+    logic [32:0]        sxh, syh;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [35:0]        sx, sy;                      // H: the steps, 36 bits of them
+    logic [32:0]        sxl, syl;                    // I: a step times mx or my, in two parts
+    logic [31:0]        sx1, sy1, sx2, sy2, sx3, sy3;
+    logic [35:0]        tx, ty;                      // J
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [35:0]        tsum;                        // K
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    logic [95:0] plane [6];                          // L: [31:0] start, [63:32] step across, [95:64] step down
+
+    always_ff @(posedge clk) begin
+        k0   <= (step == 7'd27) ? 3'd0 : k0 + 3'd1;
+        kk   <= (step == 7'd39) ? 3'd0 : kk + 3'd1;
+        kl   <= kk;
+        l_on <= (step >= 7'd40 && step <= 7'd45);
+        va0  <= value(k0, 2'd0);
+        va1  <= value(k0, 2'd1);
+        va2  <= value(k0, 2'd2);
+        // A
+        pd1 <= 33'(va1) - 33'(va0);
+        pd2 <= 33'(va2) - 33'(va0);
+        // B
+        b1l <= $signed({1'b0, pd1[16:0]}) * dy2;
+        b1h <= $signed(pd1[32:17]) * dy2;
+        b2l <= $signed({1'b0, pd2[16:0]}) * dy1;
+        b2h <= $signed(pd2[32:17]) * dy1;
+        b3l <= $signed({1'b0, pd2[16:0]}) * dx1;
+        b3h <= $signed(pd2[32:17]) * dx1;
+        b4l <= $signed({1'b0, pd1[16:0]}) * dx2;
+        b4h <= $signed(pd1[32:17]) * dx2;
+        // C
+        n1 <= (48'(b1h) <<< 17) + 48'(b1l);
+        n2 <= (48'(b2h) <<< 17) + 48'(b2l);
+        n3 <= (48'(b3h) <<< 17) + 48'(b3l);
+        n4 <= (48'(b4h) <<< 17) + 48'(b4l);
+        // D
+        across <= 49'(n1) - 49'(n2);
+        down   <= 49'(n3) - 49'(n4);
+        // E
+        xl <= across[16:0] * recip;
+        xm <= across[33:17] * recip;
+        xh <= $signed(across[48:34]) * $signed({1'b0, recip});
+        yl <= down[16:0] * recip;
+        ym <= down[33:17] * recip;
+        yh <= $signed(down[48:34]) * $signed({1'b0, recip});
+        // F1, F2
+        xhm <= (51'(xh) <<< 17) + $signed({17'd0, xm});
+        xll <= xl;
+        yhm <= (51'(yh) <<< 17) + $signed({17'd0, ym});
+        yll <= yl;
+        px  <= (68'(xhm) <<< 17) + $signed({34'd0, xll});
+        py  <= (68'(yhm) <<< 17) + $signed({34'd0, yll});
+        // G
+        rx <= px + half;
+        ry <= py + half;
+        // H
+        sx <= rx_s[35:0];
+        sy <= ry_s[35:0];
+        // I: the steps times the way from vertex 0 to pixel (0, 0)'s centre.
+        // Modulo 2**36 a number below 0 is its 15 bits less 2**15.
+        sxl <= sx[17:0] * mx;
+        sxh <= sx[35:18] * mx;
+        syl <= sy[17:0] * my;
+        syh <= sy[35:18] * my;
+        sx1 <= sx[31:0];
+        sy1 <= sy[31:0];
+        // J
+        tx  <= 36'(sxl) + {sxh[17:0], 18'd0} - (mx[14] ? {sx1[20:0], 15'd0} : 36'd0);
+        ty  <= 36'(syl) + {syh[17:0], 18'd0} - (my[14] ? {sy1[20:0], 15'd0} : 36'd0);
+        sx2 <= sx1;
+        sy2 <= sy1;
+        // K
+        tsum <= tx + ty;
+        base <= value(kk, 2'd0) + (kk < 3'd3 ? 32'h8000 : 32'd0);
+        sx3  <= sx2;
+        sy3  <= sy2;
+        // L
+        if (l_on) plane[kl] <= {sy3, sx3, base + tsum[35:4]};
+        // (Without a texture S, T and Q are nothing.)
+        if (step == 7'd14 && !textured) begin
+            plane[3] <= '0;
+            plane[4] <= '0;
+            plane[5] <= '0;
+        end
+    end
+
+    // ---- the MIP word -----------------------------------------------------------------
+    // Product j is asked for in clock 47 + j and there in clock 51 + j.
+    wire [2:0] kj = step[2:0] + 3'd1;      // (47 is 7 modulo 8)
+    wire signed [31:0] ss = kj[2] ? $signed(plane[3][95:64]) : $signed(plane[3][63:32]);
+    wire signed [31:0] ts = kj[2] ? $signed(plane[4][95:64]) : $signed(plane[4][63:32]);
+    wire signed [31:0] qs = kj[2] ? $signed(plane[5][95:64]) : $signed(plane[5][63:32]);
+
+    logic signed [33:0] ma, mb;
+    logic [33:0]        pll, ll2;
+    logic signed [34:0] plh, phl;
+    logic signed [33:0] phh, hh2;
+    logic signed [35:0] mid;
+    logic signed [67:0] prod, prod_before;
+    logic signed [68:0] g;
+    logic [67:0]        gu, gv, larger, smaller, part, cand, best, most;
+    logic [6:0]         first;
+    logic [3:0]         below;
+    logic signed [17:0] sum;
+    logic [15:0]        lod;
+
+    wire [67:0] g_abs = g[68] ? 68'(-g) : 68'(g);
+
+    // The place of `most`'s first 1, in two clocks: in each quarter of 17 bits, then the highest quarter
+    // that has one.
+    logic [3:0] quarter_any, quarter_any_c;
+    logic [4:0] quarter_at [4], quarter_at_c [4];
+    logic [6:0] first_c;
+    always_comb begin
+        for (int c = 0; c < 4; c++) begin
+            quarter_any_c[c] = |most[17 * c +: 17];
+            quarter_at_c[c]  = 5'd0;
+            for (int i = 0; i < 17; i++)
+                if (most[17 * c + i]) quarter_at_c[c] = 5'(i);
+        end
+        first_c = 7'd0;
+        for (int c = 0; c < 4; c++)
+            if (quarter_any[c]) first_c = 7'(17 * c) + 7'(quarter_at[c]);
+    end
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire [71:0] under = {most, 4'd0} >> first;
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    // 16 log2(1 + (i + 1/2) / 16), rounded.
+    function automatic logic [4:0] log_table(input logic [3:0] i);
+        unique case (i)
+            4'd0:  return 5'd1;
+            4'd1:  return 5'd2;
+            4'd2:  return 5'd3;
+            4'd3:  return 5'd5;
+            4'd4:  return 5'd6;
+            4'd5:  return 5'd7;
+            4'd6:  return 5'd8;
+            4'd7:  return 5'd9;
+            4'd8:  return 5'd10;
+            4'd9:  return 5'd11;
+            4'd10: return 5'd12;
+            4'd11: return 5'd13;
+            4'd12: return 5'd13;
+            4'd13: return 5'd14;
+            4'd14: return 5'd15;
+            default: return 5'd16;
+        endcase
+    endfunction
+
+    always_ff @(posedge clk) begin
+        unique case (kj[1:0])
+            2'd0:    begin ma <= 34'(ss); mb <= q3; end
+            2'd1:    begin ma <= s3;      mb <= 34'(qs); end
+            2'd2:    begin ma <= 34'(ts); mb <= q3; end
+            default: begin ma <= t3;      mb <= 34'(qs); end
+        endcase
+        pll <= ma[16:0] * mb[16:0];
+        plh <= $signed({1'b0, ma[16:0]}) * $signed(mb[33:17]);
+        phl <= $signed(ma[33:17]) * $signed({1'b0, mb[16:0]});
+        phh <= $signed(ma[33:17]) * $signed(mb[33:17]);
+        mid <= 36'(plh) + 36'(phl);
+        hh2 <= phh;
+        ll2 <= pll;
+        prod        <= $signed({hh2, ll2}) + (68'(mid) <<< 17);
+        prod_before <= prod;
+    end
+
+    assign busy = (step != 7'd0);
+
+    logic [43:0] tri_r;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [47:0] pos_r;               // (the depth is Pass 2A's)
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [95:0] att_r;
+    logic [63:0] look_r;
+
+    always_ff @(posedge clk) begin
+        tri_r  <= tri_q;
+        pos_r  <= pos_q;
+        att_r  <= att_q;
+        look_r <= look_q;
+        done   <= 1'b0;
+        if (step != 7'd0) step <= step + 7'd1;
+
+        unique case (step)
+            // The triangle, then its three vertices and its material. A memory's word goes into a register
+            // before anything is done with it.
+            7'd4: begin
+                vtx_raddr  <= tri_r[11:0];
+                v1         <= tri_r[23:12];
+                v2         <= tri_r[35:24];
+                look_raddr <= tri_r[43:36];
+            end
+            7'd5: vtx_raddr <= v1;
+            7'd6: vtx_raddr <= v2;
+            7'd8: begin
+                {e[0], y[0], x[0]}                <= {pos_r[47:44], pos_r[27:0]};
+                {colour[0], t24[0], s24[0], q24[0]} <= att_r;
+                look                              <= look_r;
+            end
+            7'd9: begin
+                {e[1], y[1], x[1]}                <= {pos_r[47:44], pos_r[27:0]};
+                {colour[1], t24[1], s24[1], q24[1]} <= att_r;
+            end
+            7'd10: begin
+                {e[2], y[2], x[2]}                <= {pos_r[47:44], pos_r[27:0]};
+                {colour[2], t24[2], s24[2], q24[2]} <= att_r;
+            end
+            7'd11: begin
+                dx1  <= $signed({1'b0, x[1]}) - $signed({1'b0, x[0]});
+                dx2  <= $signed({1'b0, x[2]}) - $signed({1'b0, x[0]});
+                dy1  <= $signed({1'b0, y[1]}) - $signed({1'b0, y[0]});
+                dy2  <= $signed({1'b0, y[2]}) - $signed({1'b0, y[0]});
+                emin <= least4(e[0], e[1], e[2]);
+            end
+            7'd12: begin
+                m1 <= dx1 * dy2;
+                m2 <= dx2 * dy1;
+                for (int i = 0; i < 3; i++) by[i] <= e[i] - emin;
+            end
+            7'd13: begin
+                area <= 31'(m1) - 31'(m2);
+                for (int i = 0; i < 3; i++) begin
+                    qv[i] <= $signed({1'b0, q24[i], 7'd0} >> by[i]);
+                    sv[i] <= $signed({s24[i][23], s24[i], 7'd0}) >>> by[i];
+                    tv[i] <= $signed({t24[i][23], t24[i], 7'd0}) >>> by[i];
+                end
+            end
+            // A triangle of the other winding has vertices 1 and 2 change places.
+            7'd14: begin
+                if (area[30]) begin
+                    colour[1] <= colour[2];
+                    colour[2] <= colour[1];
+                    {qv[1], sv[1], tv[1]} <= {qv[2], sv[2], tv[2]};
+                    {qv[2], sv[2], tv[2]} <= {qv[1], sv[1], tv[1]};
+                    {dx1, dy1} <= {dx2, dy2};
+                    {dx2, dy2} <= {dx1, dy1};
+                end
+                area_abs <= area[30] ? 32'(-area) : 32'(area);
+                lod      <= look[31:16];
+            end
+            7'd15: begin
+                zeros_r <= zeros;
+                mx <= 15'd8 - 15'(x[0]);
+                my <= 15'd8 - 15'(y[0]);
+                s3 <= 34'(sv[0]) + 34'(sv[1]) + 34'(sv[2]);
+                t3 <= 34'(tv[0]) + 34'(tv[1]) + 34'(tv[2]);
+                q3 <= 34'(qv[0]) + 34'(qv[1]) + 34'(qv[2]);
+            end
+            7'd16: begin
+                mantissa <= normal[30:16];
+                back     <= 6'd43 - 6'(zeros_r);
+                half     <= 68'sd1 <<< (6'd42 - 6'(zeros_r));
+            end
+            // The reciprocal is there 16 clocks after its mantissa; the planes are timed by that (above).
+            7'd43: begin
+                if (!textured) begin
+                    done <= 1'b1;
+                    step <= 7'd0;
+                end
+            end
+            7'd46: begin
+                most <= '0;
+                if (named) begin
+                    done <= 1'b1;
+                    step <= 7'd0;
+                end
+            end
+            // The MIP word: gu, gv for the step across, then for the step down.
+            7'd52, 7'd54, 7'd56, 7'd58: g <= 69'(prod_before) - 69'(prod);
+            default: ;
+        endcase
+        unique case (step)
+            7'd53, 7'd57: gu <= g_abs;
+            7'd55, 7'd59: gv <= g_abs;
+            default: ;
+        endcase
+        unique case (step)
+            7'd56, 7'd60: begin
+                larger  <= (gu > gv) ? gu : gv;
+                smaller <= (gu > gv) ? gv : gu;
+            end
+            7'd57, 7'd61: part <= larger - (larger >> 3);
+            7'd58, 7'd62: cand <= part + (smaller >> 1);
+            7'd59, 7'd63: best <= (cand > larger) ? cand : larger;
+            7'd65: begin
+                quarter_any <= quarter_any_c;
+                quarter_at  <= quarter_at_c;
+            end
+            7'd66: first <= first_c;
+            7'd67: below <= under[3:0];
+            7'd68: sum <= 18'({first, 4'd0}) + 18'(log_table(below)) - 18'sd819 + 18'($signed(lod));
+            7'd69: begin
+                if (most == '0)            lod <= 16'h8000;
+                else if (sum > 18'sd32767) lod <= 16'h7FFF;
+                else if (sum < -18'sd32768) lod <= 16'h8000;
+                else                       lod <= sum[15:0];
+                done <= 1'b1;
+                step <= 7'd0;
+            end
+            default: ;
+        endcase
+
+        if ((step == 7'd60 || step == 7'd64) && best > most) most <= best;
+
+        if (start) begin
+            tri_raddr <= triangle;
+            step      <= 7'd1;
+        end
+
+        if (rst) begin
+            step <= 7'd0;
+            done <= 1'b0;
+        end
+    end
+
+    // The record as Pass 2B reads it (sim/ref_model/format.hpp, fields 0 to 19).
+    always_comb begin
+        for (int i = 0; i < 6; i++) record[96 * i +: 96] = plane[i];
+        record[32 * 18 +: 32] = textured ? {9'd0, look[8], look[5], look[4], look[3], look[2], look[1], 1'b1, lod}
+                                         : {10'd0, look[5], look[4], 20'd0};
+        record[32 * 19 +: 32] = textured ? look[63:32] : 32'd0;
+    end
+endmodule

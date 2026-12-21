@@ -1,20 +1,24 @@
 // Pass 2A, hidden surface removal for one tile: which triangle is visible at each
 // of its 1,024 pixels.
 //
-// What it does is sim/ref_model/pipeline.cpp, Hsr. The tile's depths and
-// tags (a triangle's number; 0xFFF: none) are kept in four memories of 256
-// entries, one for each of the four pixels of a 2 x 2 quad: a quad's pixels
-// are then read, compared and written in one clock.
+// What it does is sim/ref_model/pipeline.cpp, Hsr, on the triangles that
+// sim/ref_model/indexed.cpp's board_records gives a tile. The tile's depths
+// and tags (a triangle's number; 0xFFF: none) are kept in four memories of
+// 256 entries, one for each of the four pixels of a 2 x 2 quad: a quad's
+// pixels are then read, compared and written in one clock.
 //
-//   1. The tile's list is read from the memory into a small one here, in one
-//      run of reads; the depths are set to the farthest and the tags to
-//      "none" meanwhile (256 clocks).
-//   2. For each entry, the triangle's record is fetched: 22 words (three
-//      edge functions, the depth plane, the bounding box). The next record
-//      is fetched while the one before is walked.
+//   1. The depths are set to the farthest and the tags to "none" (256
+//      clocks).
+//   2. The tile's list is a stretch of the entries in block RAM
+//      (rtl/tile/tile_load.sv), from `first` up to `stop`. For each entry the
+//      triangle is set up from its vertices (rtl/tile/tile_setup.sv): three
+//      edge functions, the depth plane, the bounding box. The next triangle
+//      is set up while the one before is walked. An entry that is
+//      translucent, names no triangle of the frame, or whose triangle is not
+//      drawn (no area, culled) is passed over.
 //   3. The walk: the part of the bounding box in this tile, a quad a clock.
 //      An edge function's value at a pixel is its value at pixel (0, 0) plus
-//      16 A x + 16 B y; four clocks of set-up take it to the walk's first
+//      16 A x + 16 B y; four clocks take it to the walk's first
 //      pixel (multiplications by a pixel number), after that only additions.
 //      A pixel is inside if all three are not negative. Its depth is stepped
 //      the same way. Nearer than what the memory has: depth and tag are
@@ -27,8 +31,7 @@
 //
 // Afterwards Pass 2B reads the memories through `rd_*`.
 module tile_hsr #(
-    parameter int unsigned AW        = 24,
-    parameter int unsigned LIST_BITS = 9
+    parameter int unsigned LIST_AW = 14      // the lists have 2**LIST_AW entries in all
 ) (
     input  logic                 clk,
     input  logic                 rst,        // synchronous, active high
@@ -37,9 +40,9 @@ module tile_hsr #(
     output logic                 busy,
     input  logic [4:0]           tx,         // the tile; these hold while busy
     input  logic [3:0]           ty,
-    input  logic [LIST_BITS:0]   entries,    // how long its list is
-    input  logic [AW-1:0]        list_addr,  // where the list is
-    input  logic [AW-1:0]        geom_base,
+    input  logic [LIST_AW:0]     first,      // its list: from this entry
+    input  logic [LIST_AW:0]     stop,       // up to this one, which is not its own
+    input  logic [12:0]          triangles,  // how many the frame has
 
     // For Pass 2B, while not busy: a pixel's tag and depth, two clocks after
     // its position: one for the memories, one for the registers their words go
@@ -50,15 +53,18 @@ module tile_hsr #(
     output logic [15:0]          rd_depth,
 
     output logic [31:0]          quads,      // quads visited, since reset: for the counters
+    output logic [15:0]          passed,     // entries passed over because they name no triangle, since reset
 
-    output logic                 req_valid,  // reads only
-    input  logic                 req_ready,
-    output logic [AW-1:0]        req_addr,
-    input  logic                 rsp_valid,
-    input  logic [15:0]          rsp_rdata
+    // The frame's memories.
+    output logic [LIST_AW-1:0]   list_raddr,
+    input  logic [12:0]          list_q,
+    output logic [11:0]          tri_raddr,
+    input  logic [43:0]          tri_q,
+    output logic [11:0]          pos_raddr,
+    input  logic [43:0]          pos_q,
+    output logic [7:0]           mat_raddr,
+    input  logic [3:0]           mat_q
 );
-    localparam int unsigned WORDS = 22;      // of a record: fields 0 to 10
-
     // ---- the four memories --------------------------------------------------------
     // A pixel's word: the depth of what is visible there (fog goes by it), the
     // depth later triangles are tested against (another one where a triangle
@@ -77,75 +83,70 @@ module tile_hsr #(
         );
     end
 
-    // ---- the list -----------------------------------------------------------------
-    logic [11:0]          list [1 << LIST_BITS];
-    logic [11:0]          list_q;
-    logic [LIST_BITS-1:0] list_raddr;
-    logic                 list_we;
-    logic [LIST_BITS-1:0] list_waddr;
+    // ---- the triangles, one after the other -----------------------------------------
+    localparam int unsigned WORDS = 22;      // of a record: fields 0 to 10
 
-    always_ff @(posedge clk) begin
-        if (list_we) list[list_waddr] <= rsp_rdata[11:0];
-        list_q <= list[list_raddr];
-    end
-
-    // ---- fetching -----------------------------------------------------------------
-    typedef enum logic [2:0] {F_IDLE, F_LIST, F_ENTRY, F_TAG, F_ADDR, F_RECORD, F_HOLD} fetch_t;
+    typedef enum logic [2:0] {F_IDLE, F_ENTRY, F_WAIT, F_TAG, F_ADDR, F_RECORD, F_HOLD} fetch_t;
     fetch_t fstate;
 
-    logic [LIST_BITS:0]    asked;            // reads sent
-    logic [LIST_BITS:0]    got;              // answers there
-    logic [LIST_BITS:0]    entry;            // the list entry being fetched
-    logic [16*WORDS-1:0]   in_words;         // a record on its way in, first word lowest
+    logic [LIST_AW:0]      entry;            // the list entry being worked on
+    logic [16*WORDS-1:0]   in_words;         // a record that is set up, first word lowest
     logic [16*WORDS-1:0]   next_words;       // the record that the walk takes next
     logic [11:0]           in_tag, next_tag; // their triangles' numbers
+    logic                  in_translucent;
     logic                  next_valid;       // it is all there
     logic                  take;             // the walk takes it
 
-    assign list_we    = (fstate == F_LIST) && rsp_valid;
-    assign list_waddr = got[LIST_BITS-1:0];
-    assign list_raddr = entry[LIST_BITS-1:0];
+    logic                  su_start, su_done, su_drawn;
+    logic [16*WORDS-1:0]   su_record;
+
+    assign list_raddr = entry[LIST_AW-1:0];
+
+    /* verilator lint_off PINCONNECTEMPTY */
+    tile_setup u_setup (
+        .clk, .rst,
+        .start   (su_start),
+        .triangle(in_tag),
+        .busy    (),
+        .done    (su_done),
+        .drawn   (su_drawn),
+        .record  (su_record),
+        .tri_raddr, .tri_q, .pos_raddr, .pos_q, .mat_raddr, .mat_q
+    );
+    /* verilator lint_on PINCONNECTEMPTY */
 
     always_ff @(posedge clk) begin
+        su_start <= 1'b0;
         if (take) next_valid <= 1'b0;
 
         unique case (fstate)
             F_IDLE: ;
-            // The whole list, in one run.
-            F_LIST: begin
-                if (req_valid && req_ready) begin
-                    asked    <= asked + (LIST_BITS + 1)'(1);
-                    req_addr <= req_addr + AW'(1);
-                    if (asked + (LIST_BITS + 1)'(1) == entries) req_valid <= 1'b0;
-                end
-                if (rsp_valid) got <= got + (LIST_BITS + 1)'(1);
-                if (got == entries) begin
-                    entry  <= '0;
-                    fstate <= F_ENTRY;
-                end
-            end
-            F_ENTRY: fstate <= (entry == entries) ? F_IDLE : F_TAG;   // the list memory is asked
-            F_TAG: begin                  // out of the memory's register into one more
-                in_tag <= list_q;
-                fstate <= F_ADDR;
+            F_ENTRY: fstate <= (entry == stop) ? F_IDLE : F_WAIT;  // the list memory is asked
+            F_WAIT: fstate <= F_TAG;      // its word is on the way
+            F_TAG: begin
+                in_tag         <= list_q[11:0];
+                in_translucent <= list_q[12];
+                fstate         <= F_ADDR;
             end
             F_ADDR: begin
-                req_valid <= 1'b1;
-                req_addr  <= geom_base + AW'({in_tag, 5'd0});
-                asked     <= '0;
-                got       <= '0;
-                fstate    <= F_RECORD;
+                if (in_translucent || {1'b0, in_tag} >= triangles) begin
+                    if (!in_translucent) passed <= passed + 16'd1;
+                    entry  <= entry + (LIST_AW + 1)'(1);
+                    fstate <= F_ENTRY;
+                end else begin
+                    su_start <= 1'b1;
+                    fstate   <= F_RECORD;
+                end
             end
             F_RECORD: begin
-                if (req_valid && req_ready) begin
-                    asked    <= asked + (LIST_BITS + 1)'(1);
-                    req_addr <= req_addr + AW'(1);
-                    if (asked == (LIST_BITS + 1)'(WORDS - 1)) req_valid <= 1'b0;
-                end
-                if (rsp_valid) begin
-                    in_words <= {rsp_rdata, in_words[16*WORDS-1:16]};
-                    got        <= got + (LIST_BITS + 1)'(1);
-                    if (got == (LIST_BITS + 1)'(WORDS - 1)) fstate <= F_HOLD;
+                if (su_done) begin
+                    in_words <= su_record;
+                    if (su_drawn) begin
+                        fstate <= F_HOLD;
+                    end else begin
+                        entry  <= entry + (LIST_AW + 1)'(1);
+                        fstate <= F_ENTRY;
+                    end
                 end
             end
             // Until the walk has taken the record before.
@@ -154,7 +155,7 @@ module tile_hsr #(
                     next_words <= in_words;
                     next_tag   <= in_tag;
                     next_valid <= 1'b1;
-                    entry      <= entry + (LIST_BITS + 1)'(1);
+                    entry      <= entry + (LIST_AW + 1)'(1);
                     fstate     <= F_ENTRY;
                 end
             end
@@ -162,18 +163,16 @@ module tile_hsr #(
         endcase
 
         if (start) begin
-            req_valid  <= (entries != '0);
-            req_addr   <= list_addr;
-            asked      <= '0;
-            got        <= '0;
+            entry      <= first;
             next_valid <= 1'b0;
-            fstate     <= F_LIST;
+            fstate     <= F_ENTRY;
         end
 
         if (rst) begin
             fstate     <= F_IDLE;
-            req_valid  <= 1'b0;
             next_valid <= 1'b0;
+            su_start   <= 1'b0;
+            passed     <= 16'd0;
         end
     end
 

@@ -122,6 +122,7 @@ struct Shade {
     // tile to tile, the one fetched first goes first.
     std::vector<uint16_t> hw_kept;
     uint64_t hw_fetches = 0;
+    std::vector<uint16_t> hw_log;             // the triangles it fetched, in order, over the frame
 
     // Colours the tile at (tx, ty) from the tags in `hsr` into `frame`.
     // Returns the number of triangles that are visible.
@@ -140,6 +141,7 @@ struct Stats {
     std::array<int, TILES> list_length{};      // opaque triangles a tile
     std::array<int, TILES> hsr_clocks{};       // Pass 2A, by the count below
     std::array<int, TILES> visible{};          // triangles with a visible pixel
+    std::array<std::vector<uint16_t>, TILES> seen;   // which those are, in rising order
     Binner binner;
     Hsr hsr;                                   // counters only
     Shade shade;
@@ -161,9 +163,11 @@ inline constexpr int SETUP_CLOCKS = 4;
 
 // The whole frame through the passes. Translucent lists are made but not
 // drawn yet.
-Frame render(const std::vector<Record>& pb, const World& world, Stats* stats = nullptr);
+// With `lists`, those are used and the binner is not run (indexed.hpp: the PC's lists).
+Frame render(const std::vector<Record>& pb, const World& world, Stats* stats = nullptr, const Lists* lists = nullptr);
 // One of world.before's passes by itself: the triangles through the passes, into the texture in world.mem.
-void draw_into(const std::vector<Record>& pb, World& world, const Texture& target, Stats* stats = nullptr);
+void draw_into(const std::vector<Record>& pb, World& world, const Texture& target, Stats* stats = nullptr,
+               const Lists* lists = nullptr);
 
 // The same image in immediate mode.
 Frame immediate(const std::vector<Record>& pb, const World& world);

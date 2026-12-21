@@ -1,5 +1,6 @@
 // The host's part: from three vertices to a record (format.hpp). Not hardware.
 #pragma once
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -58,6 +59,22 @@ int submit(std::vector<Record>& out, Vertex p0, Vertex p1, Vertex p2, uint16_t c
 // (each texel of a level the mean of those it covers). `colour(u, v)` gives a
 // texel as RGB565.
 Texture add_texture(World& world, int nu, int nv, bool levels, uint16_t (*colour)(int u, int v));
+
+// What a record was set up from: the three vertices as submit() rounded them
+// (in the order given, before set-up turns a triangle of the other winding
+// round), and the material. indexed.hpp builds its frame of vertices and
+// triangles from these. While a log is named, submit() adds every record it
+// makes to it; a record is found again by its own words.
+struct Source {
+    FixedVertex v[3];
+    Material material;
+    bool translucent = false;
+};
+struct SourceLog {
+    std::map<std::array<uint32_t, GEOM_RECORD_FIELDS + SHADE_RECORD_FIELDS>, Source> by_record;
+    const Source* find(const Record& r) const;
+};
+void log_sources(SourceLog* log);   // nullptr: no longer
 
 inline uint16_t rgb565(int r, int g, int b) { return uint16_t(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)); }
 

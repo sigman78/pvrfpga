@@ -33,6 +33,40 @@ std::vector<Record> random_triangles(unsigned seed, int count, double size) {
 }
 
 std::vector<Record> scene_random(unsigned seed, World&) { return random_triangles(seed, 1500, 60); }
+
+// One surface of 45 x 45 squares over a part of the screen, a colour and a depth at each of its 2,116
+// vertices: 4,050 triangles that share their vertices, as a mesh does. Inner vertices are moved by up to
+// `jx`, `jy` pixels.
+std::vector<Record> mesh_over(unsigned seed, double left, double top, double width, double height, double jx, double jy) {
+    Rng rng(seed);
+    const int n = 45;
+    std::vector<Vertex> grid(size_t((n + 1) * (n + 1)));
+    for (int j = 0; j <= n; j++) {
+        for (int i = 0; i <= n; i++) {
+            bool inner = i > 0 && i < n && j > 0 && j < n;
+            double cx = left + i * width / n, cy = top + j * height / n;
+            double x = std::round((cx + (inner ? uniform(rng, -jx, jx) : 0)) * 16) / 16;
+            double y = std::round((cy + (inner ? uniform(rng, -jy, jy) : 0)) * 16) / 16;
+            double z = 0.5 + 0.35 * std::sin(i * 0.31 + seed) * std::cos(j * 0.23) + uniform(rng, -0.05, 0.05);
+            grid[size_t(j * (n + 1) + i)] = {x, y, z, uniform(rng, 30, 255), uniform(rng, 30, 255), uniform(rng, 30, 255)};
+        }
+    }
+    std::vector<Record> pb;
+    for (int j = 0; j < n; j++) {
+        for (int i = 0; i < n; i++) {
+            Vertex a = grid[size_t(j * (n + 1) + i)], b = grid[size_t(j * (n + 1) + i + 1)];
+            Vertex c = grid[size_t((j + 1) * (n + 1) + i)], d = grid[size_t((j + 1) * (n + 1) + i + 1)];
+            if ((i + j) & 1) submit(pb, a, b, c), submit(pb, b, d, c);
+            else submit(pb, a, b, d), submit(pb, a, d, c);
+        }
+    }
+    return pb;
+}
+// Over the screen, and nothing of it outside.
+std::vector<Record> scene_mesh(unsigned seed, World&) { return mesh_over(seed, 4, 4, SCREEN_W - 8.0, SCREEN_H - 8.0, 2.5, 2); }
+// The same mesh on 150 x 150 pixels: a triangle is a pixel or two across, and a row of pixels meets a new one
+// at almost every step.
+std::vector<Record> scene_fine(unsigned seed, World&) { return mesh_over(seed, 245, 165, 150, 150, 0.6, 0.6); }
 std::vector<Record> scene_small(unsigned seed, World&) { return random_triangles(seed, 4000, 12); }
 std::vector<Record> scene_large(unsigned seed, World&) { return random_triangles(seed, 300, 300); }
 
@@ -547,6 +581,8 @@ const std::vector<Scene>& scenes() {
         {"town", "the same with textures in perspective, filtered, from their MIP levels; fog; dithering", scene_town},
         {"random", "1,500 triangles up to 120 pixels across, anywhere", scene_random},
         {"small", "4,000 triangles up to 24 pixels across", scene_small},
+        {"mesh", "4,050 triangles of one surface that share 2,116 vertices, a colour at each", scene_mesh},
+        {"fine", "the mesh on 150 x 150 pixels: triangles a pixel or two across", scene_fine},
         {"large", "300 triangles up to 600 pixels across", scene_large},
         {"plain", "two triangles of one flat colour over the whole screen", scene_plain},
         {"sheet", "one layer of triangles over the whole screen, every pixel once", scene_sheet},

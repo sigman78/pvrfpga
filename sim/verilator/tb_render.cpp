@@ -3,9 +3,10 @@
 //   tb_render [SCENE[:SEED] ...] [-o DIR] [-load 0|1|2]
 //
 // For each scene (default: a set that the Makefile names) the model
-// (sim/ref_model/, linked in) makes the triangles' records, the textures and
-// the image that is right. The records and textures are put into the
-// simulated SDRAM from outside, the hardware (sim/verilator/tb_render.sv:
+// (sim/ref_model/, linked in) makes the frame of vertices, triangles and tile
+// lists (indexed.hpp), the textures and the image that is right. A scene with more vertices than the
+// format has is cut to its first triangles that fit. Frame and
+// textures are put into the simulated SDRAM from outside, the hardware (sim/verilator/tb_render.sv:
 // tile_render with arbiter, controller and the strict SDRAM model) draws the
 // frame, and its framebuffer is read back and compared, every pixel. With
 // -o the hardware's image is written as DIR/SCENE.ppm.
@@ -26,14 +27,16 @@
 #include "Vtb_render___024root.h"
 #include "verilated.h"
 
+#include "indexed.hpp"
 #include "pipeline.hpp"
 #include "scenes.hpp"
+#include "setup.hpp"
 
 using namespace pvr;
 
 namespace {
 
-const uint32_t FB_BASE = 0x080000, LIST_BASE = 0x100000, GEOM_BASE = 0x200000, SHADE_BASE = 0x300000;
+const uint32_t FB_BASE = 0x080000, FRAME_BASE = 0x200000;
 const uint32_t STRIDE = 1024;
 
 struct Bench {
@@ -66,6 +69,53 @@ struct Bench {
 
     auto& mem() { return dut->rootp->tb_render__DOT__u_sdram__DOT__mem; }
 
+    // Clocks until the frame is done or `limit` is reached. Every triangle that Pass 2A or Pass 2B sets up on
+    // the way is held to `records`, word for word: an image can be right by a step that is wrong in its last bit.
+    long setups = 0, wrong_setups = 0, shade_setups = 0, wrong_shade_setups = 0;
+    // Where the clocks go: in Pass 2A, in Pass 2B, and of those with a pixel waiting for its triangle's set-up.
+    // (The numbers are tile_render's states S_HSR .. S_SHADE_WAIT.)
+    long hsr_clocks = 0, shade_clocks = 0, waiting_clocks = 0;
+    void draw(uint64_t limit, const std::vector<Record>& records) {
+        auto* r = dut->rootp;
+        tick();
+        while (dut->busy && clock < limit) {
+            if (r->tb_render__DOT__u_render__DOT__u_hsr__DOT__su_done && r->tb_render__DOT__u_render__DOT__u_hsr__DOT__su_drawn) {
+                size_t n = r->tb_render__DOT__u_render__DOT__u_hsr__DOT__in_tag;
+                const auto& got = r->tb_render__DOT__u_render__DOT__u_hsr__DOT__su_record;
+                bool same = n < records.size();
+                for (int i = 0; same && i < HSR_FIELDS; i++) same = got[i] == records[n].geom[size_t(i)];
+                setups++;
+                if (!same && wrong_setups++ < 3) {
+                    std::printf("    triangle %zu set up differently:", n);
+                    for (int i = 0; i < HSR_FIELDS; i++) std::printf(" %08x", unsigned(got[i]));
+                    std::printf("\n    the model:                  ");
+                    for (int i = 0; n < records.size() && i < HSR_FIELDS; i++) std::printf(" %08x", records[n].geom[size_t(i)]);
+                    std::printf("\n");
+                }
+            }
+            unsigned state = r->tb_render__DOT__u_render__DOT__state;
+            hsr_clocks += state == 6 || state == 7;
+            shade_clocks += state == 8 || state == 9;
+            waiting_clocks += r->tb_render__DOT__u_render__DOT__u_shade__DOT__w_valid && !r->tb_render__DOT__u_render__DOT__u_shade__DOT__w_ok;
+            if (r->tb_render__DOT__u_render__DOT__u_shade__DOT__su_done) {
+                size_t n = r->tb_render__DOT__u_render__DOT__u_shade__DOT__su_triangle;
+                const auto& got = r->tb_render__DOT__u_render__DOT__u_shade__DOT__su_record;
+                bool same = n < records.size();
+                for (int i = 0; same && i < SHADE_FIELDS; i++) same = got[i] == records[n].shade[size_t(i)];
+                shade_setups++;
+                if (!same) wrong_setups++;
+                if (!same && wrong_shade_setups++ < 3) {
+                    std::printf("    triangle %zu set up for shading differently:", n);
+                    for (int i = 0; i < SHADE_FIELDS; i++) std::printf(" %08x", unsigned(got[i]));
+                    std::printf("\n    the model:                              ");
+                    for (int i = 0; n < records.size() && i < SHADE_FIELDS; i++) std::printf(" %08x", records[n].shade[size_t(i)]);
+                    std::printf("\n");
+                }
+            }
+            tick();
+        }
+    }
+
     void write(uint8_t addr, uint32_t value) {
         dut->bus_valid = 1;
         dut->bus_write = 1;
@@ -88,15 +138,37 @@ struct Bench {
 };
 
 bool run(Bench& b, const std::string& name, unsigned seed, const std::string& out_dir) {
-    const Scene* scene = find_scene(name);
+    // "odd" is the mesh with what no scene has: two of every five triangles culled by a material of their own
+    // (one by each sign of the area), every seventh list entry translucent, and three entries at the end of
+    // the last tile's list that name no triangle.
+    bool odd = name == "odd";
+    const Scene* scene = find_scene(odd ? "mesh" : name);
     if (!scene) {
         std::printf("no scene %s\n", name.c_str());
         return false;
     }
     World world;
-    std::vector<Record> pb = scene->make(seed, world);
-    Stats stats;
-    Frame want = render(pb, world, &stats);
+    SourceLog log;
+    log_sources(&log);
+    std::vector<Record> made = scene->make(seed, world);
+    log_sources(nullptr);
+    size_t made_triangles = made.size();
+    IndexedScene indexed = build_indexed_scene(made, world, log);
+    uint32_t passed_over = 0;
+    if (odd) {
+        IndexedFrame& f = indexed.frame;
+        IndexedMaterial m = f.materials[0];
+        m.cull = CULL_NEGATIVE, f.materials.push_back(m);
+        m.cull = CULL_POSITIVE, f.materials.push_back(m);
+        for (size_t n = 0; n < f.triangles.size(); n++)
+            if (n % 5 == 1 || n % 5 == 2) f.triangles[n].material = uint8_t(n % 5);
+        for (size_t i = 0; i < f.entries.size(); i += 7) f.entries[i] |= ENTRY_TRANSLUCENT;
+        for (uint16_t n : {uint16_t(f.triangles.size()), uint16_t(0xFFF), uint16_t(f.triangles.size() + 1)}) {
+            f.entries.push_back(n);
+            f.offset[TILES]++;
+            passed_over++;
+        }
+    }
 
     // The memory, from outside.
     if (world.mem.size() > FB_BASE) {
@@ -105,22 +177,14 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     }
     auto& mem = b.mem();
     for (size_t a = 0; a < world.mem.size(); a++) mem[a] = world.mem[a];
-    auto records = [&](const std::vector<Record>& list) {
-        for (size_t n = 0; n < list.size(); n++) {
-            for (int i = 0; i < 16; i++) {
-                mem[GEOM_BASE + 32 * n + 2 * i] = uint16_t(list[n].geom[i]);
-                mem[GEOM_BASE + 32 * n + 2 * i + 1] = uint16_t(list[n].geom[i] >> 16);
-            }
-            for (int i = 0; i < 32; i++) {
-                mem[SHADE_BASE + 64 * n + 2 * i] = uint16_t(list[n].shade[i]);
-                mem[SHADE_BASE + 64 * n + 2 * i + 1] = uint16_t(list[n].shade[i] >> 16);
-            }
-        }
-        b.write(0x04, uint32_t(list.size()));
+    // A frame's words into the memory; the records as the board is to set them up, and the lists as the passes
+    // take them, are handed back for the model.
+    auto load = [&](const IndexedFrame& frame, Lists& lists) {
+        std::vector<uint16_t> words = frame.pack();
+        for (size_t a = 0; a < words.size(); a++) mem[FRAME_BASE + a] = words[a];
+        return board_records(frame, &lists);
     };
-    b.write(0x08, GEOM_BASE);
-    b.write(0x0C, SHADE_BASE);
-    b.write(0x10, LIST_BASE);
+    b.write(0x08, FRAME_BASE);
     b.write(0x18, world.background);
     b.write(0x1C, world.fog_colour);
     for (unsigned i = 0; i < 64; i++) b.write(0x20, i << 8 | world.fog[i]);
@@ -128,20 +192,20 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     // The render-to-texture passes before the frame: each a frame of its own
     // for the hardware, and the texture in the memory must then be the model's.
     World drawn = world;
+    drawn.before.clear();
     bool passes_ok = true;
     uint64_t pass_clocks = 0;
     for (size_t k = 0; k < world.before.size(); k++) {
-        const Pass& pass = world.before[k];
+        const IndexedPass& pass = indexed.before[k];
         Stats ps;
-        draw_into(pass.records, drawn, pass.target, &ps);
-        records(pass.records);
+        Lists pass_lists;
+        std::vector<Record> pass_records = load(pass.frame, pass_lists);
+        draw_into(pass_records, drawn, pass.target, &ps, &pass_lists);
         b.write(0x14, pass.target.base);
         b.write(0x44, 0x100 | uint32_t(pass.target.nv) << 4 | uint32_t(pass.target.nu));
-        uint32_t q0 = b.read(0x34), r0 = b.read(0x38);
+        uint32_t q0 = b.read(0x34), r0 = b.read(0x38), p0 = b.read(0x30);
         b.write(0x00, 3);
-        uint64_t limit = b.clock + 2'000'000;
-        b.tick();
-        while (b.dut->busy && b.clock < limit) b.tick();
+        b.draw(b.clock + 2'000'000, pass_records);
         if (b.dut->busy) {
             std::printf("%s: pass %zu did not finish\n", name.c_str(), k);
             return false;
@@ -155,7 +219,7 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
             if (wrong++ < 4) std::printf("    word %zu: %04x, the model %04x\n", a, unsigned(mem[pass.target.base + a]), unsigned(drawn.mem[pass.target.base + a]));
         }
         uint32_t q = b.read(0x34) - q0, r = b.read(0x38) - r0;
-        if (wrong || q != ps.hsr.quads || r != ps.shade.hw_fetches || b.read(0x30)) {
+        if (wrong || q != ps.hsr.quads || r != ps.shade.hw_fetches || b.read(0x30) != p0) {
             std::printf("%s: pass %zu into the texture at %06x, %d x %d: %ld of %zu words differ; quads %u (the model %llu), "
                         "shading records %u (the model %llu)\n", name.c_str(), k, pass.target.base, 1 << pass.target.nu,
                         1 << pass.target.nv, wrong, words, q, (unsigned long long)ps.hsr.quads, r, (unsigned long long)ps.shade.hw_fetches);
@@ -165,24 +229,28 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     // (Nothing else of the memory may have changed: the textures are compared whole.)
     for (size_t a = 0; a < world.mem.size(); a++) passes_ok &= mem[a] == drawn.mem[a];
     b.write(0x44, 0);
-    records(pb);
+    Lists lists;
+    std::vector<Record> pb = load(indexed.frame, lists);
+    Stats stats;
+    Frame want = render(pb, drawn, &stats, &lists);
     for (int y = 0; y < SCREEN_H; y++)
         for (int x = 0; x < SCREEN_W; x++) mem[FB_BASE + STRIDE * y + x] = 0xDEAD;   // no colour of any scene's
 
     b.write(0x14, FB_BASE);
-    uint32_t quads0 = b.read(0x34), records0 = b.read(0x38);
+    uint32_t quads0 = b.read(0x34), records0 = b.read(0x38), passed0 = b.read(0x30);
     b.write(0x00, 3);   // draw, and forget the textures of the scene before
-    uint64_t limit = b.clock + 8'000'000;
-    b.tick();
-    while (b.dut->busy && b.clock < limit) b.tick();
+    long setups0 = b.setups, wrong0 = b.wrong_setups, shade0 = b.shade_setups;
+    long hsr0 = b.hsr_clocks, shading0 = b.shade_clocks, waiting0 = b.waiting_clocks;
+    b.draw(b.clock + 8'000'000, pb);
     if (b.dut->busy) {
         std::printf("%s: the frame did not finish\n", name.c_str());
         auto* r = b.dut->rootp;
         #define RN(x) unsigned(r->tb_render__DOT__u_render__DOT__##x)
-        std::printf("  state %u tile %u; written %u; feeder: a %u t %u r %u m %u s %u px %u ready %u fetch %u miss %u; pipe on the way %u; "
+        std::printf("  state %u tile %u; written %u; feeder: a %u t %u w %u ok %u r %u m %u s %u px %u ready %u fill %u todo %u span %u; pipe on the way %u; "
                     "cache busy %u, asks %u; hsr busy %u\n", RN(state), RN(tile), RN(written), RN(u_shade__DOT__a_valid),
-                    RN(u_shade__DOT__t_valid), RN(u_shade__DOT__r_valid), RN(u_shade__DOT__m_valid), RN(u_shade__DOT__s_valid),
-                    RN(px_valid), RN(px_ready), RN(u_shade__DOT__fstate), RN(u_shade__DOT__miss), RN(u_pipe__DOT__on_the_way),
+                    RN(u_shade__DOT__t_valid), RN(u_shade__DOT__w_valid), RN(u_shade__DOT__w_ok), RN(u_shade__DOT__r_valid),
+                    RN(u_shade__DOT__m_valid), RN(u_shade__DOT__s_valid), RN(px_valid), RN(px_ready), RN(u_shade__DOT__fill),
+                    RN(u_shade__DOT__todo), RN(u_shade__DOT__span), RN(u_pipe__DOT__on_the_way),
                     RN(cache_busy), RN(tex_req_valid), RN(hsr_busy));
         return false;
     }
@@ -210,10 +278,14 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
         }
     }
 
-    uint32_t clocks = b.read(0x24), bin = b.read(0x28), worst = b.read(0x2C), dropped = b.read(0x30);
+    uint32_t clocks = b.read(0x24), bin = b.read(0x28), worst = b.read(0x2C), dropped = b.read(0x30) - passed0;
+    uint32_t entries = indexed.frame.offset[TILES];
     uint32_t quads = b.read(0x34) - quads0, fetched = b.read(0x38) - records0, blocks = b.read(0x3C);   // counted from the forgetting
     uint32_t over = b.read(0x40);
-    std::printf("%s (seed %u): %zu triangles; %s", name.c_str(), seed, pb.size(), differ ? "DIFFERS" : "the model's image");
+    std::printf("%s (seed %u): %zu triangles", name.c_str(), seed, pb.size());
+    if (pb.size() != made_triangles) std::printf(" of %zu (the first that fit)", made_triangles);
+    std::printf(", %zu vertices, %u list entries, %zu words; %s", indexed.frame.vertices.size(), entries, indexed.frame.words(),
+                differ ? "DIFFERS" : "the model's image");
     if (differ) std::printf(": %ld pixels, the first at %d,%d (%04x, the model %04x)", differ, first_x, first_y,
                             got[size_t(first_y * SCREEN_W + first_x)], want[size_t(first_y * SCREEN_W + first_x)]);
     if (differ) {
@@ -228,18 +300,22 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
             uint32_t value[Record::PLANES];
             for (int i = 0; i < Record::PLANES; i++) value[i] = r.shade[3 * i] + r.shade[3 * i + 1] * uint32_t(x) + r.shade[3 * i + 2] * uint32_t(y);
             int d = int((r.z0() + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
-            std::printf("\n    triangle %zu covers it: depth %d, colour %04x", n, d, shade_pixel(r, value, d, x, y, world));
+            std::printf("\n    triangle %zu covers it: depth %d, colour %04x", n, d, shade_pixel(r, value, d, x, y, drawn));
         }
     }
-    std::printf("\n  clocks %u (%.1f frames a second at 83.3 MHz, %.1f at 100): Pass 1 %u, a tile %.0f on average, %u the longest, %u of 300 over 5,600\n",
+    std::printf("\n  clocks %u (%.1f frames a second at 83.3 MHz, %.1f at 100): the load %u, a tile %.0f on average, %u the longest, %u of 300 over 5,600\n",
                 clocks, 5e8 / 6 / clocks, 1e8 / clocks, bin, (clocks - bin) / 300.0, worst, over);
-    std::printf("  quads %u (the model %llu), shading records fetched %u (the model %llu), texture blocks %u, list entries dropped %u\n", quads,
-                (unsigned long long)stats.hsr.quads, fetched, (unsigned long long)stats.shade.hw_fetches, blocks, dropped);
+    std::printf("  quads %u (the model %llu), shading set-ups %u (the model %llu), texture blocks %u, list entries passed over %u (should be %u)\n", quads,
+                (unsigned long long)stats.hsr.quads, fetched, (unsigned long long)stats.shade.hw_fetches, blocks, dropped, passed_over);
+    std::printf("  triangles set up %ld for Pass 2A, %ld for Pass 2B; %ld not as the model has them\n", b.setups - setups0,
+                b.shade_setups - shade0, b.wrong_setups - wrong0);
+    std::printf("  Pass 2A %ld clocks, Pass 2B %ld, of them %ld with a pixel waiting for a set-up\n", b.hsr_clocks - hsr0,
+                b.shade_clocks - shading0, b.waiting_clocks - waiting0);
     std::fflush(stdout);
     if (!world.before.empty())
         std::printf("  before it %zu passes into textures: %llu clocks; %s\n", world.before.size(), (unsigned long long)pass_clocks,
                     passes_ok ? "the textures are the model's" : "NOT the model's");
-    bool ok = !differ && passes_ok && quads == stats.hsr.quads && fetched == stats.shade.hw_fetches && dropped == 0;
+    bool ok = !differ && passes_ok && quads == stats.hsr.quads && fetched == stats.shade.hw_fetches && dropped == passed_over && b.wrong_setups == wrong0;
     if (b.dut->model_errors) {
         std::printf("  the SDRAM model counted %u broken rules\n", b.dut->model_errors);
         ok = false;

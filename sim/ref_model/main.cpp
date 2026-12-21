@@ -12,15 +12,19 @@
 //                                        FIRST, FIRST + 1, ...: for hostlink.py play
 //   pvr_ref test [VECTORS]               the model's own checks (test.cpp); VECTORS is
 //                                        golden/pixel_vectors.txt, found by itself from the repository's top
+#include <sstream>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <numeric>
+#include <set>
 #include <string>
 
+#include "indexed.hpp"
 #include "pipeline.hpp"
 #include "scenes.hpp"
+#include "setup.hpp"
 
 int run_tests(const std::string& golden);
 
@@ -106,66 +110,171 @@ int run(const Scene& scene, unsigned seed, const std::string& out) {
     return same ? 0 : 1;
 }
 
+// The scene as a frame of vertices, triangles and lists (indexed.hpp), set up as the board is to: what it costs,
+// and how far its image is from the one drawn from the PC's records.
+int run_indexed(const Scene& scene, unsigned seed, const std::string& out) {
+    World world;
+    SourceLog log;
+    log_sources(&log);
+    auto pb = scene.make(seed, world);
+    log_sources(nullptr);
+    Stats old_stats;
+    Frame old_image = render(pb, world, &old_stats);
+
+    IndexedFrame frame = build_indexed(pb, log);
+    IndexedFrame boxes = build_indexed(pb, log, {.exact = false, .by_tile = true});
+    IndexedFrame as_given = build_indexed(pb, log, {.exact = true, .by_tile = false});
+    IndexedStats s, s_boxes, s_given;
+    Frame image = render_indexed(frame, world, &s, &pb);
+    std::set<std::array<int, 3>> positions;
+    for (const IndexedVertex& v : frame.vertices) positions.insert({v.x, v.y, v.z});
+    bool same = image == render_indexed(boxes, world, &s_boxes) && image == render_indexed(as_given, world, &s_given);
+
+    std::printf("%s (seed %u), indexed\n", scene.name.c_str(), seed);
+    std::printf("  triangles %zu, vertices %zu (%.2f a triangle; %zu different positions), materials %zu%s\n", frame.triangles.size(),
+                frame.vertices.size(), double(frame.vertices.size()) / double(frame.triangles.size()), positions.size(),
+                frame.materials.size(),
+                frame.fits() ? "" : "  BEYOND THE FORMAT'S LIMITS");
+    std::printf("  the frame: %zu words (%zu bytes); as records: %zu bytes read by the passes\n", frame.words(), 2 * frame.words(),
+                pb.size() * size_t(4 * (HSR_FIELDS + SHADE_FIELDS)));
+    std::printf("  list entries: %llu by bounding box, %llu by the edge functions (%.1f%% fewer), %.2f a triangle\n",
+                (unsigned long long)s_boxes.entries, (unsigned long long)s.entries,
+                100.0 * double(s_boxes.entries - s.entries) / double(s_boxes.entries), double(s.entries) / double(frame.triangles.size()));
+    std::printf("  quads visited: %llu by bounding box, %llu by the edge functions\n", (unsigned long long)s_boxes.passes.hsr.quads,
+                (unsigned long long)s.passes.hsr.quads);
+    print_spread("list entries a tile", s.passes.list_length);
+    std::printf("  shading set-ups %llu (%.1f a tile); their vertices: %llu looked up, %llu different in a tile summed over the tiles, "
+                "%llu different in the frame\n",
+                (unsigned long long)s.shade_setups, double(s.shade_setups) / TILES, (unsigned long long)(3 * s.shade_setups),
+                (unsigned long long)s.visible_vertices, (unsigned long long)s.vertices_used);
+    std::printf("  vertex cache, attribute words fetched a frame (6 a vertex), vertices numbered by tile | as submitted:\n");
+    for (size_t k = 0; k < s.caches.size(); k++)
+        std::printf("    %3d lines of %d: %7llu | %7llu%s", s.caches[k].sets, s.caches[k].line,
+                    (unsigned long long)(s.caches[k].lines_fetched * uint64_t(s.caches[k].line * ATTRIBUTE_WORDS)),
+                    (unsigned long long)(s_given.caches[k].lines_fetched * uint64_t(s_given.caches[k].line * ATTRIBUTE_WORDS)),
+                    k % 3 == 2 ? "\n" : "");
+    std::printf("  planes at the other two vertices: depth off by %.3f units at most, %.4f on average",
+                s.depth_error_max, s.depth_errors ? s.depth_error_sum / double(s.depth_errors) : 0.0);
+    if (s.texel_errors)
+        std::printf("; texture coordinates by %.4f texels at most, %.5f on average", s.texel_error_max,
+                    s.texel_error_sum / double(s.texel_errors));
+    std::printf("\n");
+    if (s.lods)
+        std::printf("  MIP level at a triangle's middle against the PC's: off by %d sixteenths of a level at most, %.2f on average\n", s.lod_off_max,
+                    s.lod_off_sum / double(s.lods));
+
+    long differ = 0, more = 0;
+    for (size_t i = 0; i < image.size(); i++) {
+        if (image[i] == old_image[i]) continue;
+        differ++;
+        int dr = std::abs((image[i] >> 11) - (old_image[i] >> 11)), dg = std::abs((image[i] >> 5 & 63) - (old_image[i] >> 5 & 63)),
+            db = std::abs((image[i] & 31) - (old_image[i] & 31));
+        more += dr > 1 || dg > 1 || db > 1;
+    }
+    std::printf("  against the image from records: %ld pixels differ (%.2f%%), %ld of them by more than one step of a channel\n",
+                differ, 100.0 * double(differ) / double(image.size()), more);
+    std::printf("  bounding-box lists and vertices as submitted: %s\n", same ? "same image" : "DIFFERENT IMAGES");
+    if (!out.empty()) write_ppm(out, image);
+    return same ? 0 : 1;
+}
+
+// A frame for the board (sim/ref_model/indexed.hpp): u32 words of the frame, u32 triangles, the frame's
+// words. The records as the board sets them up and the lists as it takes them are handed back for the model.
+template <class U32, class U16>
+std::vector<Record> put_frame(const IndexedFrame& frame, Lists& lists, U32&& u32, U16&& u16) {
+    std::vector<uint16_t> words = frame.pack();
+    std::vector<Record> list = board_records(frame, &lists);
+    u32(uint32_t(words.size())), u32(uint32_t(list.size()));
+    for (uint16_t w : words) u16(w);
+    return list;
+}
+
+// A scene's frame as the board takes it: its triangles cut to those that fit.
+IndexedScene indexed_scene(const Scene& scene, unsigned seed, World& world, std::vector<Record>& pb) {
+    SourceLog log;
+    log_sources(&log);
+    pb = scene.make(seed, world);
+    log_sources(nullptr);
+    size_t made = pb.size();
+    IndexedScene indexed = build_indexed_scene(pb, world, log);
+    if (pb.size() != made)
+        std::printf("%s (seed %u): %zu triangles of %zu, the first that fit a frame\n", scene.name.c_str(), seed, pb.size(), made);
+    return indexed;
+}
+
 // The scene for the board. All numbers little-endian:
-//   "PVRS", u32 version (2)
-//   u32 triangles, background, fog colour, quads, shading records fetched, texture words,
+//   "PVRS", u32 version (4)
+//   u32 background, fog colour, quads, triangles set up for shading, texture words,
 //       passes into textures before the frame
 //   64 bytes: the fog table
 //   u16 x texture words: memory from word 0
-//   u16 x 32 a triangle: geometry records;  u16 x 64 a triangle: shading records
+//   the frame (put_frame above)
 //   u16 x 640 x 480: the image
-//   for each pass: u32 the texture's address, log2 of its width, of its height, triangles,
-//                  quads, shading records fetched; then its records as above
+//   for each pass: u32 the texture's address, log2 of its width, of its height,
+//                  quads, triangles set up for shading; then its frame as above
 //   u16 x texture words: the memory from word 0 after the passes
 int export_scene(const Scene& scene, unsigned seed, const std::string& path) {
     World world;
-    auto pb = scene.make(seed, world);
-    Stats s;
-    Frame frame = render(pb, world, &s);
+    std::vector<Record> made;
+    IndexedScene indexed = indexed_scene(scene, seed, world, made);
     std::ofstream out(path, std::ios::binary);
     auto u32 = [&](uint32_t v) { out.put(char(v)).put(char(v >> 8)).put(char(v >> 16)).put(char(v >> 24)); };
     auto u16 = [&](uint32_t v) { out.put(char(v)).put(char(v >> 8)); };
+
+    // The passes first, for the model: the frame's image is drawn with the textures they leave.
+    World drawn = world;
+    drawn.before.clear();
+    std::ostringstream passes;
+    {
+        auto p32 = [&](uint32_t v) { passes.put(char(v)).put(char(v >> 8)).put(char(v >> 16)).put(char(v >> 24)); };
+        for (const IndexedPass& pass : indexed.before) {
+            // The counters are known only once the pass is drawn: its frame goes into a buffer of its own.
+            std::ostringstream body;
+            auto b32 = [&](uint32_t v) { body.put(char(v)).put(char(v >> 8)).put(char(v >> 16)).put(char(v >> 24)); };
+            auto b16 = [&](uint32_t v) { body.put(char(v)).put(char(v >> 8)); };
+            Lists lists;
+            std::vector<Record> records = put_frame(pass.frame, lists, b32, b16);
+            Stats ps;
+            draw_into(records, drawn, pass.target, &ps, &lists);
+            p32(pass.target.base), p32(uint32_t(pass.target.nu)), p32(uint32_t(pass.target.nv));
+            p32(uint32_t(ps.hsr.quads)), p32(uint32_t(ps.shade.hw_fetches));
+            passes << body.str();
+        }
+    }
+    std::ostringstream body;
+    auto b32 = [&](uint32_t v) { body.put(char(v)).put(char(v >> 8)).put(char(v >> 16)).put(char(v >> 24)); };
+    auto b16 = [&](uint32_t v) { body.put(char(v)).put(char(v >> 8)); };
+    Lists lists;
+    std::vector<Record> pb = put_frame(indexed.frame, lists, b32, b16);
+    Stats s;
+    Frame frame = render(pb, drawn, &s, &lists);
+
     out << "PVRS";
-    u32(2);
-    u32(uint32_t(pb.size()));
+    u32(4);
     u32(world.background);
     u32(world.fog_colour);
     u32(uint32_t(s.hsr.quads));
     u32(uint32_t(s.shade.hw_fetches));
     u32(uint32_t(world.mem.size()));
-    u32(uint32_t(world.before.size()));
+    u32(uint32_t(indexed.before.size()));
     for (int i = 0; i < 64; i++) out.put(char(world.fog[i]));
     for (uint16_t w : world.mem) u16(w);
-    auto records = [&](const std::vector<Record>& list) {
-        for (const Record& r : list)
-            for (int i = 0; i < 16; i++) u16(r.geom[i]), u16(r.geom[i] >> 16);
-        for (const Record& r : list)
-            for (int i = 0; i < 32; i++) u16(r.shade[i]), u16(r.shade[i] >> 16);
-    };
-    records(pb);
+    out << body.str();
     for (uint16_t c : frame) u16(c);
-    World drawn = world;
-    for (const Pass& pass : world.before) {
-        Stats ps;
-        draw_into(pass.records, drawn, pass.target, &ps);
-        u32(pass.target.base), u32(uint32_t(pass.target.nu)), u32(uint32_t(pass.target.nv)), u32(uint32_t(pass.records.size()));
-        u32(uint32_t(ps.hsr.quads)), u32(uint32_t(ps.shade.hw_fetches));
-        records(pass.records);
-    }
+    out << passes.str();
     for (size_t a = 0; a < world.mem.size(); a++) u16(drawn.mem[a]);
-    std::printf("%s (seed %u): %zu triangles, %zu texture words, to %s\n", scene.name.c_str(), seed, pb.size(),
-                world.mem.size(), path.c_str());
+    std::printf("%s (seed %u): %zu triangles, %zu vertices, %zu words of frame, %zu texture words, to %s\n", scene.name.c_str(), seed,
+                pb.size(), indexed.frame.vertices.size(), indexed.frame.words(), world.mem.size(), path.c_str());
     return out ? 0 : 1;
 }
 
 // Frames of a moving scene for the board, to be put into its memory all at
 // once. All numbers little-endian:
-//   "PVRM", u32 version (1)
+//   "PVRM", u32 version (3)
 //   u32 frames, background, fog colour, texture words
 //   64 bytes: the fog table
 //   u16 x texture words (the same for every frame)
-//   for each frame: u32 triangles, quads, shading records fetched;
-//                   u16 x 32 a triangle: geometry records;  u16 x 64 a triangle: shading records
+//   for each frame: u32 quads, triangles set up for shading; the frame (put_frame above)
 //   u16 x 640 x 480, twice: the first frame's image and the last's
 int export_frames(const Scene& scene, unsigned first, unsigned count, const std::string& path) {
     std::ofstream out(path, std::ios::binary);
@@ -173,14 +282,19 @@ int export_frames(const Scene& scene, unsigned first, unsigned count, const std:
     auto u16 = [&](uint32_t v) { out.put(char(v)).put(char(v >> 8)); };
     World world0;
     Frame first_image, last_image;
-    size_t triangles = 0;
+    size_t triangles = 0, words = 0;
     for (unsigned n = 0; n < count; n++) {
         World world;
-        auto pb = scene.make(first + n, world);
+        std::vector<Record> made;
+        IndexedScene indexed = indexed_scene(scene, first + n, world, made);
+        if (!indexed.before.empty()) {
+            std::fprintf(stderr, "frames: frame %u has passes into textures\n", n);
+            return 1;
+        }
         if (n == 0) {
             world0 = world;
             out << "PVRM";
-            u32(1), u32(count), u32(world.background), u32(world.fog_colour), u32(uint32_t(world.mem.size()));
+            u32(3), u32(count), u32(world.background), u32(world.fog_colour), u32(uint32_t(world.mem.size()));
             for (int i = 0; i < 64; i++) out.put(char(world.fog[i]));
             for (uint16_t w : world.mem) u16(w);
         } else if (world.mem != world0.mem || world.fog != world0.fog || world.background != world0.background ||
@@ -188,21 +302,24 @@ int export_frames(const Scene& scene, unsigned first, unsigned count, const std:
             std::fprintf(stderr, "frames: frame %u has other textures or fog than the first\n", n);
             return 1;
         }
+        std::ostringstream body;
+        auto b32 = [&](uint32_t v) { body.put(char(v)).put(char(v >> 8)).put(char(v >> 16)).put(char(v >> 24)); };
+        auto b16 = [&](uint32_t v) { body.put(char(v)).put(char(v >> 8)); };
+        Lists lists;
+        std::vector<Record> pb = put_frame(indexed.frame, lists, b32, b16);
         Stats s;
-        Frame frame = render(pb, world, &s);
+        Frame frame = render(pb, world, &s, &lists);
         if (n == 0) first_image = frame;
         if (n == count - 1) last_image = frame;
-        u32(uint32_t(pb.size())), u32(uint32_t(s.hsr.quads)), u32(uint32_t(s.shade.hw_fetches));
-        for (const Record& r : pb)
-            for (int i = 0; i < 16; i++) u16(r.geom[i]), u16(r.geom[i] >> 16);
-        for (const Record& r : pb)
-            for (int i = 0; i < 32; i++) u16(r.shade[i]), u16(r.shade[i] >> 16);
+        u32(uint32_t(s.hsr.quads)), u32(uint32_t(s.shade.hw_fetches));
+        out << body.str();
         triangles += pb.size();
+        words += indexed.frame.words();
     }
     for (uint16_t c : first_image) u16(c);
     for (uint16_t c : last_image) u16(c);
-    std::printf("%s: %u frames from %u, %.1f triangles a frame, %zu texture words, to %s\n", scene.name.c_str(), count, first,
-                double(triangles) / count, world0.mem.size(), path.c_str());
+    std::printf("%s: %u frames from %u, %.1f triangles and %.0f words of frame a frame, %zu texture words, to %s\n", scene.name.c_str(),
+                count, first, double(triangles) / count, double(words) / count, world0.mem.size(), path.c_str());
     return out ? 0 : 1;
 }
 
@@ -238,7 +355,7 @@ int main(int argc, char** argv) {
         }
         return export_scene(*scene, seed, out);
     }
-    if (cmd == "run" && argc > 2) {
+    if ((cmd == "run" || cmd == "indexed") && argc > 2) {
         unsigned seed = 1;
         std::string out;
         for (int i = 3; i + 1 < argc; i += 2) {
@@ -248,13 +365,13 @@ int main(int argc, char** argv) {
         }
         int failed = 0;
         for (const auto& s : scenes())
-            if (s.name == argv[2] || std::string(argv[2]) == "all") failed |= run(s, seed, out);
+            if (s.name == argv[2] || std::string(argv[2]) == "all") failed |= cmd == "run" ? run(s, seed, out) : run_indexed(s, seed, out);
         if (std::string(argv[2]) != "all" && !find_scene(argv[2])) {
             std::fprintf(stderr, "no scene '%s' (pvr_ref list)\n", argv[2]);
             return 2;
         }
         return failed;
     }
-    std::fprintf(stderr, "usage: pvr_ref list | run SCENE|all [-s SEED] [-o FILE.ppm] | export SCENE [-s SEED] -o FILE | frames SCENE FIRST COUNT -o FILE | test\n");
+    std::fprintf(stderr, "usage: pvr_ref list | run SCENE|all [-s SEED] [-o FILE.ppm] | indexed SCENE|all [-s SEED] [-o FILE.ppm] | export SCENE [-s SEED] -o FILE | frames SCENE FIRST COUNT -o FILE | test\n");
     return 2;
 }

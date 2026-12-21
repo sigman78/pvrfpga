@@ -15,15 +15,21 @@ SDRAM, fog, dithering. That is reached and checked on the board (table below).
 
 | Pass | Module | What it does | Speed | Where the data is |
 | --- | --- | --- | --- | --- |
-| 1, binner | `tile_binner` | for each triangle, appends its number to the list of every tile its bounding box touches | per triangle | records and lists in SDRAM |
+| load | `tile_load` | copies the frame's vertices, triangles, materials and tile lists into block RAM (the PC has sorted the triangles into the tiles) | a word a clock, 40,000 to 50,000 clocks for a full frame | the frame in SDRAM, its copy in block RAM |
+| set-up | `tile_setup` | for each entry of a tile's list: culling, bounding box, edge functions and depth plane from the triangle's three vertices | 41 clocks a triangle, one reciprocal | block RAM |
 | 2A, hidden surfaces | `tile_hsr` | for one tile: clears depth and tag, walks the list in 2x2 quads, keeps for each pixel the nearest depth and its triangle's tag | 4 pixels a clock, adders only | depth and tag in block RAM, four memories by {x[0], y[0]} |
-| 2B, shading | `tile_shade`, `shade_pipe` | colours each of the 1,024 pixels from the triangle its tag names: perspective, texture, Gouraud, fog, dither | 1 pixel a clock | colour in block RAM; textures through a cache from SDRAM |
+| shading set-up | `tile_attr` | for each triangle with a visible pixel: the planes of red, green, blue, S, T, Q from its three vertices, and the MIP word | 44 clocks a triangle without a texture, 70 with; one reciprocal | block RAM |
+| 2B, shading | `tile_shade`, `shade_pipe` | reads the tags up to 64 pixels ahead so that a triangle is set up before its first pixel is due; colours each of the 1,024 pixels from its triangle's planes: perspective, texture, Gouraud, fog, dither | 1 pixel a clock | colour in block RAM; textures through a cache from SDRAM |
 | 2C, flush | `tile_render` | writes the finished tile to the framebuffer, 32 runs of 32 words, while the next tile is in 2A | 1 word a clock | SDRAM |
 
-300 tiles a frame. The PC does transform, clipping and triangle set-up and writes two records
-a triangle, up to 4,095 triangles a frame: the geometry record, 64 bytes for Pass 2A (edges,
-depth plane, bounding box), and the shading record, 128 bytes for Pass 2B (colour, S, T, Q,
-modes, texture). `sim/ref_model/format.hpp` has the formats; the header of `rtl/tile/tile_render.sv` has the memory map and the registers.
+300 tiles a frame. The PC does transform, clipping and the sorting into tiles, and writes a
+frame of shared vertices, triangles that name them, materials and tile lists, up to 4,095
+triangles and 4,096 vertices (`sim/ref_model/indexed.hpp`). The board sets every triangle
+up from it, geometry and shading, and of the SDRAM the passes read only textures. What a
+set-up gives is still called a record: `sim/ref_model/format.hpp` says what is in one, and
+the model's `board_setup` is the arithmetic the hardware has, bit for bit.
+The header of `rtl/tile/tile_render.sv` has the memory map and the registers; the order of
+the remaining steps is in `goal-10k-tri.md`.
 
 What is drawn is defined by the C++20 reference model in `sim/ref_model/` (`pvr_ref`). The
 hardware is held to it frame for frame, in every pixel and counter, by the Verilator bench
@@ -48,13 +54,15 @@ The block diagram is in `README.md` beside this file.
    modules are in cocotb.
 5. **Both passes decide coverage with the same edge functions on the same grid**, so a tag
    never names a triangle that does not cover its pixel.
-6. **Two records a triangle.** Pass 2A reads only what it needs, and Pass 2B reads only the
-   triangles that are visible: about 40% of the list entries in scenes with overdraw.
-7. **Shading scans the tags with a small cache of shading records** (16 entries), not by
+6. **Two set-ups a triangle.** Pass 2A sets up only what it needs (edges, depth), and
+   Pass 2B sets up colour and texture only for the triangles that are visible: about 40%
+   of the list entries in scenes with overdraw.
+7. **Shading scans the tags and keeps the last 16 triangles' planes**, not by
    walking the visible triangles again: 1,100 to 1,314 clocks a tile against 1,730 to 7,382,
-   counted in the model (`hist/2026-12-20-colour-per-vertex.md`).
-8. **Tile lists have a fixed length** (`LIST_BITS`, 512 entries); a triangle that finds a list
-   full is left out of that tile and counted.
+   counted in the model (`hist/2026-12-20-colour-per-vertex.md`). The scan looks ahead, so a
+   set-up is mostly over when its first pixel comes (`hist/2026-12-21-shading-set-up-on-the-board.md`).
+8. **Tile lists are as long as they need to be**, 16,384 entries for the frame; the PC
+   makes them and knows before it sends whether they fit.
 9. **Depth is 16 bits, linear on the screen, smaller is nearer**, as in the sibling.
 10. **The per-pixel arithmetic is the sibling's, word for word** (`rtl/shade/`, `pixel.hpp`),
     held to the sibling's model by 10,786 recorded cases (`scripts/pixel_vectors.py`).
@@ -74,7 +82,7 @@ The block diagram is in `README.md` beside this file.
 | fog, table of 64 (bit 9) | the same | `town`, `demo` |
 | render to texture, its MIP levels drawn from it (bit 8) | register TARGET, passes | `live` |
 | its demo: 320x240, 59.5 frames a second | 640x480, 59.5 frames a second | on the board, 3,600 frames |
-| vertices or values worked out in the FPGA (bits 11, 12) | not here: records come from the PC, a frame's worth at a time | set aside by the user |
+| vertices or values worked out in the FPGA (bits 11, 12) | always: a frame is vertices, and the board sets up edges, depth, colour, texture and MIP word | every scene; each set-up compared with the model's word for word |
 | 2D fills, outlines, copies (`rtl/blit/`) | not here: not the rasteriser | - |
 
 
@@ -83,7 +91,7 @@ The block diagram is in `README.md` beside this file.
 | What | Notes |
 | --- | --- |
 | Translucent triangles | Drawn as opaque now. To do: a second list a tile, drawn in order over the shaded tile in block RAM |
-| How 4,095 triangles a frame reach the board | The 3 Mbaud UART carries 78 triangles of 64 bytes in a 60th of a second, so moving scenes are loaded whole and played from the board's memory. Ways out: vertices sent and set up in the FPGA (the sibling's `rast_setup`, 148 clocks a triangle, wants a faster one), the ESP32 over SPI, a soft processor |
+| How 4,095 triangles a frame reach the board | The 3 Mbaud UART carries 5,000 bytes in a 60th of a second: about 100 triangles as vertices and lists, so larger moving scenes are loaded whole and played from the board's memory. Ways out: the ESP32 over SPI, a soft processor |
 | Double buffering: front and back buffer swapped at vsync by the hardware | The PC swaps now |
 | 100 MHz with the renderer in | Decision 1 |
 | How Pass 2A walks a triangle | Over the bounding box a quad visited holds 1.0 to 1.7 pixels of the triangle, not 4. To try: first and last quad of a row from the edges; 8x8 blocks rejected whole; fewer words fetched a triangle and tile |

@@ -1,11 +1,11 @@
 # Submitting graphics: architecture, command stream, Python API
 
 How a frame gets from a program on the PC to the tile renderer. In one sentence: the PC does
-transform, clipping and triangle set-up, writes the result into the SDRAM as a parameter
-buffer, sets a handful of registers and starts the frame; the board does everything from
-binning on.
+transform, clipping and the sorting into tiles, writes vertices, triangles and tile lists
+into the SDRAM, sets a handful of registers and starts the frame; the board does everything
+from triangle set-up on.
 
-The design and its state are in `plan.md`; the record formats in `sim/ref_model/format.hpp`;
+The design and its state are in `plan.md`; the frame's format in `sim/ref_model/indexed.hpp`;
 the register tables at the top of the RTL files named below.
 
 ## Architecture
@@ -43,22 +43,43 @@ the PC chooses and tells the renderer by register:
 
 | Data | Size | Register | Written by |
 | --- | --- | --- | --- |
-| Geometry records: bounding box, three edge functions, depth plane | 32 words a triangle, at `GEOM_BASE + 32 n` | `GEOM_BASE` | PC |
-| Shading records: colour, S, T, Q planes, modes, texture | 64 words a triangle, at `SHADE_BASE + 64 n` | `SHADE_BASE` | PC |
-| Textures: RGB565 texels in Morton order, MIP levels behind level 0 | at a multiple of 64 words; the address is in each shading record | - | PC, or the renderer (render to texture) |
-| Tile lists: triangle numbers for each of the 300 tiles | 512 entries a tile, 153,600 words | `LIST_BASE` | the renderer, Pass 1 |
+| The frame: vertices, triangles, materials and the tiles' lists (below) | 9 words a vertex, 3 a triangle, 4 a material, 1 a list entry, 305 fixed | `FRAME_BASE` | PC |
+| Textures: RGB565 texels in Morton order, MIP levels behind level 0 | at a multiple of 64 words; the address is in the material | - | PC, or the renderer (render to texture) |
 | Framebuffer: 640x480 RGB565, lines 1,024 words apart | 491,520 words | `FB_BASE` | the renderer, Pass 2C |
 
-The two record tables together are the parameter buffer. Triangles are drawn in the order of
-their numbers, which matters only for those with the depth test or the depth write off. There
-is no vertex buffer and no index buffer: a record is a triangle already set up (vertices in
-sixteenths of a pixel turned into edge functions and attribute planes), so the board needs no
-divider and no clipper for it. What set-up has to produce, bit by bit, is the header of
-`format.hpp`; `sim/ref_model/setup.cpp` is the code that produces it.
+The frame is vertices and triangles that name them, not triangles already set up. Its
+words, in this order from `FRAME_BASE` (the fields bit by bit are in the header of
+`sim/ref_model/indexed.hpp`; `indexed.cpp` is the code that produces them):
 
-Limits: 4,095 triangles a frame; 512 list entries a tile (a triangle that finds a tile's
-list full is left out of that tile and counted in `DROPPED`); textures up to 256 texels a
-side.
+| Part | Words | Holds |
+| --- | --- | --- |
+| Header | 4 | how many vertices, triangles, materials, list entries |
+| Positions | 3 a vertex | x and y in sixteenths of a pixel, depth, the exponent of 1/w |
+| Attributes | 6 a vertex | 1/w, u/w, v/w and the colour |
+| Triangles | 3 a triangle | three vertex numbers and a material number |
+| Materials | 4 a material | the switches (texture, filter, MIP, fog, depth test and write, culling), the MIP offset, the texture's address and size |
+| Offsets | 301 | where each of the 300 tiles' lists begins among the entries, and where the last ends |
+| Entries | 1 an entry | a triangle number; bit 15 says it is translucent |
+
+The PC transforms, lights, clips and snaps the vertices, shares them between triangles, and
+says which triangles each tile has to look at (by the triangles' edges, not only their
+bounding boxes). The board does all of a triangle's set-up, with a reciprocal and no
+divider. For every list entry (`tile_setup`): the sign of its area and with it the culling,
+the bounding box, the three edge functions and the depth plane. For every triangle that
+turns out to have a visible pixel (`tile_attr`): the planes of red, green, blue, S, T and Q
+from its vertices' attributes, with Q, S and T brought to one scale by the vertices'
+exponents, and the MIP word from the planes' steps.
+
+When `CTRL` is written the board copies the whole frame from the SDRAM into block RAM
+(40,000 to 50,000 clocks for a full frame, 3 to 4% of a 60th of a second), and the passes work from there. The SDRAM's copy is not read again in that
+frame; of the SDRAM the passes read only textures.
+
+Triangles are drawn in the order of a tile's list, which matters only for those with the
+depth test or the depth write off.
+
+Limits: 4,095 triangles, 4,096 vertices, 256 materials and 16,384 list entries a frame;
+textures up to 256 texels a side. A list entry that names a triangle the frame does not
+have is passed over and counted in `PASSED`.
 
 ### The renderer's registers
 
@@ -67,12 +88,13 @@ Offsets from `0x0400`; all 32 bits wide.
 | Offset | Name | Meaning |
 | --- | --- | --- |
 | `00` | `CTRL` | write bit 0: draw a frame; bit 1: flush the texture cache (texels have changed in the SDRAM). Read bit 0: busy |
-| `04` | `TRIANGLES` | how many records, 0 to 4,095 |
-| `08`, `0C`, `10`, `14` | `GEOM_BASE`, `SHADE_BASE`, `LIST_BASE`, `FB_BASE` | where the frame's data is |
+| `04` | `TRIANGLES` | read only: the triangles of the frame last loaded |
+| `08`, `14` | `FRAME_BASE`, `FB_BASE` | where the frame is, and where its image goes |
 | `18` | `BACKGROUND` | the colour where no triangle is |
 | `1C`, `20` | `FOG_COLOR`, `FOG_TABLE` | the fog's colour; a write to `FOG_TABLE` sets one of 64 entries: `[13:8]` which, `[7:0]` the amount at depth 1,024 x entry |
-| `24` to `30` | `CLOCKS`, `BIN_CLOCKS`, `TILE_CLOCKS`, `DROPPED` | of the last frame: clocks it took, of them Pass 1, the longest tile, list entries dropped |
-| `34` to `3C` | `QUADS`, `RECORDS`, `TEX_BLOCKS` | since reset: quads visited, shading records fetched, texture blocks fetched |
+| `24` to `2C` | `CLOCKS`, `LOAD_CLOCKS`, `TILE_CLOCKS` | of the last frame: clocks it took, of them the copy into block RAM, the longest tile |
+| `30` | `PASSED` | since reset: list entries that named no triangle |
+| `34` to `3C` | `QUADS`, `RECORDS`, `TEX_BLOCKS` | since reset: quads visited, triangles set up for shading, texture blocks fetched |
 | `40` | `OVER` | of the last frame: tiles that took more than a 60th of a second's share |
 | `44` | `TARGET` | bit 8: render to texture, `2^[3:0]` wide and `2^[7:4]` high, at `FB_BASE`, written in Morton order |
 
@@ -80,11 +102,11 @@ Offsets from `0x0400`; all 32 bits wide.
 
 1. Textures into the SDRAM, once (or whenever they change; then the next frame starts with
    `CTRL` bit 1 as well).
-2. Fog table, fog colour, background, `LIST_BASE`: once, they hold until changed.
-3. The frame's geometry and shading records into the SDRAM.
-4. `TRIANGLES`, `GEOM_BASE`, `SHADE_BASE`, `FB_BASE`, then `CTRL` = 1.
-5. Read `CTRL` until bit 0 is 0. Do not change the renderer's registers or the frame's
-   records before that.
+2. Fog table, fog colour, background: once, they hold until changed.
+3. The frame's words into the SDRAM.
+4. `FRAME_BASE`, `FB_BASE`, then `CTRL` = 1.
+5. Read `CTRL` until bit 0 is 0. Do not change the renderer's registers before that. (The
+   frame's words may be overwritten once `LOAD_CLOCKS` have passed; the tool does not.)
 6. Point the display at the frame: `FB_BASE` of the framebuffer target (`0x0304`). It takes
    effect at the display's next frame.
 
@@ -94,18 +116,21 @@ its own.
 
 Render to texture is a frame of its own before the one that uses the texture: `TARGET` with
 bit 8 and the texture's size, `FB_BASE` at the texture's (or one MIP level's) address, its
-own records and count, `CTRL` = 3. Only the tiles the texture covers are drawn. Each MIP
+own frame, `CTRL` = 3. Only the tiles the texture covers are drawn. Each MIP
 level is one more such pass, two triangles textured with the level before. Afterwards
 `TARGET` = 0.
 
 ### Bandwidth
 
 The serial line is what limits submission. At 3 Mbaud a 60th of a second carries 5,000
-bytes: 78 geometry records, or 26 triangles with both records. So a moving scene is not
-streamed. All its frames' records are loaded once, each frame at its own address, and a frame
-is then five register writes (step 4, 35 bytes). That is how the demo runs at the display's
-59.5 frames a second (`hostlink.py play`). Ways to lift the limit are in `plan.md` under
-"Open".
+bytes. The demo's frame of 24 triangles is 1,350 words (662 of them the fixed part and the
+lists): 2,700 bytes, where the old format's two records a triangle were 4,600. A frame of
+4,050 triangles that share their vertices is 77,000 bytes; in records it was 777,600. So
+the demo's frame would now fit a 60th of a second with half of it to spare, and a frame of
+thousands of triangles still does not: a moving scene's frames are loaded once, each at its
+own address, and a frame is then three register writes (step 4, 21 bytes). That is how the demo runs at the display's 59.5 frames a second
+(`hostlink.py play`). Ways to lift the limit are in `plan.md` under "Open" and in
+`goal-10k-tri.md`.
 
 ## Command stream
 
@@ -124,14 +149,12 @@ Any other byte where a command should start is ignored.
 The block commands exist for `MEM_DATA` (`0x0104`): every access to it reads or writes the
 SDRAM word at `MEM_ADDR` (`0x0100`) and adds 1 to `MEM_ADDR`. So a run of memory words is
 one `W` to `MEM_ADDR` and one `w` to `MEM_DATA`, 2 bytes a word instead of 7, up to 65,536
-words a command. A triangle's two records are 192 bytes on the wire.
+words a command.
 
-A frame as bytes, with the records already in memory at `0x200000` and `0x300000`:
+A frame as bytes, with its words already in memory at `0x200000`:
 
 ```
-57 04 04  15 00 00 00      W TRIANGLES  = 21
-57 08 04  00 00 20 00      W GEOM_BASE  = 0x200000
-57 0C 04  00 00 30 00      W SHADE_BASE = 0x300000
+57 08 04  00 00 20 00      W FRAME_BASE = 0x200000
 57 14 04  00 00 08 00      W FB_BASE    = 0x080000
 57 00 04  01 00 00 00      W CTRL       = 1: draw
 52 00 04                   R CTRL       -> 01 00 00 00 while busy
@@ -152,9 +175,9 @@ Two rules keep the two ends in step:
 ## Python API
 
 `sw/host/hostlink.py` is both a library and a command line. It is a thin layer: registers,
-memory words, and two readers for files of ready-made records. It does no triangle set-up;
-records come from the reference model (`pvr_ref export`, `pvr_ref frames`), which has the
-set-up and clipping code.
+memory words, and two readers for files of ready-made frames. It builds no frame itself;
+frames come from the reference model (`pvr_ref export`, `pvr_ref frames`), which has the
+clipping and the sorting into tiles.
 
 ### `HostLink`
 
@@ -177,14 +200,14 @@ with HostLink() as link:                 # /dev/ttyUSB0 at 3 Mbaud; syncs with t
 | `sync()` | get in step with the bridge again; called by itself after an interrupted command |
 
 Register addresses are module constants named as in the tables above: `PVR_CTRL`,
-`PVR_TRIANGLES`, `PVR_GEOM_BASE`, ..., `FB_BASE`, `MEM_ADDR`. Failures raise `HostLinkError`.
+`PVR_TRIANGLES`, `PVR_FRAME_BASE`, ..., `FB_BASE`, `MEM_ADDR`. Failures raise `HostLinkError`.
 
-### Files of records
+### Files of frames
 
 | Class | File | Holds |
 | --- | --- | --- |
-| `SceneFile(path)` | `pvr_ref export SCENE -o FILE` | one frame: `textures`, `geometry`, `shading` (lists of words), `triangles`, `background`, `fog_colour`, `fog`, the render-to-texture `passes`, and the reference model's `image` and counters to compare with |
-| `FramesFile(path)` | `pvr_ref frames SCENE FIRST COUNT -o FILE` | a moving scene: `textures`, and `frames` as (triangles, quads, records, geometry words, shading words) |
+| `SceneFile(path)` | `pvr_ref export SCENE -o FILE` | one frame: `textures`, `frame` (lists of words), `triangles`, `background`, `fog_colour`, `fog`, the render-to-texture `passes`, and the reference model's `image` and counters to compare with |
+| `FramesFile(path)` | `pvr_ref frames SCENE FIRST COUNT -o FILE` | a moving scene: `textures`, and `frames` as (triangles, quads, set-ups for shading, the frame's words) |
 
 The byte layouts are in the comments above `export_scene` and `export_frames` in
 `sim/ref_model/main.cpp`.
@@ -194,23 +217,20 @@ The byte layouts are in the comments above `export_scene` and `export_frames` in
 ```python
 from hostlink import *
 
-FB, LISTS, GEOM, SHADE = 0x080000, 0x100000, 0x200000, 0x300000   # the layout `render` uses
+FB, FRAME = 0x080000, 0x200000           # the layout `render` uses
 
 scene = SceneFile("build/town.scene")
 with HostLink() as link:
     link.mem_write(0, scene.textures)
-    link.mem_write(GEOM, scene.geometry)
-    link.mem_write(SHADE, scene.shading)
-    link.write_many([(PVR_LIST_BASE, LISTS), (PVR_BACKGROUND, scene.background),
-                     (PVR_FOG_COLOR, scene.fog_colour)]
+    link.mem_write(FRAME, scene.frame)
+    link.write_many([(PVR_BACKGROUND, scene.background), (PVR_FOG_COLOR, scene.fog_colour)]
                     + [(PVR_FOG_TABLE, i << 8 | v) for i, v in enumerate(scene.fog)])
-    link.write_many([(PVR_TRIANGLES, scene.triangles), (PVR_GEOM_BASE, GEOM),
-                     (PVR_SHADE_BASE, SHADE), (PVR_FB_BASE, FB), (PVR_TARGET, 0),
-                     (PVR_CTRL, 3)])                 # draw, and flush the texture cache
+    link.write_many([(PVR_FRAME_BASE, FRAME), (PVR_FB_BASE, FB),
+                     (PVR_TARGET, 0), (PVR_CTRL, 3)])    # draw, and flush the texture cache
     while link.read(PVR_CTRL) & 1:
         pass
     link.fb_show(FB)
-    print(link.read(PVR_CLOCKS), "clocks,", link.read(PVR_DROPPED), "list entries dropped")
+    print(link.read(PVR_CLOCKS), "clocks,", link.read(PVR_TRIANGLES), "triangles loaded")
 ```
 
 This leaves out the scene's render-to-texture passes; `cmd_render` in `hostlink.py` has them.
@@ -226,5 +246,5 @@ python sw/host/hostlink.py play build/demo600.pvrm       # double buffered, from
 
 `render` and `play` are the two submission paths written out in full, and the place to copy
 from: `render` loads one frame and checks image and counters against the model, `play` loads
-all frames once and then draws each with five register writes. The other commands (`info`,
+all frames once and then draws each with three register writes. The other commands (`info`,
 `test`, `memtest`, `bist`, `fb`) are for the link, the memory and the display.

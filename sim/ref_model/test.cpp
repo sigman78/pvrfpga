@@ -9,6 +9,7 @@
 //  4. A triangle clipped to the screen draws the unclipped triangle's pixels.
 //  5. The passes draw every scene as immediate mode does, and their memories
 //     hold what immediate mode's depth buffer holds.
+//  6. The frame of vertices, triangles and lists: test_indexed.
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -16,6 +17,7 @@
 #include <sstream>
 #include <string>
 
+#include "indexed.hpp"
 #include "pipeline.hpp"
 #include "pixel.hpp"
 #include "scenes.hpp"
@@ -414,6 +416,211 @@ void test_passes() {
     std::printf("passes: %zu scenes, 3 seeds each, the same image as immediate mode\n", scenes().size());
 }
 
+// The frame of vertices, triangles and lists (indexed.hpp), set up as the board is to.
+void test_indexed() {
+    // 1. Every scene: the PC's lists by the edge functions leave no pixel out (the same image as with
+    //    bounding boxes and as immediate mode from the same set-up), the order of the vertices changes
+    //    nothing, the words say all there is, and the planes are near the vertices' values.
+    long packed = 0, drift_most = 0, drift_more = 0;
+    for (const Scene& scene : scenes()) {
+        for (unsigned seed = 1; seed <= 2; seed++) {
+            World world;
+            SourceLog log;
+            log_sources(&log);
+            auto pb = scene.make(seed, world);
+            log_sources(nullptr);
+            IndexedFrame frame = build_indexed(pb, log);
+            IndexedStats s;
+            Frame image = render_indexed(frame, world, &s, &pb);
+            const char* name = scene.name.c_str();
+            CHECK(image == render_indexed(build_indexed(pb, log, {.exact = false, .by_tile = true}), world),
+                  "%s seed %u: lists by the edge functions and by bounding boxes give different images", name, seed);
+            CHECK(image == render_indexed(build_indexed(pb, log, {.exact = true, .by_tile = false}), world),
+                  "%s seed %u: the vertices' order changes the image", name, seed);
+            std::vector<Record> records(pb.size());
+            for (size_t n = 0; n < pb.size(); n++) {
+                auto r = board_setup(frame, n);
+                CHECK(r.has_value(), "%s: triangle %zu, which the PC drew, is not set up", name, n);
+                if (r) records[n] = *r;
+                // The edges are whole numbers: the same as the PC's.
+                if (r) CHECK(std::equal(r->geom.begin(), r->geom.begin() + 8, pb[n].geom.begin()), "%s: triangle %zu's edges", name, n);
+            }
+            CHECK(image == immediate(records, world), "%s seed %u: the passes with the PC's lists and immediate mode differ", name, seed);
+            // How far the image has moved from the one drawn from the PC's records: allowed, within limits
+            // (2026-12-21: Q's scale is the board's, and the per-pixel MIP arithmetic follows it). Measured
+            // over six seeds: without textures 168 pixels at most; with, 8.7% and 2.0% by more than a step.
+            {
+                Frame old = render(pb, world);
+                long differ = 0, more = 0;
+                for (size_t i = 0; i < image.size(); i++) {
+                    if (image[i] == old[i]) continue;
+                    differ++;
+                    more += std::abs((image[i] >> 11) - (old[i] >> 11)) > 1 || std::abs((image[i] >> 5 & 63) - (old[i] >> 5 & 63)) > 1 ||
+                            std::abs((image[i] & 31) - (old[i] & 31)) > 1;
+                }
+                bool textured = false;
+                for (const IndexedMaterial& m : frame.materials) textured |= m.texture;
+                double pixels = double(image.size());
+                CHECK(differ <= (textured ? 0.12 : 0.002) * pixels && more <= (textured ? 0.03 : 0.0005) * pixels,
+                      "%s seed %u: %ld pixels are not the records' image's, %ld by more than a step", name, seed, differ, more);
+                drift_most = std::max(drift_most, differ), drift_more = std::max(drift_more, more);
+            }
+            CHECK(s.depth_error_max < 4, "%s: depth %.2f units off at a vertex", name, s.depth_error_max);
+            CHECK(s.texel_error_max < 0.1, "%s: texture coordinates %.3f texels off at a vertex", name, s.texel_error_max);
+            CHECK(s.lod_off_max <= 6, "%s: MIP level %d sixteenths from the PC's", name, s.lod_off_max);
+            CHECK(frame.words() == 4 + 9 * frame.vertices.size() + 3 * frame.triangles.size() + 4 * frame.materials.size() + 301 +
+                                       frame.entries.size(), "%s: words", name);
+            if (frame.fits()) {
+                std::vector<uint16_t> words = frame.pack();
+                IndexedFrame back = IndexedFrame::unpack(words);
+                CHECK(words.size() == frame.words(), "%s: %zu words packed, %zu counted", name, words.size(), frame.words());
+                CHECK(back.vertices == frame.vertices && back.materials == frame.materials && back.offset == frame.offset &&
+                          back.entries == frame.entries && back.triangles.size() == frame.triangles.size(),
+                      "%s: the words do not give the frame back", name);
+                for (size_t n = 0; n < back.triangles.size() && n < frame.triangles.size(); n++)
+                    CHECK(back.triangles[n].v == frame.triangles[n].v && back.triangles[n].material == frame.triangles[n].material,
+                          "%s: triangle %zu from the words", name, n);
+                CHECK(image == render_indexed(back, world), "%s: the image from the words", name);
+                packed++;
+            }
+        }
+    }
+    CHECK(packed >= 6, "only %ld frames within the format's limits", packed);
+
+    // 2. Set-up does not depend on where the origin is: a triangle moved a tile to the right and one down
+    //    has the same steps, and its edge functions and planes give at (x + 32, y + 32) what the other's
+    //    give at (x, y). That is what lets the board set a triangle up in each tile's own coordinates.
+    std::mt19937 rng(7);
+    auto any = [&](int most) { return int(rng() % unsigned(most + 1)); };
+    long moved = 0;
+    for (int round = 0; round < 3000; round++) {
+        IndexedFrame f, g;
+        IndexedMaterial m;
+        m.texture = true, m.tex_nu = m.tex_nv = 6;
+        f.materials = {m};
+        f.triangles = {IndexedTriangle{{0, 1, 2}, 0}};
+        for (int k = 0; k < 3; k++) {
+            IndexedVertex v;
+            v.x = any(16 * 500), v.y = any(16 * 400), v.z = 1 + any(65533), v.r = any(255), v.g = any(255), v.b = any(255);
+            v.e = any(3), v.q = (1u << 23) + uint32_t(any((1 << 23) - 1)), v.s = any(1 << 22) - (1 << 21), v.t = any(1 << 22) - (1 << 21);
+            f.vertices.push_back(v);
+        }
+        g = f;
+        for (IndexedVertex& v : g.vertices) v.x += 16 * TILE, v.y += 16 * TILE;
+        auto a = board_setup(f, 0), b = board_setup(g, 0);
+        if (!a || !b || a->xmax() + TILE >= SCREEN_W || a->ymax() + TILE >= SCREEN_H) continue;
+        moved++;
+        bool same = b->xmin() == a->xmin() + TILE && b->ymin() == a->ymin() + TILE;
+        for (int i = 0; i < 3; i++)
+            same &= a->a(i) == b->a(i) && a->b(i) == b->b(i) &&
+                    int64_t(a->e0(i)) == int64_t(b->e0(i)) + int64_t(16 * b->a(i)) * TILE + int64_t(16 * b->b(i)) * TILE;
+        auto plane = [&](const uint32_t* p, const uint32_t* q) {
+            same &= p[1] == q[1] && p[2] == q[2] && p[0] == q[0] + q[1] * uint32_t(TILE) + q[2] * uint32_t(TILE);
+        };
+        plane(&a->geom[8], &b->geom[8]);
+        for (int i = 0; i < Record::PLANES; i++) plane(&a->shade[size_t(3 * i)], &b->shade[size_t(3 * i)]);
+        same &= a->shade[18] == b->shade[18];
+        CHECK(same, "round %d: a triangle moved by a tile is set up differently", round);
+    }
+    CHECK(moved > 1000, "only %ld triangles moved", moved);
+
+    // 3. Culling by the area's sign, and an entry that names no triangle.
+    {
+        IndexedFrame f;
+        f.vertices.resize(4);
+        f.vertices[0].x = 160, f.vertices[0].y = 160;
+        f.vertices[1].x = 1600, f.vertices[1].y = 160;
+        f.vertices[2].x = 160, f.vertices[2].y = 1600;
+        f.vertices[3].x = 1600, f.vertices[3].y = 1600;
+        for (IndexedVertex& v : f.vertices) v.z = 1000;
+        f.triangles = {IndexedTriangle{{0, 1, 2}, 0}, IndexedTriangle{{1, 2, 3}, 0}};   // positive, negative
+        f.materials.resize(1);
+        for (int cull : {CULL_NONE, CULL_NEGATIVE, CULL_POSITIVE}) {
+            f.materials[0].cull = cull;
+            CHECK(board_setup(f, 0).has_value() == (cull != CULL_POSITIVE), "culling %d, the triangle of positive area", cull);
+            CHECK(board_setup(f, 1).has_value() == (cull != CULL_NEGATIVE), "culling %d, the triangle of negative area", cull);
+        }
+        f.materials[0].cull = CULL_NEGATIVE;
+        f.entries = {0, 1, 7, 0x0FFF};
+        f.offset.fill(4);
+        f.offset[0] = 0;
+        World world;
+        IndexedStats s;
+        Frame image = render_indexed(f, world, &s);
+        long drawn = 0;
+        for (uint16_t c : image) drawn += c != world.background;
+        CHECK(s.entries == 2 && s.entries_culled == 1, "%llu entries, %llu culled", (unsigned long long)s.entries,
+              (unsigned long long)s.entries_culled);
+        CHECK(drawn > 300 && drawn < TILE * TILE, "%ld pixels drawn of one triangle in the first tile", drawn);
+    }
+    // 4. Depth at the pixels of triangles of any shape, thin ones too, against the plane through the vertices.
+    double worst_depth = 0;
+    long depths = 0;
+    for (int round = 0; round < 4000; round++) {
+        IndexedFrame f;
+        f.materials.resize(1);
+        f.triangles = {IndexedTriangle{{0, 1, 2}, 0}};
+        int size = round % 4 == 0 ? 16 * 600 : round % 4 == 1 ? 16 * 40 : 16 * 6;
+        int ox = any(16 * 630 - std::min(size, 16 * 600)), oy = any(16 * 470 - std::min(size, 16 * 460));
+        for (int k = 0; k < 3; k++) {
+            IndexedVertex v;
+            v.x = ox + any(size), v.y = std::min(oy + any(size), 16 * 480), v.z = 1 + any(65533);
+            f.vertices.push_back(v);
+        }
+        auto r = board_setup(f, 0);
+        if (!r) continue;
+        const IndexedVertex* c = f.vertices.data();
+        double area = double(c[1].x - c[0].x) * (c[2].y - c[0].y) - double(c[2].x - c[0].x) * (c[1].y - c[0].y);
+        for (int y = r->ymin(); y <= r->ymax(); y++)
+            for (int x = r->xmin(); x <= r->xmax(); x++) {
+                if (!covers(*r, x, y)) continue;
+                double px = 16 * x + 8, py = 16 * y + 8;
+                double w1 = ((px - c[0].x) * (c[2].y - c[0].y) - (c[2].x - c[0].x) * (py - c[0].y)) / area;
+                double w2 = ((c[1].x - c[0].x) * (py - c[0].y) - (px - c[0].x) * (c[1].y - c[0].y)) / area;
+                double want = c[0].z + w1 * (c[1].z - c[0].z) + w2 * (c[2].z - c[0].z);
+                double got = double((r->z0() + r->dzdx() * uint32_t(x) + r->dzdy() * uint32_t(y)) >> 16);
+                worst_depth = std::max(worst_depth, std::abs(got - want));
+                depths++;
+            }
+    }
+    CHECK(depths > 1000000 && worst_depth < 4, "%ld depths looked at, the furthest %.2f from the plane", depths, worst_depth);
+
+    // 5. A texture turned on the screen: the MIP level from the larger part and half the smaller is the
+    //    PC's from the true length, nearly. And a translucent triangle is marked in its lists.
+    {
+        World world;
+        Material look;
+        look.texture = true;
+        look.tex = add_texture(world, 7, 7, true, [](int u, int v) { return uint16_t(u * 371 + v * 5); });
+        SourceLog log;
+        log_sources(&log);
+        std::vector<Record> pb;
+        for (int turn = 0; turn < 24; turn++) {
+            double angle = turn * 3.14159265 / 12, cs = std::cos(angle), sn = std::sin(angle), x = 40 + 100 * (turn % 6), y = 40 + 110 * (turn / 6);
+            auto at = [&](double dx, double dy, double w) {
+                return Vertex{x + dx, y + dy, 0.5, 255, 255, 255, 3 * (cs * dx - sn * dy), 3 * (sn * dx + cs * dy), w};
+            };
+            submit(pb, at(0, 0, 1), at(80, 0, 1.5), at(0, 80, 2.5), false, look);
+        }
+        size_t opaque = pb.size();
+        submit(pb, {300, 300, 0.2}, {340, 300, 0.2}, {300, 340, 0.2}, true, Material{});
+        log_sources(nullptr);
+        IndexedFrame frame = build_indexed(pb, log);
+        IndexedStats st;
+        Frame image = render_indexed(frame, world, &st, &pb);
+        CHECK(st.lods == opaque && st.lod_off_max <= 3, "turned textures: %llu triangles, MIP level %d sixteenths from the PC's",
+              (unsigned long long)st.lods, st.lod_off_max);
+        long marked = 0;
+        for (uint16_t e : frame.entries) marked += (e & ENTRY_TRANSLUCENT) != 0 && (e & 0xFFF) == opaque;
+        CHECK(marked >= 1 && image[size_t(310 * SCREEN_W + 310)] == world.background, "the translucent triangle: %ld entries marked", marked);
+    }
+
+    std::printf("indexed frames: %zu scenes, 2 seeds each, lists by the edge functions leave nothing out; %ld frames to words and back; "
+                "%ld triangles set up the same a tile away; %ld depths, furthest %.2f from the plane; culling; "
+                "against the records' images at most %ld pixels differ, %ld by more than a step\n",
+                scenes().size(), packed, moved, depths, worst_depth, drift_most, drift_more);
+}
+
 }  // namespace
 
 int run_tests(const std::string& golden) {
@@ -424,6 +631,7 @@ int run_tests(const std::string& golden) {
     test_clip();
     test_texture();
     test_passes();
+    test_indexed();
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

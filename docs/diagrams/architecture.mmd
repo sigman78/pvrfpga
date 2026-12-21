@@ -7,7 +7,7 @@ flowchart TB
     osc["25 MHz<br/>oscillator"]
     btn["Buttons"]
     leds["8 LEDs"]
-    sdram[("SDRAM, 16M x 16 bit<br/>triangle records, tile lists,<br/>textures, framebuffer")]
+    sdram[("SDRAM, 16M x 16 bit<br/>the frame as it is sent,<br/>textures, framebuffer")]
     monitor["Monitor<br/>640x480, 60 Hz"]
 
     subgraph fpga["ECP5-85F - boards/ulx3s/top_ulx3s.sv"]
@@ -22,9 +22,11 @@ flowchart TB
 
             subgraph render["tile_render - 300 tiles of 32x32 pixels"]
                 rregs["registers<br/>and the tile loop"]
-                binner["Pass 1: tile_binner<br/>triangle numbers into<br/>the tiles' lists"]
+                binner["tile_load<br/>vertices, triangles, materials<br/>and lists into block RAM"]
+                setup["tile_setup<br/>edges and depth plane<br/>from three vertices"]
                 hsr["Pass 2A: tile_hsr<br/>which triangle is visible<br/>at each pixel, 4 a clock"]
-                shade["Pass 2B: tile_shade<br/>the pixel's values from its<br/>triangle's shading record"]
+                attr["tile_attr<br/>colour and texture planes,<br/>MIP word from three vertices"]
+                shade["Pass 2B: tile_shade<br/>looks ahead through the tags;<br/>the pixel's values from the planes"]
                 pipe["shade_pipe<br/>perspective, texture,<br/>fog, dither: the colour"]
                 cache["rast_cache<br/>texture blocks<br/>in block RAM"]
                 flush["Pass 2C: flush<br/>the tile's 1,024 colours,<br/>32 words a row"]
@@ -61,15 +63,17 @@ flowchart TB
     host -->|register bus| rregs
 
     rregs --> binner
-    binner -->|"how long<br/>each list is"| hsr
+    binner -->|"a tile's list,<br/>vertices"| setup
+    setup -->|"a triangle<br/>set up"| hsr
     hsr -->|"a tag<br/>a pixel"| shade
+    binner -->|"attributes,<br/>materials"| attr
+    shade -->|"a visible<br/>triangle"| attr
+    attr -->|"its planes"| shade
     shade -->|"pixels"| pipe
     pipe <-->|"4 texels<br/>a clock"| cache
     pipe -->|"colours"| flush
 
-    binner <-->|"bounding boxes in,<br/>lists out"| arb
-    hsr <-->|"lists, first<br/>records"| arb
-    shade <-->|"second<br/>records"| arb
+    arb -->|"the frame,<br/>once"| binner
     cache <-->|"blocks of<br/>64 words"| arb
     flush -->|"framebuffer<br/>or a texture"| arb
 
@@ -103,7 +107,7 @@ flowchart TB
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
     classDef both fill:#e0f2f1,stroke:#0f766e,color:#0f172a
     class host,sysregs,memregs,bist,fbregs,fetch,arb,ctrl,sync sysd
-    class rregs,binner,hsr,shade,pipe,cache,flush rend
+    class rregs,binner,setup,hsr,attr,shade,pipe,cache,flush rend
     class timing,pattern,display,enc pixd
     class ser,gpdi shiftd
     class pll,pads board

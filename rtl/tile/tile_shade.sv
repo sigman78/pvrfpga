@@ -1,16 +1,28 @@
 // Pass 2B's first half for one tile: for each of its 1,024 pixels, the
-// triangle that is visible there (Pass 2A's tag), that triangle's shading record,
-// and from it the pixel's values, handed to the pixel pipeline
+// triangle that is visible there (Pass 2A's tag), that triangle's shading
+// record, and from it the pixel's values, handed to the pixel pipeline
 // (rtl/shade/shade_pipe.sv).
 //
 // What comes out is sim/ref_model/pipeline.cpp, Shade::tile ("way B"): one
 // pass over the tile's pixels in order, whatever triangle each belongs to.
 //
-// The records. A shading record is 40 words that matter (sim/ref_model/
-// format.hpp: six planes of start, per pixel across and per pixel down; the
-// modes; the texture). The last 16 used are kept here (the record cache), with the triangles'
-// numbers beside them. A pixel whose triangle is not among them waits while
-// the record is fetched from the memory into the entry of the oldest.
+// The records. A shading record is 40 words (sim/ref_model/format.hpp: six
+// planes of start, per pixel across and per pixel down; the modes; the
+// texture), set up from the triangle's vertices by rtl/tile/tile_attr.sv. As
+// in the model the records of the last 16 triangles set up are kept, from
+// tile to tile, and the one set up first goes first: RECORDS counts the same
+// set-ups as the model.
+//
+// Looking ahead. The tags are read up to 64 pixels in front of the pixel
+// that is being worked on, and a triangle is set up as soon as its first tag
+// is seen (X below), so that its record is there, or nearly, when its first
+// pixel comes to W. Which triangles count as kept is decided there, at X, in
+// the pixels' order: 16 keys. The records themselves have 32 places, taken in
+// turn, and a pixel carries its record's place with it. A place is given to
+// a new triangle only when no pixel on its way can still mean the record
+// that was there: the 16 keys at X name the last 16 places given, so that
+// holds while no more than 16 pixels that were the first of their triangle
+// are between X and R; A stops sending before that (`span`).
 //
 // A pixel's value on a plane is start + across * x + down * y, with x and y
 // the pixel's screen position: two multiplications a plane, in every
@@ -20,21 +32,23 @@
 // A pixel that no triangle covers goes the same way with the background's
 // colour and no modes.
 //
-// Stages, each with a pixel for a clock. Only W waits (while its record is
-// fetched, or the pipeline is full), and U behind it. Before it the pixels collect in a short
-// queue, and A sends a new one only while that queue has room for all that
-// are on their way to it; behind it they go into another queue in front of
-// the pixel pipeline, and W lets one go on only while that has room. (A
-// "wait" passed back through every stage in one clock was the design's
-// slowest path, twice.)
+// Stages, each with a pixel for a clock. Only W waits (for its record, or
+// while the pipeline is full). Before it the pixels collect in a queue, and A
+// sends a new one only while that queue has room for all that are on their
+// way to it; behind it they go into another queue in front of the pixel
+// pipeline, and W lets one go on only while that has room.
 //
 //   A   the pixel's number goes to Pass 2A's memories
 //   B   the memories' words are there (a block RAM's word comes late in the
 //       clock: nothing but a register follows it)
 //   C   they are in registers: the pixel's tag and depth chosen of the four
-//   T   the tag in a register, into the first queue
-//   U   compared with the 16 kept
-//   W   which record, or wait: the stage that decides
+//   T   the tag in a register, compared with the 16 keys and with the tag of
+//       the pixel in front
+//   X   kept or not; if not, a key and a place are its triangle's from here.
+//       (The keys T compared with did not have that pixel in front yet, if
+//       it was new: X puts that right.)
+//   Y   the place of its record, into the queue
+//   W   is the record there? The stage that waits
 //   R   that record, read
 //   M   the multiplications
 //   S   the products, in halves of 16 bits
@@ -50,16 +64,24 @@ module tile_shade #(
     output logic                 busy,       // until the last pixel has been taken
     input  logic [4:0]           tx,
     input  logic [3:0]           ty,
-    input  logic [AW-1:0]        shade_base, // record n is at shade_base + 64 n
     input  logic [15:0]          background,
     input  logic                 forget,     // one clock, while not busy: the records kept are no longer valid
-    output logic [31:0]          fetches,    // records fetched, since reset
+    output logic [31:0]          fetches,    // records set up, since reset
 
     // Pass 2A's memories.
     output logic [4:0]           rd_x,
     output logic [4:0]           rd_y,
     input  logic [11:0]          rd_tag,
     input  logic [15:0]          rd_depth,
+
+    // The frame's memories (rtl/tile/tile_load.sv).
+    output logic [11:0]          tri_raddr,
+    input  logic [43:0]          tri_q,
+    output logic [11:0]          vtx_raddr,
+    input  logic [47:0]          pos_q,
+    input  logic [95:0]          att_q,
+    output logic [7:0]           look_raddr,
+    input  logic [63:0]          look_q,
 
     // To the pixel pipeline.
     output logic                 px_valid,
@@ -82,28 +104,39 @@ module tile_shade #(
     output logic [AW-1:0]        px_tex_base,
     output logic [3:0]           px_tex_nu,
     output logic [3:0]           px_tex_nv,
-    output logic                 px_tex_levels,
-
-    output logic                 req_valid,  // reads only
-    input  logic                 req_ready,
-    output logic [AW-1:0]        req_addr,
-    input  logic                 rsp_valid,
-    input  logic [15:0]          rsp_rdata
+    output logic                 px_tex_levels
 );
     localparam int unsigned FIELDS = 20;            // of a record, 32 bits each
     localparam int unsigned RW     = 32 * FIELDS;
-    localparam int unsigned KEPT   = 16;
+    localparam int unsigned KEPT   = 16;            // keys
+    localparam int unsigned PLACES = 32;            // records
 
-    // ---- the records kept -----------------------------------------------------------
-    logic [RW-1:0]  cache [KEPT];
-    logic [11:0]    key [KEPT];
-    logic [KEPT-1:0] there;
-    logic [3:0]     oldest;                         // the entry the next record goes to
+    // ---- the records ------------------------------------------------------------------
+    logic [RW-1:0]     store [PLACES];
+    logic [11:0]       want [PLACES];               // whose record a place is (to be)
+    logic [PLACES-1:0] ready;                       // it is there
+    logic [4:0]        fill;                        // the place the next new triangle gets; its lower bits: the key
+    logic [4:0]        todo;                        // the place whose record is set up next
 
-    logic           cache_we;
-    logic [RW-1:0]  in_words;                       // a record on its way in, first word lowest
+    logic [11:0]       key [KEPT];
+    logic [KEPT-1:0]   there;
+    logic [KEPT-1:0]   upper;                       // a key's place is {upper, the key's number}
 
-    always_ff @(posedge clk) if (cache_we) cache[oldest] <= in_words;
+    logic              su_start, su_busy, su_done, su_run;
+    logic [11:0]       su_triangle;
+    logic [RW-1:0]     su_record;
+
+    tile_attr u_attr (
+        .clk, .rst,
+        .start   (su_start),
+        .triangle(su_triangle),
+        .busy    (su_busy),
+        .done    (su_done),
+        .record  (su_record),
+        .tri_raddr, .tri_q, .vtx_raddr, .pos_q, .att_q, .look_raddr, .look_q
+    );
+
+    always_ff @(posedge clk) if (su_done) store[todo] <= su_record;
 
     // ---- the stages -----------------------------------------------------------------
     logic        a_valid;          // A: a pixel's number is at the memories
@@ -121,32 +154,45 @@ module tile_shade #(
     logic [11:0] t_tag;
     logic [15:0] t_depth;
 
-    logic        f_valid;          // the first queue's pixel
+    logic            x_valid;      // X
+    logic [9:0]      x_id;
+    logic [11:0]     x_tag;
+    logic [15:0]     x_depth;
+    logic            x_none;       // no triangle covers it
+    logic [KEPT-1:0] x_match;      // which key was its triangle's when it was in T
+    logic            x_upper;      // and that key's place's upper bit
+    logic            x_same;       // its tag is that of the pixel in front
+
+    logic        y_valid;          // Y
+    logic [9:0]  y_id;
+    logic [11:0] y_tag;
+    logic [15:0] y_depth;
+    logic        y_none, y_new;
+    logic [4:0]  y_place;
+
+    logic        f_valid;          // the queue's pixel
     logic [9:0]  f_id;
     logic [11:0] f_tag;
     logic [15:0] f_depth;
+    logic        f_none, f_new;
+    logic [4:0]  f_place;
 
-    logic            u_valid;      // U
-    logic [9:0]      u_id;
-    logic [11:0]     u_tag;
-    logic [15:0]     u_depth;
-    logic [KEPT-1:0] u_match;      // which of the records kept is the pixel's
-    logic            u_none;       // no triangle covers it
-
-    logic            w_valid;      // W
-    logic [9:0]      w_id;
-    logic [11:0]     w_tag;
-    logic [15:0]     w_depth;
-    logic            w_none;
-    logic            w_ok;         // it needs no record, or its record is kept
-    logic [3:0]      w_which;      // that record
-    logic            same;         // U's pixel is of W's triangle (a clock ago)
+    logic        w_valid;          // W
+    logic [9:0]  w_id;
+    logic [11:0] w_tag;
+    logic [15:0] w_depth;
+    logic        w_none, w_new;
+    logic [4:0]  w_place;
+    logic        w_ok;             // it needs no record, or its record is there
 
     logic        r_valid;          // R: which record
     logic [9:0]  r_id;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [11:0] r_tag;            // (for the assertion below)
+    /* verilator lint_on UNUSEDSIGNAL */
     logic [15:0] r_depth;
-    logic        r_none;
-    logic [3:0]  r_which;
+    logic        r_none, r_new;
+    logic [4:0]  r_which;
 
     logic          m_valid;        // M: the record
     logic [9:0]    m_id;
@@ -177,52 +223,51 @@ module tile_shade #(
     logic [63:0]   s_modes;        // fields 18 and 19
     /* verilator lint_on UNUSEDSIGNAL */
 
-    typedef enum logic [1:0] {F_IDLE, F_READ, F_WRITE, F_KEY} fetch_t;
-    fetch_t      fstate;
-
-    logic [KEPT-1:0] match;        // the first queue's tag against the keys
-    logic [3:0]      which;        // U's record, if any
+    // T's tag against the keys.
+    logic [KEPT-1:0] match;
+    logic [3:0]      which;        // X's key, if any
     always_comb begin
         which = 4'd0;
         for (int j = 0; j < KEPT; j++) begin
-            match[j] = there[j] && key[j] == f_tag;
-            if (u_match[j]) which = 4'(j);
+            match[j] = there[j] && key[j] == t_tag;
+            if (x_match[j]) which = 4'(j);
         end
     end
-    wire miss = w_valid && !w_ok;
+    wire t_none = (t_tag == 12'hFFF);
+    // X decides. If the pixel in front (in Y now) was new, it took a key a clock ago: the key it took is no
+    // longer what T saw there, and its own triangle is kept now.
+    wire [KEPT-1:0] gone    = y_new ? (KEPT'(1) << y_place[3:0]) : '0;
+    wire            x_again = y_new && x_same;
+    wire            x_new   = x_valid && !x_none && !x_again && (x_match & ~gone) == '0;
 
-    // A, B, T and U take a pixel when they are empty or their own goes on in
-    // this clock (`_go`); U's goes on once its record is among those kept and
-    // the queue has room.
+    // Pixels that were the first of their triangle, from X up to R, and whether A may send: with those that
+    // can still come out of A, B, C and T there are then never more than 16.
+    logic [4:0] span;
+    logic       span_ok;
+
     localparam int unsigned QUEUE = 16;
-    logic [4:0] on_the_way;                 // pixels past T that the pipeline has not taken
+    logic [4:0] on_the_way;                 // pixels past W that the pipeline has not taken
     logic       room;                       // on_the_way != QUEUE, in a register of its own
     wire        w_go   = w_ok && room;      // W's pixel goes on
     wire        w_load = !w_valid || w_go;
-    // U takes the first queue's pixel. It is never empty with a pixel to take
-    // in the clock a fetched record is put among those kept (a fetch is 40
-    // words long, and all there is to take has come to a stand long before):
-    // so no pixel is compared with a key in the clock that key changes. That
-    // is asserted below; a pixel already in U then is seen to there as well.
-    wire        u_load = !u_valid || w_load;
 
-    // The first queue: pixels with their tag and depth.
-    localparam int unsigned FRONT = 8;
-    logic [3:0]  ahead;                     // pixels sent by A that U has not taken
+    // The queue in front of W: pixels with their depth and their record's place.
+    localparam int unsigned FRONT = 64;
+    logic [6:0]  ahead;                     // pixels sent by A that W has not taken
 
     /* verilator lint_off PINCONNECTEMPTY */
-    fifo_sync #(.WIDTH(10 + 12 + 16), .DEPTH(FRONT)) u_front (
+    fifo_sync #(.WIDTH(10 + 12 + 16 + 2 + 5), .DEPTH(FRONT)) u_front (
         .clk, .rst,
-        .in_data  ({t_id, t_tag, t_depth}),
-        .in_valid (t_valid),
+        .in_data  ({y_id, y_tag, y_depth, y_none, y_new, y_place}),
+        .in_valid (y_valid),
         .in_ready (),                       // always, by `ahead`
-        .out_data ({f_id, f_tag, f_depth}),
+        .out_data ({f_id, f_tag, f_depth, f_none, f_new, f_place}),
         .out_valid(f_valid),
-        .out_ready(u_load)
+        .out_ready(w_load)
     );
     /* verilator lint_on PINCONNECTEMPTY */
 
-    wire send = !a_next[10] && ahead != 4'(FRONT);
+    wire send = !a_next[10] && ahead != 7'(FRONT) && span_ok;
 
     // P, and the queue.
     typedef struct packed {
@@ -289,20 +334,13 @@ module tile_shade #(
     assign rd_x  = a_id[4:0];
     assign rd_y  = a_id[9:5];
 
-    // ---- fetching a record ------------------------------------------------------------
-    logic [5:0]  asked, got;
-
-    // The record's entry may be written while no pixel behind T still has to
-    // read its record from the cache: R is the only such stage.
-    assign cache_we = (fstate == F_WRITE);
-
     // The pixel's screen position, in registers of M's own: the tile's
     // column and row come from the sequencer, a long way off.
     logic [9:0] screen_x;
     logic [8:0] screen_y;
 
     always_ff @(posedge clk) begin
-        // A, B, C, T: nothing waits here.
+        // A, B, C, T, X, Y: nothing waits here.
         a_valid <= send;
         a_id    <= a_next[9:0];
         if (send) a_next <= a_next + 11'd1;
@@ -314,35 +352,56 @@ module tile_shade #(
         t_id    <= c_id;
         t_tag   <= rd_tag;
         t_depth <= rd_depth;
-        ahead   <= ahead + 4'(send) - 4'(f_valid && u_load);
-        // U
-        if (u_load) begin
-            u_valid <= f_valid;
-            u_id    <= f_id;
-            u_tag   <= f_tag;
-            u_depth <= f_depth;
-            u_match <= match;
-            u_none  <= (f_tag == 12'hFFF);
-        end else if (w_load) begin
-            u_valid <= 1'b0;
+        ahead   <= ahead + 7'(send) - 7'(f_valid && w_load);
+        // X
+        x_valid <= t_valid;
+        x_id    <= t_id;
+        x_tag   <= t_tag;
+        x_depth <= t_depth;
+        x_none  <= t_none;
+        x_match <= match;
+        x_upper <= |(match & upper);
+        x_same  <= (t_tag == x_tag);
+        // Y: a triangle that is not kept takes the oldest key and the next place.
+        y_valid <= x_valid;
+        y_id    <= x_id;
+        y_tag   <= x_tag;
+        y_depth <= x_depth;
+        y_none  <= x_none;
+        y_new   <= x_new;
+        y_place <= x_new ? fill : x_again ? y_place : {x_upper, which};
+        if (x_new) begin
+            key[fill[3:0]]   <= x_tag;
+            there[fill[3:0]] <= 1'b1;
+            upper[fill[3:0]] <= fill[4];
+            want[fill]       <= x_tag;
+            ready[fill]      <= 1'b0;
+            fill             <= fill + 5'd1;
+            fetches          <= fetches + 32'd1;
         end
-        same <= (u_tag == w_tag);
+        span    <= span + 5'(x_new) - 5'(r_valid && r_new);
+        span_ok <= (span <= 5'd8);
         // W
         if (w_load) begin
-            w_valid <= u_valid;
-            w_id    <= u_id;
-            w_tag   <= u_tag;
-            w_depth <= u_depth;
-            w_none  <= u_none;
-            w_ok    <= u_none || (u_match != '0);
-            w_which <= which;
+            w_valid <= f_valid;
+            w_id    <= f_id;
+            w_tag   <= f_tag;
+            w_depth <= f_depth;
+            w_none  <= f_none;
+            w_new   <= f_new;
+            w_place <= f_place;
+            w_ok    <= f_none || ready[f_place];
+        end else begin
+            w_ok    <= w_none || ready[w_place];
         end
         // R
         r_valid <= w_valid && w_go;
         r_id    <= w_id;
+        r_tag   <= w_tag;
         r_depth <= w_depth;
         r_none  <= w_none;
-        r_which <= w_which;
+        r_new   <= w_new;
+        r_which <= w_place;
         // M
         m_valid <= r_valid;
         m_id    <= r_id;
@@ -350,7 +409,7 @@ module tile_shade #(
         screen_y <= {ty, r_id[9:5]};
         m_depth <= r_depth;
         m_none  <= r_none;
-        m_rec   <= cache[r_which];
+        m_rec   <= store[r_which];
         // S
         begin
             s_valid <= m_valid;
@@ -409,45 +468,18 @@ module tile_shade #(
             p.tex_nv     <= v_modes[60 +: 4];
         end
 
-        // Fetching: 40 words into the oldest entry.
-        unique case (fstate)
-            F_IDLE: begin
-                if (miss) begin
-                    req_valid <= 1'b1;
-                    req_addr  <= shade_base + AW'({w_tag, 6'd0});
-                    asked     <= 6'd0;
-                    got       <= 6'd0;
-                    fetches   <= fetches + 32'd1;
-                    fstate    <= F_READ;
-                end
-            end
-            F_READ: begin
-                if (req_valid && req_ready) begin
-                    asked    <= asked + 6'd1;
-                    req_addr <= req_addr + AW'(1);
-                    if (asked == 6'(2 * FIELDS - 1)) req_valid <= 1'b0;
-                end
-                if (rsp_valid) begin
-                    in_words <= {rsp_rdata, in_words[RW-1:16]};
-                    got      <= got + 6'd1;
-                    if (got == 6'(2 * FIELDS - 1)) fstate <= F_WRITE;
-                end
-            end
-            // The record goes into its entry, and in the next clock the entry
-            // gets its key. By now R has long been empty (W has waited for at
-            // least 40 clocks), and U and W hold what they held: asserted below.
-            F_WRITE: fstate <= F_KEY;
-            F_KEY: begin
-                key[oldest]   <= w_tag;
-                w_which       <= oldest;
-                w_ok          <= 1'b1;
-                // The pixel behind was compared with the key that goes.
-                u_match[oldest] <= same;
-                there[oldest] <= 1'b1;
-                oldest        <= oldest + 4'd1;
-                fstate        <= F_IDLE;
-            end
-        endcase
+        // The set-ups, in the order the places were given.
+        su_start <= 1'b0;
+        if (!su_run && todo != fill) begin
+            su_start    <= 1'b1;
+            su_triangle <= want[todo];
+            su_run      <= 1'b1;
+        end
+        if (su_done) begin
+            ready[todo] <= 1'b1;
+            todo        <= todo + 5'd1;
+            su_run      <= 1'b0;
+        end
 
         if (start) a_next <= 11'd0;
 
@@ -456,36 +488,43 @@ module tile_shade #(
         if (rst) begin
             a_valid   <= 1'b0;
             a_next    <= 11'd1024;
-            ahead     <= 4'd0;
+            ahead     <= 7'd0;
             b_valid   <= 1'b0;
             c_valid   <= 1'b0;
             t_valid   <= 1'b0;
-            u_valid   <= 1'b0;
+            x_valid   <= 1'b0;
+            y_valid   <= 1'b0;
+            y_new     <= 1'b0;
             w_valid   <= 1'b0;
             r_valid   <= 1'b0;
+            r_new     <= 1'b0;
             m_valid   <= 1'b0;
             s_valid   <= 1'b0;
             v_valid   <= 1'b0;
             p_valid   <= 1'b0;
-            req_valid <= 1'b0;
             there     <= '0;
-            oldest    <= 4'd0;
+            ready     <= '0;
+            fill      <= 5'd0;
+            todo      <= 5'd0;
+            span      <= 5'd0;
+            span_ok   <= 1'b0;
+            su_start  <= 1'b0;
+            su_run    <= 1'b0;
             fetches   <= 32'd0;
-            fstate    <= F_IDLE;
         end
     end
 
-    assign busy = !a_next[10] || (ahead != 4'd0) || u_valid || w_valid || r_valid || m_valid || s_valid || v_valid || p_valid || px_valid || taken
-                  || (on_the_way != 5'd0) || (fstate != F_IDLE);
+    assign busy = !a_next[10] || (ahead != 7'd0) || w_valid || r_valid || m_valid || s_valid || v_valid || p_valid || px_valid || taken
+                  || (on_the_way != 5'd0) || (todo != fill) || su_run || su_busy;
 `ifndef SYNTHESIS
     always_ff @(posedge clk) begin
-        if (!rst && (fstate == F_WRITE || fstate == F_KEY)) begin
-            assert (!r_valid)
-                else $error("tile_shade: a record written while a pixel reads the cache");
-            assert (!(f_valid && u_load))
-                else $error("tile_shade: a pixel compared with a key in the clock it changes");
-            assert (same == (u_tag == w_tag))
-                else $error("tile_shade: U or W changed while a record was written");
+        if (!rst) begin
+            assert (!(r_valid && !r_none && !(ready[r_which] && want[r_which] == r_tag)))
+                else $error("tile_shade: a pixel reads a record that is not its triangle's");
+            assert (!(su_done && r_valid && !r_none && r_which == todo))
+                else $error("tile_shade: a record written while a pixel reads it");
+            assert (span <= 5'd16)
+                else $error("tile_shade: more new triangles on the way than places to spare");
         end
     end
 `endif

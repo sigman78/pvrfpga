@@ -1,45 +1,45 @@
 // The tile renderer: a frame of triangles from the memory into a
 // framebuffer, tile by tile.
 //
-//   Pass 1   tile_binner   every triangle's number into the lists of the
-//                          tiles it touches
+//   load     tile_load     the frame's vertices, triangles, materials and
+//                          tile lists out of the memory into block RAM
 //   then for each of the 300 tiles of 32 x 32 pixels:
-//   Pass 2A  tile_hsr      which triangle is visible at each pixel
-//   Pass 2B  tile_shade    each pixel's values from its triangle's record,
-//            shade_pipe    and its colour from them (textures through
-//            rast_cache)   into a memory of the tile's 1,024 colours
+//   Pass 2A  tile_hsr      which triangle is visible at each pixel; a
+//            tile_setup    triangle is set up from its vertices
+//   Pass 2B  tile_shade    each pixel's values from its triangle's planes,
+//            tile_attr     which are set up from its vertices when it is seen
+//            shade_pipe    to be visible; the pixel's colour from them
+//            rast_cache    (textures through a cache) into a memory of the
+//                          tile's 1,024 colours
 //   Pass 2C  (here)        that memory to the framebuffer, a row of 32 words
 //                          at a time
 //
 // What is drawn is sim/ref_model/ (`pvr_ref`); sim/verilator/tb_render.cpp
 // holds this to it, frame for frame.
 //
-// In the memory (word addresses; a record's 32-bit fields are two words
-// each, the lower first; sim/ref_model/format.hpp says what they are):
+// In the memory (word addresses):
 //
-//   GEOM_BASE  + 32 n   triangle n's geometry record (edges, depth)
-//   SHADE_BASE + 64 n   its shading record (colour, texture, modes)
-//   LIST_BASE  + LIST_LEN * tile   the tile's list, written by Pass 1
+//   FRAME_BASE          the frame: vertices, triangles, materials, tile
+//                       lists (sim/ref_model/indexed.hpp says how)
 //   FB_BASE    + STRIDE * y + x    the image
 //
 // Registers (32 bits; offsets from this target's address):
 //
 //   00  CTRL        write bit 0: draw a frame; bit 1: forget the textures kept
 //                   (they have changed in the memory). read bit 0: busy
-//   04  TRIANGLES   how many, 0 .. 4095
-//   08  GEOM_BASE
-//   0C  SHADE_BASE
-//   10  LIST_BASE
+//   04  TRIANGLES   read only: how many the frame loaded last has
+//   08  FRAME_BASE
 //   14  FB_BASE
 //   18  BACKGROUND  the colour where no triangle is
 //   1C  FOG_COLOR
 //   20  FOG_TABLE   write only: [13:8] an entry, [7:0] the amount of fog there
 //   24  CLOCKS      read only, of the last frame: clocks it took,
-//   28  BIN_CLOCKS    of them Pass 1,
+//   28  LOAD_CLOCKS   of them the load,
 //   2C  TILE_CLOCKS   and the longest tile
-//   30  DROPPED       list entries that found their list full
+//   30  PASSED      read only, since reset: list entries passed over because
+//                   they name no triangle of the frame
 //   34  QUADS       read only, since reset: quads visited by Pass 2A,
-//   38  RECORDS       shading records fetched by Pass 2B,
+//   38  RECORDS       triangles set up for shading by Pass 2B,
 //   3C  TEX_BLOCKS    blocks of texture fetched
 //   40  OVER        read only, of the last frame: tiles that took more than
 //                   BUDGET clocks
@@ -49,10 +49,10 @@
 //                   for as many as the shorter side has, the longer side's
 //                   others above). Only the tiles it covers are drawn.
 //
-// Translucent triangles (a bit of the record) are drawn as opaque ones.
+// Translucent triangles (a bit of their list entries) are not drawn.
 module tile_render #(
     parameter int unsigned AW          = 24,
-    parameter int unsigned LIST_BITS   = 9,      // a tile's list has 2**LIST_BITS entries
+    parameter int unsigned LIST_AW     = 14,     // the tiles' lists have 2**LIST_AW entries in all
     parameter int unsigned STRIDE_BITS = 10,     // the image's lines are 2**STRIDE_BITS words apart
     parameter int unsigned CACHE_SETS  = 9,      // the texture cache keeps 2**CACHE_SETS blocks of 64 words
     parameter int unsigned BUDGET      = 5600    // clocks a tile at 60 frames a second
@@ -98,14 +98,14 @@ module tile_render #(
     localparam int unsigned BLOCK = 6;
 
     // ---- registers ------------------------------------------------------------------
-    logic [11:0]   triangles;
-    logic [AW-1:0] geom_base, shade_base, list_base, fb_base;
+    logic [12:0]   triangles;
+    logic [AW-1:0] frame_base, fb_base;
     logic [15:0]   background, fog_color;
     logic          target_on;
     logic [3:0]    target_nu, target_nv;
-    logic [31:0]   clocks, bin_clocks, tile_clocks, over;
+    logic [31:0]   clocks, load_clocks, tile_clocks, over;
     logic [31:0]   frame_timer, tile_timer;
-    logic [15:0]   dropped;
+    logic [15:0]   passed;
     logic [31:0]   quads, records, tex_blocks;
 
     // What a write sets off goes through a register first: the bus's address
@@ -128,16 +128,14 @@ module tile_render #(
         unique case (bus_addr)
             8'h00:   bus_rdata = {31'd0, busy};
             8'h04:   bus_rdata = 32'(triangles);
-            8'h08:   bus_rdata = 32'(geom_base);
-            8'h0C:   bus_rdata = 32'(shade_base);
-            8'h10:   bus_rdata = 32'(list_base);
+            8'h08:   bus_rdata = 32'(frame_base);
             8'h14:   bus_rdata = 32'(fb_base);
             8'h18:   bus_rdata = 32'(background);
             8'h1C:   bus_rdata = 32'(fog_color);
             8'h24:   bus_rdata = clocks;
-            8'h28:   bus_rdata = bin_clocks;
+            8'h28:   bus_rdata = load_clocks;
             8'h2C:   bus_rdata = tile_clocks;
-            8'h30:   bus_rdata = 32'(dropped);
+            8'h30:   bus_rdata = 32'(passed);
             8'h34:   bus_rdata = quads;
             8'h38:   bus_rdata = records;
             8'h3C:   bus_rdata = tex_blocks;
@@ -150,10 +148,7 @@ module tile_render #(
     always_ff @(posedge clk) begin
         if (write && !busy) begin
             unique case (bus_addr)
-                8'h04:   triangles  <= bus_wdata[11:0];
-                8'h08:   geom_base  <= bus_wdata[AW-1:0];
-                8'h0C:   shade_base <= bus_wdata[AW-1:0];
-                8'h10:   list_base  <= bus_wdata[AW-1:0];
+                8'h08:   frame_base <= bus_wdata[AW-1:0];
                 8'h14:   fb_base    <= bus_wdata[AW-1:0];
                 8'h18:   background <= bus_wdata[15:0];
                 8'h1C:   fog_color  <= bus_wdata[15:0];
@@ -162,11 +157,8 @@ module tile_render #(
             endcase
         end
         if (rst) begin
-            triangles  <= 12'd0;
             target_on  <= 1'b0;
-            geom_base  <= AW'('h200000);
-            shade_base <= AW'('h300000);
-            list_base  <= AW'('h100000);
+            frame_base <= AW'('h200000);
             fb_base    <= '0;
             background <= 16'd0;
             fog_color  <= 16'd0;
@@ -174,14 +166,14 @@ module tile_render #(
     end
 
     // ---- the frame ------------------------------------------------------------------
-    typedef enum logic [3:0] {S_IDLE, S_BIN, S_COUNT, S_HERE, S_HSR, S_HSR_WAIT, S_SHADE, S_SHADE_WAIT, S_FLUSH, S_NEXT, S_LAST} state_t;
+    typedef enum logic [3:0] {S_IDLE, S_LOAD, S_COUNT, S_HERE, S_STOP, S_LIST, S_HSR, S_HSR_WAIT, S_SHADE, S_SHADE_WAIT, S_FLUSH, S_NEXT, S_LAST} state_t;
     state_t state;
 
     logic [4:0] tx;
     logic [3:0] ty;
     logic [8:0] tile;
 
-    logic bin_start, bin_busy;
+    logic load_start, load_busy;
     logic hsr_start, hsr_busy;
     logic sh_start, sh_busy;
     logic pipe_busy;
@@ -208,63 +200,75 @@ module tile_render #(
     logic [AW-1:0] mux_addr;
     logic [15:0]   mux_wdata;
 
-    // ---- Pass 1 ---------------------------------------------------------------------
-    logic [LIST_BITS:0] cnt_value, entries;
-    logic               bin_req_valid, bin_req_write;
-    logic [AW-1:0]      bin_req_addr;
-    logic [15:0]        bin_req_wdata;
+    // ---- the load ---------------------------------------------------------------------
+    logic               load_req_valid;
+    logic [AW-1:0]      load_req_addr;
+    logic [LIST_AW:0]   first, stop;         // the tile's list among the entries
+    logic [8:0]         off_raddr;
+    logic [15:0]        off_q;
+    logic [LIST_AW-1:0] list_raddr;
+    logic [12:0]        list_q;
+    logic [11:0]        tri_raddr, pos_raddr;
+    logic [43:0]        tri_q;
+    logic [47:0]        pos_q;
+    logic [95:0]        att_q;
+    logic [7:0]         mat_raddr, look_raddr;
+    logic [3:0]         mat_q;
+    logic [63:0]        look_q;
+    // Triangles and positions are read by Pass 2A's set-up or by Pass 2B's, whichever pass it is.
+    logic [11:0]        hsr_tri_raddr, hsr_pos_raddr, sh_tri_raddr, sh_vtx_raddr;
 
-    wire in_bin   = (state == S_BIN);
-    wire in_hsr   = (state == S_HSR || state == S_HSR_WAIT);
+    wire in_load  = (state == S_LOAD);
     wire in_shade = (state == S_SHADE || state == S_SHADE_WAIT);
 
-    tile_binner #(.AW(AW), .LIST_BITS(LIST_BITS)) u_binner (
+    tile_load #(.AW(AW), .LIST_AW(LIST_AW)) u_load (
         .clk, .rst,
-        .start    (bin_start),
-        .busy     (bin_busy),
-        .triangles(triangles),
-        .geom_base(geom_base),
-        .list_base(list_base),
-        .dropped  (dropped),
-        .cnt_tile (tile),
-        .cnt_value(cnt_value),
-        .req_valid(bin_req_valid),
-        .req_ready(mux_ready && in_bin),
-        .req_write(bin_req_write),
-        .req_addr (bin_req_addr),
-        .req_wdata(bin_req_wdata),
-        .rsp_valid(ans_valid && in_bin),
-        .rsp_rdata(ans_rdata)
+        .start     (load_start),
+        .busy      (load_busy),
+        .frame_base(frame_base),
+        .triangles (triangles),
+        .pos_raddr, .pos_q, .att_raddr(sh_vtx_raddr), .att_q, .tri_raddr, .tri_q, .mat_raddr, .mat_q,
+        .look_raddr, .look_q, .off_raddr, .off_q, .list_raddr, .list_q,
+        .req_valid (load_req_valid),
+        .req_ready (mux_ready && in_load),
+        .req_addr  (load_req_addr),
+        .rsp_valid (ans_valid && in_load),
+        .rsp_rdata (ans_rdata)
     );
 
+    // A tile's list is from its offset to the next tile's; neither is taken
+    // beyond the entries there are, nor the end before the start.
+    assign off_raddr = (state == S_HERE) ? tile + 9'd1 : tile;
+    // (The memory's word goes into a register before anything is done with it.)
+    logic [15:0]     off_r;
+    wire [LIST_AW:0] off_c = (off_r > 16'd1 << LIST_AW) ? (LIST_AW + 1)'(1) << LIST_AW : off_r[LIST_AW:0];
+
     // ---- Pass 2A --------------------------------------------------------------------
-    logic               hsr_req_valid;
-    logic [AW-1:0]      hsr_req_addr;
     logic [4:0]         rd_x, rd_y;
     logic [11:0]        rd_tag;
     logic [15:0]        rd_depth;
 
-    tile_hsr #(.AW(AW), .LIST_BITS(LIST_BITS)) u_hsr (
+    tile_hsr #(.LIST_AW(LIST_AW)) u_hsr (
         .clk, .rst,
         .start    (hsr_start),
         .busy     (hsr_busy),
         .tx, .ty,
-        .entries  (entries),
-        .list_addr(list_base + AW'({tile, LIST_BITS'(0)})),
-        .geom_base(geom_base),
+        .first, .stop,
+        .triangles(triangles),
         .rd_x, .rd_y, .rd_tag, .rd_depth,
         .quads    (quads),
-        .req_valid(hsr_req_valid),
-        .req_ready(mux_ready && in_hsr),
-        .req_addr (hsr_req_addr),
-        .rsp_valid(ans_valid && in_hsr),
-        .rsp_rdata(ans_rdata)
+        .passed   (passed),
+        .list_raddr, .list_q, .tri_raddr(hsr_tri_raddr), .tri_q, .pos_raddr(hsr_pos_raddr), .pos_q(pos_q[43:0]),
+        .mat_raddr, .mat_q
     );
 
-    // ---- Pass 2B --------------------------------------------------------------------
-    logic               sh_req_valid;
-    logic [AW-1:0]      sh_req_addr;
+    // (Which pass it is, in a register of its own next to the choice.)
+    logic shading;
+    always_ff @(posedge clk) shading <= in_shade && !rst;
+    assign tri_raddr = shading ? sh_tri_raddr : hsr_tri_raddr;
+    assign pos_raddr = shading ? sh_vtx_raddr : hsr_pos_raddr;
 
+    // ---- Pass 2B --------------------------------------------------------------------
     logic               px_valid, px_ready;
     logic [9:0]         px_id;
     logic [1:0]         px_x, px_y;
@@ -281,19 +285,14 @@ module tile_render #(
         .start     (sh_start),
         .busy      (sh_busy),
         .tx, .ty,
-        .shade_base(shade_base),
         .background(background),
         .forget    (go),
         .fetches   (records),
         .rd_x, .rd_y, .rd_tag, .rd_depth,
+        .tri_raddr(sh_tri_raddr), .tri_q, .vtx_raddr(sh_vtx_raddr), .pos_q, .att_q, .look_raddr, .look_q,
         .px_valid, .px_ready, .px_id, .px_x, .px_y, .px_depth, .px_rgb, .px_s, .px_t, .px_q, .px_lod,
         .px_texture, .px_filter, .px_mip, .px_trilinear, .px_fog, .px_dither, .px_tex_base, .px_tex_nu, .px_tex_nv,
-        .px_tex_levels,
-        .req_valid (sh_req_valid),
-        .req_ready (mux_ready && in_shade),
-        .req_addr  (sh_req_addr),
-        .rsp_valid (ans_valid && in_shade),
-        .rsp_rdata (ans_rdata)
+        .px_tex_levels
     );
 
     logic                     out_valid;
@@ -379,8 +378,13 @@ module tile_render #(
     logic        fl_start;         // one clock: flush the half just filled, the tile at tx, ty
     logic        fl_run, fl_half;
     // The last tile across and down: of the screen, or of the render target.
-    wire [4:0]   last_tx = !target_on ? 5'd19 : (target_nu > 4'd5) ? 5'((8'd1 << (target_nu - 4'd5)) - 8'd1) : 5'd0;
-    wire [3:0]   last_ty = !target_on ? 4'd14 : (target_nv > 4'd5) ? 4'((8'd1 << (target_nv - 4'd5)) - 8'd1) : 4'd0;
+    // (In registers: they change only between frames.)
+    logic [4:0]  last_tx;
+    logic [3:0]  last_ty;
+    always_ff @(posedge clk) begin
+        last_tx <= !target_on ? 5'd19 : (target_nu > 4'd5) ? 5'((8'd1 << (target_nu - 4'd5)) - 8'd1) : 5'd0;
+        last_ty <= !target_on ? 4'd14 : (target_nv > 4'd5) ? 4'((8'd1 << (target_nv - 4'd5)) - 8'd1) : 4'd0;
+    end
     logic [4:0]  fl_tx;
     logic [3:0]  fl_ty;
     logic [10:0] fl_next;          // the next colour to read
@@ -468,24 +472,15 @@ module tile_render #(
     always_comb begin
         mux_valid = 1'b0;
         mux_write = 1'b0;
-        mux_addr  = bin_req_addr;
-        mux_wdata = bin_req_wdata;
-        if (in_bin) begin
-            mux_valid = bin_req_valid;
-            mux_write = bin_req_write;
-        end else if (in_hsr) begin
-            mux_valid = hsr_req_valid;
-            mux_addr  = hsr_req_addr;
-        end else if (in_shade) begin
-            mux_valid = sh_req_valid;
-            mux_addr  = sh_req_addr;
-        end
+        mux_addr  = load_req_addr;
+        mux_wdata = 16'd0;
+        if (in_load) mux_valid = load_req_valid;
     end
 
     // ---- the sequence -----------------------------------------------------------------
     always_ff @(posedge clk) begin
-        bin_start <= 1'b0;
-        hsr_start <= 1'b0;
+        load_start <= 1'b0;
+        hsr_start  <= 1'b0;
         sh_start  <= 1'b0;
         fl_start  <= 1'b0;
         frame_timer <= frame_timer + 32'd1;
@@ -496,29 +491,38 @@ module tile_render #(
         unique case (state)
             S_IDLE: begin
                 if (go) begin
-                    bin_start   <= 1'b1;
+                    load_start  <= 1'b1;
                     frame_timer <= 32'd0;
                     tile_clocks <= 32'd0;
                     over        <= 32'd0;
-                    state       <= S_BIN;
+                    state       <= S_LOAD;
                 end
             end
-            S_BIN: begin
-                if (!bin_start && !bin_busy) begin
-                    bin_clocks <= frame_timer;
+            S_LOAD: begin
+                if (!load_start && !load_busy) begin
+                    load_clocks <= frame_timer;
                     tx         <= 5'd0;
                     ty         <= 4'd0;
                     tile       <= 9'd0;
                     state      <= S_COUNT;
                 end
             end
-            S_COUNT: begin                 // the tile's count is asked for
+            S_COUNT: begin                 // where the tile's list starts is asked for
                 tile_timer <= 32'd0;
                 state      <= S_HERE;
             end
-            S_HERE: begin                  // and here it is
-                entries <= cnt_value;
-                state   <= S_HSR;
+            S_HERE: begin                  // here it is; and where the next tile's starts
+                off_r <= off_q;
+                state <= S_STOP;
+            end
+            S_STOP: begin
+                off_r <= off_q;
+                first <= off_c;
+                state <= S_LIST;
+            end
+            S_LIST: begin
+                stop  <= (off_c < first) ? first : off_c;
+                state <= S_HSR;
             end
             S_HSR: begin
                 hsr_start <= 1'b1;

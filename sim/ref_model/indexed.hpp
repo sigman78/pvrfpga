@@ -1,0 +1,212 @@
+// A frame as vertices, triangles, materials and tile lists, and triangle
+// set-up as the board is to do it. (docs/goal-10k-tri.md, "A cap of 4,096
+// triangles and a fast link". A proposal being measured: no hardware reads
+// this format yet, and render() with records stays what the hardware is held
+// to.)
+//
+// The PC transforms, clips, rounds and culls as before, and then sends, in
+// place of two finished records a triangle:
+//
+//   vertices    each once, however many triangles share it
+//   triangles   three vertex numbers and a material number
+//   materials   modes and texture, a table of up to 256
+//   tile lists  one after the other, each as long as its tile needs, found
+//               by 301 offsets
+//
+// The board works a triangle's edge functions, its depth plane and (for the
+// triangles that are visible) its six attribute planes out of the vertices,
+// in whole numbers.
+//
+// The frame's words in the memory, in this order:
+//
+//   4            how many vertices, triangles, materials, list entries
+//   3 a vertex   positions: [13:0] x, [27:14] y (sixteenths of a pixel),
+//                [43:28] depth, [47:44] e (below)
+//   6 a vertex   attributes: [23:0] q, [47:24] s, [71:48] t (signed),
+//                [79:72] red, [87:80] green, [95:88] blue
+//   3 a triangle [11:0] vertex and [15:12] four bits of the material, three
+//                times: the material's low four, its high four, nothing
+//   4 a material [0] texture [1] filtered [2] MIP mapped [3] trilinear [4] fog
+//                [5] dithering [6] no depth test [7] no depth write [8] the
+//                texture has MIP levels [9] the level is named
+//                [11:10] culling (0 none, 1 triangles of negative area as
+//                given, 2 of positive; positive is clockwise on the screen);
+//                then 16 bits `lod`: the named level times 16, or what is
+//                added to the MIP word (sixteenths of a level, signed);
+//                then [23:0] the texture's address, [27:24], [31:28] the
+//                logarithms of its width and height
+//   301          where each tile's list starts among the entries; the last
+//                is where they end
+//   1 an entry   [11:0] the triangle, [15] it is translucent
+//
+// Positions and attributes are two tables so that a pass can have one
+// without the other: Pass 2A needs positions only.
+//
+// A vertex's texture values. q is 1 / w as a 24-bit number with its top bit
+// set and an exponent e of its own: 1 / w = q * 2^-e on a scale the PC
+// chooses for the frame (e = 0 at the vertex nearest the eye). s and t are
+// u * q / 4096 and v * q / 4096, with u and v in texels, so that a pixel's
+// u = 4096 S / Q as before (pixel.hpp). For a triangle the board takes the
+// smallest e of its three vertices and shifts the other two vertices' q, s
+// and t right by the difference, all of them left by 7: Q is then 2^30 or
+// more at the triangle's nearest vertex.
+//
+// A plane (depth, a colour, S, T, Q) through three vertex values v0, v1, v2:
+//
+//     across = (v1 - v0)(y2 - y0) - (v2 - v0)(y1 - y0)
+//     down   = (v2 - v0)(x1 - x0) - (v1 - v0)(x2 - x0)
+//     step for a pixel = 16 * across / area, 16 * down / area
+//
+// with the division done by a reciprocal: the area's leading zeros are
+// shifted out, the reciprocal of its upper 16 bits is pixel.hpp's (the one
+// the perspective division has), and the product is shifted back and rounded.
+// A step is right to about one part in 2^14. The start is worked out from the
+// rounded steps and vertex 0,
+//
+//     value(px, py) = v0 + (step_x (16 px + 8 - x0) + step_y (16 py + 8 - y0)) / 16
+//
+// (rounded down, low 32 bits; the steps here with four bits above their 32) so the plane is exact at vertex 0 and off by a
+// step's error times the distance elsewhere. Depth and colour are in 16.16
+// with half a unit added, S, T and Q whole numbers, as in format.hpp.
+//
+// The board is to do this for each tile a triangle is in, in the tile's own
+// coordinates. That gives these same words: the tile's origin is a whole
+// number of pixels away, the steps do not depend on it, and step times a
+// whole number of pixels is exact. So the model sets a triangle up once, as a
+// record of format.hpp, and counts a set-up for each list entry.
+//
+// The MIP word. format.hpp's word is 16 log2 of the texels a pixel's step
+// crosses at the triangle's middle, on Q's scale. With S3, T3, Q3 the sums of
+// the three vertices' values and ss, ts, qs a direction's steps, that length
+// is that of (ss Q3 - S3 qs, ts Q3 - T3 qs) times a constant: no division.
+// The length is taken as the larger part, or 7/8 of it plus half the smaller
+// if that is more (3% off at most); its logarithm as the place of its first
+// 1 and a table of 16 for the four bits below it.
+#pragma once
+#include <array>
+#include <compare>
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+#include "format.hpp"
+#include "pipeline.hpp"
+#include "setup.hpp"
+
+namespace pvr {
+
+inline constexpr int MAX_VERTICES = 4096;
+inline constexpr int MAX_MATERIALS = 256;
+inline constexpr int MAX_ENTRIES = 16384;      // over all the lists
+inline constexpr int CULL_NONE = 0, CULL_NEGATIVE = 1, CULL_POSITIVE = 2;
+inline constexpr uint16_t ENTRY_TRANSLUCENT = 0x8000;
+inline constexpr int POSITION_WORDS = 3, ATTRIBUTE_WORDS = 6, TRIANGLE_WORDS = 3, MATERIAL_WORDS = 4;
+
+struct IndexedVertex {
+    int x = 0, y = 0;          // sixteenths of a pixel, 14 bits
+    int z = 0;                 // 16 bits
+    int e = 0;                 // 0 .. 15
+    uint32_t q = 1 << 23;      // 24 bits
+    int32_t s = 0, t = 0;      // 24 bits, signed
+    int r = 255, g = 255, b = 255;
+    auto operator<=>(const IndexedVertex&) const = default;
+};
+
+struct IndexedTriangle {
+    std::array<uint16_t, 3> v{};
+    uint8_t material = 0;
+};
+
+struct IndexedMaterial {
+    bool texture = false, filter = false, mip = false, trilinear = false, fog = false, dither = false;
+    bool no_test = false, no_write = false, tex_levels = false, named_level = false;
+    int cull = CULL_NONE;
+    int lod = 0;               // 16 bits, signed
+    uint32_t tex_base = 0;
+    int tex_nu = 0, tex_nv = 0;
+    auto operator<=>(const IndexedMaterial&) const = default;
+};
+
+struct IndexedFrame {
+    std::vector<IndexedVertex> vertices;
+    std::vector<IndexedTriangle> triangles;
+    std::vector<IndexedMaterial> materials;
+    std::array<uint32_t, TILES + 1> offset{};
+    std::vector<uint16_t> entries;
+
+    bool fits() const;                       // within the format's limits
+    size_t words() const;                    // in the memory
+    std::vector<uint16_t> pack() const;      // fits() must hold
+    static IndexedFrame unpack(const std::vector<uint16_t>& words);
+};
+
+// ---- the PC's part ---------------------------------------------------------------
+
+struct BuildOptions {
+    bool exact = true;      // a tile gets a triangle only if the edge functions allow a pixel there; else: bounding boxes
+    bool by_tile = true;    // vertices numbered in the order the tiles' lists first use them; else: as submitted
+};
+
+// The frame for the records `pb`, which submit() made while `log` was named.
+// Triangle n is record n.
+IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, const BuildOptions& options = {});
+
+// How many of `pb`'s first triangles a frame can hold: the scenes that give every triangle vertices of its own
+// have more vertices than the format.
+size_t fitting(const std::vector<Record>& pb, const SourceLog& log);
+
+// A scene: the triangles drawn into textures before the frame (World::before), each a frame of its own, and the
+// frame. `pb` is cut to what fits.
+struct IndexedPass {
+    IndexedFrame frame;
+    Texture target;
+};
+struct IndexedScene {
+    std::vector<IndexedPass> before;
+    IndexedFrame frame;
+};
+IndexedScene build_indexed_scene(std::vector<Record>& pb, const World& world, const SourceLog& log, const BuildOptions& options = {});
+
+// ---- the board's part ------------------------------------------------------------
+
+// A cache of vertex attributes in front of the memory, counted only: lines of `line` vertices, a line's place its
+// number's lowest bits.
+struct VertexCacheCount {
+    int line, sets;
+    uint64_t lines_fetched = 0;
+};
+
+struct IndexedStats {
+    Stats passes;                        // the passes' own counters
+    uint64_t entries = 0;                // list entries: Pass 2A's set-ups
+    uint64_t entries_culled = 0;         // of them, given up after the area's sign
+    uint64_t shade_setups = 0;           // Pass 2B's set-ups: triangles not among the 16 kept
+    uint64_t visible_vertices = 0;       // different vertices of the visible triangles of a tile, summed over the tiles
+    uint64_t vertices_used = 0;          // different vertices of all visible triangles
+    std::vector<VertexCacheCount> caches;
+    // How far a plane is from a vertex's value at vertices 1 and 2 (at vertex 0 it is exact).
+    double depth_error_max = 0, depth_error_sum = 0;   // depth units
+    double texel_error_max = 0, texel_error_sum = 0;   // texels, S and T through Q at that vertex
+    uint64_t depth_errors = 0, texel_errors = 0;       // how many went into the sums
+    // The MIP level of a pixel at the middle of a triangle against the same from `against`'s records (setup.cpp's
+    // word for the same triangle), sixteenths of a level.
+    int lod_off_max = 0;
+    double lod_off_sum = 0;
+    uint64_t lods = 0;
+};
+
+// Triangle n set up: the record of format.hpp that the passes work from. Nothing if the triangle has no area, is
+// culled, or no pixel's centre can be in it. With `stats`, its planes' errors are added to them.
+std::optional<Record> board_setup(const IndexedFrame& frame, size_t n, IndexedStats* stats = nullptr);
+
+Frame render_indexed(const IndexedFrame& frame, const World& world, IndexedStats* stats = nullptr,
+                     const std::vector<Record>* against = nullptr);
+
+// A frame's triangles set up (a triangle that is not drawn has an empty record), and its lists as the passes
+// take them. With `stats`, entries are counted.
+std::vector<Record> board_records(const IndexedFrame& frame, Lists* lists = nullptr, IndexedStats* stats = nullptr);
+
+// The scene's passes into the textures of a copy of `world` (handed back in `after` if wanted), then its frame.
+Frame render_indexed_scene(const IndexedScene& scene, const World& world, IndexedStats* stats = nullptr, World* after = nullptr);
+
+}  // namespace pvr

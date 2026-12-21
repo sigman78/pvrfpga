@@ -341,47 +341,61 @@ async def framebuffer_on_screen(dut):
 
 
 PVR = 0x0400      # the tile renderer's registers, rtl/tile/tile_render.sv
-PVR_CTRL, PVR_TRIANGLES, PVR_GEOM, PVR_SHADE, PVR_LIST, PVR_FB, PVR_BACKGROUND = (
-    PVR + 0x00, PVR + 0x04, PVR + 0x08, PVR + 0x0C, PVR + 0x10, PVR + 0x14, PVR + 0x18)
-PVR_CLOCKS, PVR_DROPPED, PVR_QUADS = PVR + 0x24, PVR + 0x30, PVR + 0x34
+PVR_CTRL, PVR_TRIANGLES, PVR_FRAME, PVR_FB, PVR_BACKGROUND = (
+    PVR + 0x00, PVR + 0x04, PVR + 0x08, PVR + 0x14, PVR + 0x18)
+PVR_CLOCKS, PVR_PASSED, PVR_QUADS = PVR + 0x24, PVR + 0x30, PVR + 0x34
 
 
-def rectangle(x0, x1, y0, y1, depth, colour):
-    """Both records of a 'triangle' whose edge functions are zero everywhere:
-    all of its bounding box is inside. The box begins at even and ends at odd
-    pixels: Pass 2A walks it in quads of 2x2 and asks only the edge functions
-    which of a quad's pixels are inside (a real triangle's say no outside its
-    box). As memory words, low half first."""
-    geom_rec = [x0 | x1 << 16, y0 | y1 << 16, 0, 0, 0, 0, 0, 0, depth << 16] + [0] * 7
-    shade_rec = [0] * 32
-    for ch in range(3):
-        shade_rec[3 * ch] = colour[ch] << 16
-    words = lambda fields: [half for f in fields for half in (f & 0xFFFF, f >> 16)]
-    return words(geom_rec), words(shade_rec)
+def frame_words(boxes):
+    """The frame of sim/ref_model/indexed.hpp for rectangles (x0, x1, y0, y1, depth, colour), both ends
+    included: four vertices of that colour and two triangles each, one material, and every tile's list by
+    bounding box."""
+    positions, colours, triangles = [], [], []
+    lists = [[] for _ in range(300)]
+    for x0, x1, y0, y1, depth, colour in boxes:
+        first = len(positions)
+        positions += [(16 * x, 16 * y, depth) for y in (y0, y1 + 1) for x in (x0, x1 + 1)]
+        colours += [colour] * 4
+        for corners in ((0, 1, 2), (1, 3, 2)):
+            for ty in range(y0 // 32, y1 // 32 + 1):
+                for tx in range(x0 // 32, x1 // 32 + 1):
+                    lists[ty * 20 + tx].append(len(triangles))
+            triangles.append([first + c for c in corners])
+    entries = [n for tile in lists for n in tile]
+    words = [len(positions), len(triangles), 1, len(entries)]
+    for x, y, z in positions:
+        v = x | y << 14 | z << 28
+        words += [v & 0xFFFF, v >> 16 & 0xFFFF, v >> 32]
+    for r, g, b in colours:                                 # attributes: q, s, t (no texture), then the colour
+        words += [0, 0x80, 0, 0, r << 8, b << 8 | g]
+    for a, b, c in triangles:
+        words += [a, b, c]                                  # material 0
+    words += [0] * 4                                        # which has every switch off
+    at = 0
+    for tile in lists:
+        words.append(at)
+        at += len(tile)
+    words.append(at)
+    return words + entries
 
 
 @cocotb.test()
 async def renderer_draws_a_frame(dut):
     """The tile renderer behind the PC's port, with the display reading the
-    same framebuffer while it is drawn: two rectangles, the nearer over the
-    farther, over a background."""
+    same framebuffer while it is drawn: two rectangles of two triangles each,
+    the nearer over the farther, over a background."""
     pc = await start(dut)
-    geom, shade, lists, fb = 0x200000, 0x300000, 0x100000, 0x080000
+    frame, fb = 0x200000, 0x080000
     far, near, background = (200, 100, 50), (10, 250, 130), 0x1234
     #            x0   x1   y0   y1  depth
     boxes = [(100, 299, 50, 199, 0x4000, far), (250, 421, 150, 301, 0x2000, near)]
-    for n, box in enumerate(boxes):
-        geom_rec, shade_rec = rectangle(*box)
-        await mem_write(pc, geom + 32 * n, geom_rec)
-        await mem_write(pc, shade + 64 * n, shade_rec)
+    await mem_write(pc, frame, frame_words(boxes))
 
     await pc.write(FB_BASE, fb)
     await pc.write(FB_CTRL, 1)
     await pc.write(FB_STATUS, 1)
-    for reg, value in ((PVR_TRIANGLES, len(boxes)), (PVR_GEOM, geom), (PVR_SHADE, shade), (PVR_LIST, lists),
-                       (PVR_FB, fb), (PVR_BACKGROUND, background)):
+    for reg, value in ((PVR_FRAME, frame), (PVR_FB, fb), (PVR_BACKGROUND, background)):
         await pc.write(reg, value)
-    assert await pc.read(PVR_TRIANGLES) == len(boxes)
     await pc.write(PVR_CTRL, 1)
     for _ in range(2000):
         if not await pc.read(PVR_CTRL) & 1:
@@ -405,9 +419,10 @@ async def renderer_draws_a_frame(dut):
         got = (await mem_read(pc, fb + FB_STRIDE * y + x, 1))[0]
         assert got == right(x, y), f"pixel {x},{y}: 0x{got:04x}, should be 0x{right(x, y):04x}"
 
-    assert await pc.read(PVR_DROPPED) == 0
+    assert await pc.read(PVR_PASSED) == 0
+    assert await pc.read(PVR_TRIANGLES) == 2 * len(boxes)
     clocks = await pc.read(PVR_CLOCKS)
-    assert 500_000 < clocks < 2_000_000, clocks
+    assert 400_000 < clocks < 2_000_000, clocks
     dut._log.info(f"a frame of two rectangles with the display on: {clocks} clocks")
     assert not await pc.read(FB_STATUS) & 1, "a display line arrived too late while the frame was drawn"
     no_model_errors(dut)

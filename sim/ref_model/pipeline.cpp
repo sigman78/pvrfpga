@@ -165,6 +165,7 @@ int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, int tx, int ty, c
                 visible.insert(t);
                 if (std::find(hw_kept.begin(), hw_kept.end(), t) == hw_kept.end()) {
                     hw_fetches++;
+                    hw_log.push_back(t);
                     if (hw_kept.size() == 16) hw_kept.erase(hw_kept.begin());
                     hw_kept.push_back(t);
                 }
@@ -199,10 +200,11 @@ int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, int tx, int ty, c
 namespace {
 
 // The passes over the first tiles_x x tiles_y tiles; the rest of the frame is left as it is.
-Frame render_tiles(const std::vector<Record>& pb, const World& world, Stats* stats, int tiles_x, int tiles_y) {
+Frame render_tiles(const std::vector<Record>& pb, const World& world, Stats* stats, int tiles_x, int tiles_y,
+                   const Lists* given = nullptr) {
     Frame frame(SCREEN_W * SCREEN_H);
     Binner binner;
-    Lists lists = binner.run(pb);
+    Lists lists = given ? *given : binner.run(pb);
     Hsr hsr{};
     Shade shade;
     Stats local;
@@ -237,6 +239,7 @@ Frame render_tiles(const std::vector<Record>& pb, const World& world, Stats* sta
                     else seen.insert(hsr.tag_at(x, y));
             (void)visible;
             s.visible[tile] = int(seen.size());
+            s.seen[tile].assign(seen.begin(), seen.end());
             s.visible_entries += seen.size();
             for (int k = 0; k < 3; k++) {
                 int before = -1;
@@ -265,16 +268,16 @@ Frame immediate_frame(const std::vector<Record>& pb, const World& world);
 
 }  // namespace
 
-void draw_into(const std::vector<Record>& pb, World& world, const Texture& target, Stats* stats) {
+void draw_into(const std::vector<Record>& pb, World& world, const Texture& target, Stats* stats, const Lists* lists) {
     int w = 1 << target.nu, h = 1 << target.nv;
-    into_texture(render_tiles(pb, world, stats, (w + TILE - 1) / TILE, (h + TILE - 1) / TILE), world, target);
+    into_texture(render_tiles(pb, world, stats, (w + TILE - 1) / TILE, (h + TILE - 1) / TILE, lists), world, target);
 }
 
-Frame render(const std::vector<Record>& pb, const World& world, Stats* stats) {
-    if (world.before.empty()) return render_tiles(pb, world, stats, TILES_X, TILES_Y);
+Frame render(const std::vector<Record>& pb, const World& world, Stats* stats, const Lists* lists) {
+    if (world.before.empty()) return render_tiles(pb, world, stats, TILES_X, TILES_Y, lists);
     World w = world;
     for (const Pass& pass : world.before) draw_into(pass.records, w, pass.target, nullptr);
-    return render_tiles(pb, w, stats, TILES_X, TILES_Y);
+    return render_tiles(pb, w, stats, TILES_X, TILES_Y, lists);
 }
 
 Frame immediate(const std::vector<Record>& pb, const World& world) {
