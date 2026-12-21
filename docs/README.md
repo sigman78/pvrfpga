@@ -3,6 +3,7 @@
 | File | What it is |
 | --- | --- |
 | `plan.md` | The machine in one page, decisions, the feature table against the sibling, what is open |
+| `submission.md` | How graphics gets to the renderer: what a frame consists of in the SDRAM, the renderer's registers, the serial command stream, and the Python API in `sw/host/hostlink.py` |
 | `diagrams/` | Block diagrams as Mermaid sources with their rendered SVG (`make diagrams`): `architecture` is the whole design, blocks by clock and a frame's way through the tile renderer |
 | `worklog.md` | Append-only log, one line per completed step (`scripts/log.sh "..."`) |
 | `hist/` | One longer entry per change or decision: what was built, what was found on the way, and why. Named `YYYY-MM-DD-topic.md`. The early ones name the documents the project started from (`handoff.md`, `reuse-audit.md`, `lessons.md`) and the numbered questions and phases of the plan as it then was; those are in the git history |

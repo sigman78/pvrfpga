@@ -12,7 +12,8 @@ simulation and on the board; the sibling's demo plays at 640x480, 59.5 frames a 
 frame (host link, SDRAM, DVI) and the per-pixel arithmetic come from the sibling project
 [fpga3d](https://github.com/sigman78/fpga3d), which the docs call `../vgafpga`. Not there
 yet: translucent triangles, triangle set-up on the board (records come from the PC), 100 MHz.
-`docs/plan.md` has the design, the feature table and what is open.
+`docs/plan.md` has the design, the feature table and what is open; `docs/submission.md` how a
+frame is submitted: the parameter buffer, the command stream and the Python API.
 
 ![The reference model's image of the scene `town`](docs/hist/2026-12-20-oracle-town.png)
 
