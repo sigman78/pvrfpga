@@ -15,9 +15,9 @@ From the shell (after `source scripts/env.sh`):
     python sw/host/hostlink.py test
     python sw/host/hostlink.py memtest
     python sw/host/hostlink.py bist
-    python sw/host/hostlink.py fb pattern        # a test picture in the framebuffer
-    python sw/host/hostlink.py fb image cat.png  # any picture Pillow can open
-    python sw/host/hostlink.py fb scroll         # move the picture with FB_BASE
+    python sw/host/hostlink.py fb pattern        # a test image in the framebuffer
+    python sw/host/hostlink.py fb image cat.png  # any image Pillow can open
+    python sw/host/hostlink.py fb scroll         # move the image with FB_BASE
     python sw/host/hostlink.py fb off            # back to the built-in test pattern
     python sw/host/hostlink.py render build/scenes/town.pvrs   # the tile renderer draws a scene
     python sw/host/hostlink.py play build/scenes/demo600.pvrm  # frames of a moving scene, from the board's memory
@@ -506,7 +506,7 @@ def cmd_bist(link, args):
 
 class SceneFile:
     """A scene as `build/ref/pvr_ref export` writes it: what goes into the
-    memory and the registers, and the picture and counters that are right."""
+    memory and the registers, and the image and counters that are right."""
 
     def __init__(self, path):
         data = open(path, "rb").read()
@@ -527,9 +527,9 @@ class SceneFile:
         self.textures = words(texture_words)
         self.geometry = words(32 * self.triangles)
         self.shading = words(64 * self.triangles)
-        self.picture = words(SCREEN_W * SCREEN_H)
-        # What is drawn into textures before the frame:
-        # (address, log2 width, log2 height, triangles, quads, records, first records, second records)
+        self.image = words(SCREEN_W * SCREEN_H)
+        # The render-to-texture passes before the frame:
+        # (address, log2 width, log2 height, triangles, quads, records, geometry records, shading records)
         self.passes = []
         for _ in range(passes):
             head = struct.unpack_from("<6I", data, at)
@@ -542,7 +542,7 @@ class SceneFile:
             raise HostLinkError(f"{path}: the textures do not fit below the framebuffer")
 
 
-def save_picture(path, words):
+def save_image(path, words):
     from PIL import Image
     rgb = bytearray()
     for c in words:
@@ -553,7 +553,7 @@ def save_picture(path, words):
 
 def cmd_render(link, args):
     """Load a scene, let the tile renderer draw it, read the framebuffer back
-    and compare it with the reference model's picture, every pixel."""
+    and compare it with the reference model's image, every pixel."""
     scene = SceneFile(args.scene)
     stride = link.fb_stride()
     started = time.perf_counter()
@@ -574,9 +574,9 @@ def cmd_render(link, args):
             print("this bitstream's renderer cannot draw into a texture")
             return 1
         pass_clocks = 0
-        for n, (base, nu, nv, triangles, quads, records, first, second) in enumerate(scene.passes):
-            link.mem_write(SCENE_GEOM, first)
-            link.mem_write(SCENE_SHADE, second)
+        for n, (base, nu, nv, triangles, quads, records, geom_recs, shade_recs) in enumerate(scene.passes):
+            link.mem_write(SCENE_GEOM, geom_recs)
+            link.mem_write(SCENE_SHADE, shade_recs)
             quads0, records0 = link.read_many([PVR_QUADS, PVR_RECORDS])
             link.write_many([(PVR_TRIANGLES, triangles), (PVR_FB_BASE, base), (PVR_TARGET, 0x100 | nv << 4 | nu), (PVR_CTRL, 3)])
             deadline = time.monotonic() + 5.0
@@ -623,7 +623,7 @@ def cmd_render(link, args):
             hz = args.clock * 1e6
             print(f"frame {frame}: {clocks} clocks ({hz / clocks:.1f} frames a second at {args.clock:.2f} MHz): Pass 1 {bin_clocks}, "
                   f"a tile {(clocks - bin_clocks) / 300:.0f} on average, {tile_clocks} the longest, {over} of 300 over the budget")
-            print(f"  quads {quads} (the model {scene.quads}), second records fetched {records}"
+            print(f"  quads {quads} (the model {scene.quads}), shading records fetched {records}"
                   f"{f' (the model {scene.records})' if frame == 0 else ''}, texture blocks {blocks}, list entries dropped {dropped}")
         if quads != scene.quads or dropped or (frame == 0 and records != scene.records):
             print(f"frame {frame}: the counters are not the model's")
@@ -634,15 +634,15 @@ def cmd_render(link, args):
         got = []
         for line in range(SCREEN_H):
             got += link.mem_read(SCENE_FB + line * stride, SCREEN_W)
-        wrong = [i for i in range(len(got)) if got[i] != scene.picture[i]]
+        wrong = [i for i in range(len(got)) if got[i] != scene.image[i]]
         print(f"framebuffer read back in {time.perf_counter() - started:.2f} s: "
-              + ("the model's picture, every pixel" if not wrong else
+              + ("the model's image, every pixel" if not wrong else
                  f"{len(wrong)} pixels DIFFER, the first at {wrong[0] % SCREEN_W},{wrong[0] // SCREEN_W} "
-                 f"(0x{got[wrong[0]]:04x}, the model 0x{scene.picture[wrong[0]]:04x})"))
+                 f"(0x{got[wrong[0]]:04x}, the model 0x{scene.image[wrong[0]]:04x})"))
         failed |= bool(wrong)
         if args.save:
-            save_picture(args.save, got)
-            print(f"the board's picture: {args.save}")
+            save_image(args.save, got)
+            print(f"the board's image: {args.save}")
     late = link.read(FB_STATUS) & 1
     lost = link.read(STATUS) & 1
     if late:
@@ -671,33 +671,33 @@ class FramesFile:
             return out
 
         self.textures = words(texture_words)
-        self.frames = []           # (triangles, quads, records, first records, second records)
+        self.frames = []           # (triangles, quads, records, geometry records, shading records)
         for _ in range(count):
             triangles, quads, records = struct.unpack_from("<3I", data, at)
             at += 12
             self.frames.append((triangles, quads, records, words(32 * triangles), words(64 * triangles)))
-        self.first_picture = words(SCREEN_W * SCREEN_H)
-        self.last_picture = words(SCREEN_W * SCREEN_H)
+        self.first_image = words(SCREEN_W * SCREEN_H)
+        self.last_image = words(SCREEN_W * SCREEN_H)
         if at != len(data):
             raise HostLinkError(f"{path}: {len(data) - at} bytes too many")
 
 
-PLAY_PAGES = (0x080000, 0x100000)      # two framebuffers: one shown, one drawn into
+PLAY_PAGES = (0x080000, 0x100000)      # two framebuffers: front (shown) and back (drawn into)
 PLAY_LISTS, PLAY_RECORDS = 0x180000, 0x200000
 
 
 def cmd_play(link, args):
     """A moving scene from the board's own memory: every frame's records are
-    put there once, then each frame is a handful of register writes. Drawn
-    into the page that is not shown, shown from the next display frame on."""
+    put there once, then each frame is a handful of register writes. Double
+    buffered: drawn into the back buffer, shown from the next display frame on."""
     movie = FramesFile(args.file)
     if len(movie.textures) > PLAY_PAGES[0]:
         raise HostLinkError("the textures do not fit below the framebuffers")
     started = time.perf_counter()
-    memory, places = [], []
-    for triangles, _quads, _records, first, second in movie.frames:
-        places.append((PLAY_RECORDS + len(memory), PLAY_RECORDS + len(memory) + len(first)))
-        memory += first + second
+    memory, record_addrs = [], []
+    for triangles, _quads, _records, geom_recs, shade_recs in movie.frames:
+        record_addrs.append((PLAY_RECORDS + len(memory), PLAY_RECORDS + len(memory) + len(geom_recs)))
+        memory += geom_recs + shade_recs
     if PLAY_RECORDS + len(memory) > MEM_WORDS:
         raise HostLinkError("the frames do not fit into the memory")
     if movie.textures:
@@ -713,8 +713,8 @@ def cmd_play(link, args):
           f"{len(memory) + len(movie.textures)} words loaded in {seconds:.1f} s")
 
     def draw(n, page, forget=False):
-        """Frame n into the page; returns (clocks, quads counted, dropped)."""
-        geom, shade = places[n]
+        """Frame n into the framebuffer at `page`; returns (clocks, quads counted, dropped)."""
+        geom, shade = record_addrs[n]
         link.write_many([(PVR_TRIANGLES, movie.frames[n][0]), (PVR_GEOM_BASE, geom), (PVR_SHADE_BASE, shade),
                          (PVR_FB_BASE, page), (PVR_CTRL, 3 if forget else 1)])
         deadline = time.monotonic() + 5.0
@@ -739,7 +739,7 @@ def cmd_play(link, args):
         quads_before = quads
         clocks_sum += clocks
         clocks_most = max(clocks_most, clocks)
-        # Shown from the display's next frame on; the other page is free then.
+        # Shown from the display's next frame on; the other buffer is free then.
         link.write(FB_BASE, PLAY_PAGES[back])
         frame = link.read(FRAMES)
         while link.read(FRAMES) == frame:
@@ -756,13 +756,13 @@ def cmd_play(link, args):
     # The first and the last frame once more, read back and compared.
     stride = link.fb_stride()
     failed = wrong != 0
-    for n, right in ((0, movie.first_picture), (len(movie.frames) - 1, movie.last_picture)):
+    for n, right in ((0, movie.first_image), (len(movie.frames) - 1, movie.last_image)):
         draw(n, PLAY_PAGES[back])
         got = []
         for line in range(SCREEN_H):
             got += link.mem_read(PLAY_PAGES[back] + line * stride, SCREEN_W)
         differ = sum(1 for a, b in zip(got, right) if a != b)
-        print(f"frame {n} read back: " + ("the model's picture, every pixel" if not differ else f"{differ} pixels DIFFER"))
+        print(f"frame {n} read back: " + ("the model's image, every pixel" if not differ else f"{differ} pixels DIFFER"))
         failed |= bool(differ)
     link.write(FB_BASE, PLAY_PAGES[back])
     late = link.read(FB_STATUS) & 1
@@ -774,8 +774,8 @@ def cmd_play(link, args):
     return 1 if failed or lost else 0
 
 
-def test_picture(width, height):
-    """A picture that shows at a glance whether every pixel is where it should
+def test_image(width, height):
+    """An image that shows at a glance whether every pixel is where it should
     be: a white outline one pixel wide, colour ramps, colour bars, a patch of
     single-pixel checkerboard, and a marker in the top left corner."""
     from PIL import Image, ImageDraw
@@ -819,17 +819,17 @@ def cmd_fb(link, args):
         print(f"{width}x{height} filled in {seconds:.2f} s")
     elif args.action in ("pattern", "image"):
         if args.action == "pattern":
-            image = test_picture(width, height)
+            image = test_image(width, height)
         else:
             from PIL import Image, ImageOps
             image = ImageOps.pad(Image.open(args.file).convert("RGB"), (width, height))
         seconds = link.fb_load(image, args.base)
         link.fb_show(args.base)
-        print(f"{width}x{height} picture loaded in {seconds:.2f} s ({width * height / seconds / 1000:.1f} k pixels/s)")
+        print(f"{width}x{height} image loaded in {seconds:.2f} s ({width * height / seconds / 1000:.1f} k pixels/s)")
     elif args.action == "scroll":
-        # Two copies of the picture one above the other; moving FB_BASE down a
+        # Two copies of the image one above the other; moving FB_BASE down a
         # line at a time rolls it. Each change takes effect between frames.
-        image = test_picture(width, height)
+        image = test_image(width, height)
         link.fb_load(image, args.base)
         stride = link.fb_stride()
         link.fb_load(image, args.base + stride * height)
@@ -887,7 +887,7 @@ def main():
     p.add_argument("scene")
     p.add_argument("--frames", type=int, default=1, help="draw it this many times")
     p.add_argument("--no-check", dest="check", action="store_false", help="do not read the framebuffer back")
-    p.add_argument("--save", help="write the board's picture to this file (PNG)")
+    p.add_argument("--save", help="write the board's image to this file (PNG)")
     p.add_argument("--clock", type=float, default=500 / 6, help="the system clock in MHz, for frames a second")
     p.set_defaults(func=cmd_render)
 
@@ -897,10 +897,10 @@ def main():
     p.add_argument("--clock", type=float, default=500 / 6, help="the system clock in MHz")
     p.set_defaults(func=cmd_play)
 
-    p = sub.add_parser("fb", help="framebuffer: load and show a picture")
+    p = sub.add_parser("fb", help="framebuffer: load and show an image")
     p.add_argument("action", choices=["pattern", "image", "fill", "scroll", "on", "off"])
-    p.add_argument("file", nargs="?", help="picture file, for `image`")
-    p.add_argument("--base", type=number, default=0, help="memory word address of the picture")
+    p.add_argument("file", nargs="?", help="image file, for `image`")
+    p.add_argument("--base", type=number, default=0, help="memory word address of the image")
     p.add_argument("--colour", type=number, default=0x204080, help="0xRRGGBB, for `fill`")
     p.add_argument("--frames", type=int, default=480, help="steps, for `scroll`")
     p.set_defaults(func=cmd_fb)

@@ -23,8 +23,8 @@ The cuts, all checked by the frame bench (every pixel and counter equal to the m
 |---|---|
 | "wait" from the pixel pipeline back through every stage of the shading feeder to Pass 2A's block RAM enables (51, then 59 MHz) | Two short queues with credit counts: before the stage that decides (pixels with tag and depth) and before the pipeline (finished pixels). Between them nothing waits. `room` flags in registers |
 | block RAM words into logic (counts, lists, depth and tag) | A register after each; the read for Pass 2B is two clocks |
-| 16 keys compared, a miss decided, the stall made, in one clock | Stage U compares, stage W decides. When a fetched record takes a key's place, the pixel in U has its one changed match bit put right |
-| multiplication and addition in one clock: plane values, depth set-up, fog, two-level mix, filter | A stage each. The pipeline is 42 stages for the sibling's 38 |
+| 16 keys compared, a miss decided, the stall made, in one clock | Stage U compares, stage W decides. When a fetched record replaces a key, the pixel in U has its one changed match bit put right |
+| multiplication and addition in one clock: plane values, depth set-up, fog, trilinear blend, bilinear filter | A stage each. The pipeline is 42 stages for the sibling's 38 |
 | the arbiter's "ready" and "whose answer" into the passes' state machines | Requests and answers through register stages |
 | register bus decode into the cache and the arbiter | `go`, `forget`, fog table writes a clock late |
 | 20 x row in the binner, colour + 1 before a multiplier, row and frame end in Pass 2A's walk | Shifts; a stage earlier; flags a clock ahead |
@@ -43,7 +43,7 @@ Size: 14,038 LUT4 (16%), 12,997 registers, 51 block RAMs of 208, 43 multipliers 
 Ten in the new logic. Seven stopped by the frame bench. Three not:
 
 - "U takes a pixel in the clock a key changes" and the old open one, "a record written
-  while R reads the store": both cannot happen (a fetch is 40 words; everything behind
+  while R reads the cache": both cannot happen (a fetch is 40 words; everything behind
   has come to a stand after ten clocks). The guards are gone, the argument is an
   assertion that every bench run checks.
 - "bank register frozen in Pass 2A": a left-over condition; removed with the two enables

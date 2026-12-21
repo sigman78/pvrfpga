@@ -3,18 +3,18 @@
 A tile-based deferred renderer in the manner of PowerVR, in SystemVerilog with an open-source
 toolchain, for the ULX3S (ECP5-85F): 640x480 at 60 Hz. Triangles are sorted into 32x32 tiles;
 for each tile the hidden surfaces are removed in block RAM, four pixels a clock, and only the
-pixels that show are shaded and textured.
+pixels that are visible are shaded and textured.
 
 **State:** the renderer is in the design and runs on the board at 83.3 MHz: binner, hidden
 surfaces, shading with textures in perspective (filter, MIP levels, fog, dither), flush, and
-drawing into a texture. Its frames equal the C++ reference model's in every pixel, in
+render to texture. Its frames equal the C++ reference model's in every pixel, in
 simulation and on the board; the sibling's demo plays at 640x480, 59.5 frames a second. The board
 frame (host link, SDRAM, DVI) and the per-pixel arithmetic come from the sibling project
 [fpga3d](https://github.com/sigman78/fpga3d), which the docs call `../vgafpga`. Not there
 yet: translucent triangles, triangle set-up on the board (records come from the PC), 100 MHz.
 `docs/plan.md` has the design, the feature table and what is open.
 
-![The reference model's picture of the scene `town`](docs/hist/2026-12-20-oracle-town.png)
+![The reference model's image of the scene `town`](docs/hist/2026-12-20-oracle-town.png)
 
 ## Quick start
 
@@ -38,7 +38,7 @@ With the bitstream loaded:
 python sw/host/hostlink.py info          # show the system registers
 python sw/host/hostlink.py test          # exercise the link
 python sw/host/hostlink.py bist          # in-FPGA self-test of all 32 MB
-python sw/host/hostlink.py fb pattern    # test picture in the 640x480 framebuffer
+python sw/host/hostlink.py fb pattern    # test image in the 640x480 framebuffer
 python sw/host/hostlink.py fb image cat.png
 python sw/host/hostlink.py fb off        # back to the built-in test pattern
 

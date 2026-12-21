@@ -5,7 +5,7 @@ The test is the PC. It checks that the register blocks answer at their
 addresses, that memory accesses work through the extra register stages of the
 board's pins, and that the memory self-test passes on a good memory, reports a
 broken data line correctly, and keeps the PC's own accesses waiting meanwhile.
-It also plays the monitor: with a picture in the SDRAM it compares whole lines
+It also plays the monitor: with an image in the SDRAM it compares whole lines
 of the video output with the memory contents, while the PC and the self-test
 use the memory at the same time.
 Every test ends by checking that the SDRAM model saw no rule broken.
@@ -256,7 +256,7 @@ def rgb565_to_888(word):
 
 async def capture_lines(dut, lines, wait_for_vsync=True):
     """Play the monitor for one frame: return {display line: [640 x (r, g, b)]}
-    for the display lines asked for, starting at the next top of picture.
+    for the display lines asked for, starting at the next top of image.
     With wait_for_vsync=False the caller has seen this frame's vsync already."""
     if wait_for_vsync:
         await RisingEdge(dut.video_vsync)
@@ -279,15 +279,15 @@ async def capture_lines(dut, lines, wait_for_vsync=True):
 async def framebuffer_on_screen(dut):
     pc = await start(dut)
 
-    # A picture without sending 307200 words down the serial line: the
+    # An image without sending 307200 words down the serial line: the
     # self-test's sequence, which it leaves behind in the memory. The base is
     # no multiple of the SDRAM's row of 512 words, so lines cross rows at an
-    # odd place.
+    # odd position.
     base, seed = 0x000437, 0x5EED
     assert await run_bist(pc, base + FB_STRIDE * FB_H, seed, polls=2000) == FINISHED
     words = sequence(seed, base + FB_STRIDE * FB_H)
 
-    def picture_line(display_line, at=base):
+    def image_line(display_line, at=base):
         row = at + display_line * FB_STRIDE
         return [rgb565_to_888(words[row + x]) for x in range(H_ACTIVE)]
 
@@ -303,25 +303,25 @@ async def framebuffer_on_screen(dut):
     await RisingEdge(dut.video_vsync)   # let a whole frame start with it on
     got = await capture_lines(dut, lines)
     for line in lines:
-        assert got[line] == picture_line(line), f"display line {line}"
+        assert got[line] == image_line(line), f"display line {line}"
 
-    # The PC uses the memory while the picture is shown.
+    # The PC uses the memory while the image is shown.
     await mem_write(pc, 0x200000, [0x1357, 0x2468])
     assert await mem_read(pc, 0x200000, 2) == [0x1357, 0x2468]
 
     # So does the self-test, for a whole frame: started right after a vsync,
     # a run with the same seed over 880,000 words (18 ms; it writes the same
-    # values over the picture again) is still going when the last line is
-    # shown; its writing pass covers the upper part of the picture and its
+    # values over the image again) is still going when the last line is
+    # shown; its writing pass covers the upper part of the image and its
     # reading pass the lower part. Display and self-test each get their own
-    # answers: the picture is right and the self-test finds no error.
+    # answers: the image is right and the self-test finds no error.
     await pc.write(BIST_END, 880_000)
     await RisingEdge(dut.video_vsync)
     await pc.write(BIST_CTRL, 1)
     got = await capture_lines(dut, lines, wait_for_vsync=False)
     assert await pc.read(BIST_CTRL) == RUNNING, "the self-test should outlast the frame"
     for line in lines:
-        assert got[line] == picture_line(line), f"display line {line}, self-test running"
+        assert got[line] == image_line(line), f"display line {line}, self-test running"
     for _ in range(2000):
         if await pc.read(BIST_CTRL) != RUNNING:
             break
@@ -334,7 +334,7 @@ async def framebuffer_on_screen(dut):
     await RisingEdge(dut.video_vsync)
     got = await capture_lines(dut, [8, 9, 479])
     for line in [8, 9, 479]:
-        assert got[line] == picture_line(line, shifted), f"display line {line}, moved"
+        assert got[line] == image_line(line, shifted), f"display line {line}, moved"
 
     assert await pc.read(FB_STATUS) == 0, "a line arrived too late"
     no_model_errors(dut)
@@ -352,12 +352,12 @@ def rectangle(x0, x1, y0, y1, depth, colour):
     pixels: Pass 2A walks it in quads of 2x2 and asks only the edge functions
     which of a quad's pixels are inside (a real triangle's say no outside its
     box). As memory words, low half first."""
-    first = [x0 | x1 << 16, y0 | y1 << 16, 0, 0, 0, 0, 0, 0, depth << 16] + [0] * 7
-    second = [0] * 32
-    for part in range(3):
-        second[3 * part] = colour[part] << 16
+    geom_rec = [x0 | x1 << 16, y0 | y1 << 16, 0, 0, 0, 0, 0, 0, depth << 16] + [0] * 7
+    shade_rec = [0] * 32
+    for ch in range(3):
+        shade_rec[3 * ch] = colour[ch] << 16
     words = lambda fields: [half for f in fields for half in (f & 0xFFFF, f >> 16)]
-    return words(first), words(second)
+    return words(geom_rec), words(shade_rec)
 
 
 @cocotb.test()
@@ -371,9 +371,9 @@ async def renderer_draws_a_frame(dut):
     #            x0   x1   y0   y1  depth
     boxes = [(100, 299, 50, 199, 0x4000, far), (250, 421, 150, 301, 0x2000, near)]
     for n, box in enumerate(boxes):
-        first, second = rectangle(*box)
-        await mem_write(pc, geom + 32 * n, first)
-        await mem_write(pc, shade + 64 * n, second)
+        geom_rec, shade_rec = rectangle(*box)
+        await mem_write(pc, geom + 32 * n, geom_rec)
+        await mem_write(pc, shade + 64 * n, shade_rec)
 
     await pc.write(FB_BASE, fb)
     await pc.write(FB_CTRL, 1)
@@ -398,10 +398,10 @@ async def renderer_draws_a_frame(dut):
                 colour = to565(c)
         return colour
 
-    places = [(0, 0), (639, 479), (99, 50), (100, 50), (100, 49), (299, 199), (300, 199), (249, 150), (250, 150),
+    positions = [(0, 0), (639, 479), (99, 50), (100, 50), (100, 49), (299, 199), (300, 199), (249, 150), (250, 150),
               (250, 149), (299, 199), (299, 200), (300, 200), (421, 301), (422, 301), (421, 302), (175, 120),
               (320, 250), (275, 175), (31, 31), (32, 32), (607, 447), (608, 448)]
-    for x, y in places:
+    for x, y in positions:
         got = (await mem_read(pc, fb + FB_STRIDE * y + x, 1))[0]
         assert got == right(x, y), f"pixel {x},{y}: 0x{got:04x}, should be 0x{right(x, y):04x}"
 

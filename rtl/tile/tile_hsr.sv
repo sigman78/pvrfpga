@@ -1,9 +1,9 @@
-// Pass 2A, hidden surface removal for one tile: which triangle shows at each
+// Pass 2A, hidden surface removal for one tile: which triangle is visible at each
 // of its 1,024 pixels.
 //
 // What it does is sim/ref_model/pipeline.cpp, Hsr. The tile's depths and
 // tags (a triangle's number; 0xFFF: none) are kept in four memories of 256
-// places, one for each of the four pixels of a 2 x 2 quad: a quad's pixels
+// entries, one for each of the four pixels of a 2 x 2 quad: a quad's pixels
 // are then read, compared and written in one clock.
 //
 //   1. The tile's list is read from the memory into a small one here, in one
@@ -42,7 +42,7 @@ module tile_hsr #(
     input  logic [AW-1:0]        geom_base,
 
     // For Pass 2B, while not busy: a pixel's tag and depth, two clocks after
-    // its place: one for the memories, one for the registers their words go
+    // its position: one for the memories, one for the registers their words go
     // into (a block RAM's word comes late in its clock).
     input  logic [4:0]           rd_x,
     input  logic [4:0]           rd_y,
@@ -60,7 +60,7 @@ module tile_hsr #(
     localparam int unsigned WORDS = 22;      // of a record: fields 0 to 10
 
     // ---- the four memories --------------------------------------------------------
-    // A pixel's word: the depth of what shows there (fog goes by it), the
+    // A pixel's word: the depth of what is visible there (fog goes by it), the
     // depth later triangles are tested against (another one where a triangle
     // without depth write has won), the tag.
     logic [43:0] bank_q [4];
@@ -255,14 +255,14 @@ module tile_hsr #(
     logic        b_valid;
     logic [3:0]  b_inside;
     logic [15:0] b_depth [4];
-    logic [7:0]  b_place;
+    logic [7:0]  b_addr;
     logic [11:0] b_tag;
     logic [43:0] bank_r [4];     // the memories' words, in registers
     logic        a_no_test, a_no_write, b_no_test, b_no_write;
     logic        a_valid;
     logic [3:0]  a_inside;
     logic [15:0] a_depth [4];
-    logic [7:0]  a_place;
+    logic [7:0]  a_addr;
     logic [11:0] a_tag;
 
     logic [7:0]  clear_at;
@@ -276,7 +276,7 @@ module tile_hsr #(
 
     always_comb begin
         bank_we    = '0;
-        bank_waddr = b_place;
+        bank_waddr = b_addr;
         for (int k = 0; k < 4; k++) begin
             bank_wdata[k] = {b_depth[k], b_no_write ? bank_r[k][27:12] : b_depth[k], b_tag};
             if (b_valid && b_inside[k] && (b_no_test || b_depth[k] < bank_r[k][27:12])) bank_we[k] = 1'b1;
@@ -314,7 +314,7 @@ module tile_hsr #(
         b_valid  <= a_valid;
         b_inside <= a_inside;
         b_depth  <= a_depth;
-        b_place  <= a_place;
+        b_addr  <= a_addr;
         b_tag    <= a_tag;
         b_no_test  <= a_no_test;
         b_no_write <= a_no_write;
@@ -383,7 +383,7 @@ module tile_hsr #(
                 a_valid  <= 1'b1;
                 a_inside <= inside_c;
                 a_depth  <= depth_c;
-                a_place  <= {qy[4:1], qx[4:1]};
+                a_addr  <= {qy[4:1], qx[4:1]};
                 a_tag    <= tag;
                 a_no_test  <= no_test;
                 a_no_write <= no_write;

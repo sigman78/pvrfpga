@@ -5,7 +5,7 @@
 //                                        draws the scene, prints what it cost
 //   pvr_ref export SCENE [-s SEED] -o FILE
 //                                        the scene as the board takes it (sw/host/hostlink.py render):
-//                                        textures, both records of each triangle, fog, and the picture
+//                                        textures, both records of each triangle, fog, and the image
 //                                        and counters that are right
 //   pvr_ref frames SCENE FIRST COUNT -o FILE
 //                                        COUNT frames of a scene that moves with its seed (demo), seeds
@@ -66,7 +66,7 @@ int run(const Scene& scene, unsigned seed, const std::string& out) {
     std::printf("  triangles %d, list entries %llu (%.2f tiles a triangle)\n", s.triangles,
                 (unsigned long long)s.binner.entries, s.triangles ? double(s.binner.entries) / s.triangles : 0.0);
     print_spread("opaque triangles a tile", s.list_length);
-    print_spread("of them with a pixel showing", s.visible);
+    print_spread("of them with a visible pixel", s.visible);
     print_spread("Pass 2A clocks a tile", s.hsr_clocks);
     std::printf("  pixels inside a triangle %.2f a screen pixel, nearer than before %.2f, background %.1f%%\n",
                 s.hsr.pixels_inside / pixels, s.hsr.pixels_won / pixels, 100.0 * s.pixels_background / pixels);
@@ -76,23 +76,23 @@ int run(const Scene& scene, unsigned seed, const std::string& out) {
                 s.hsr.quads ? double(s.hsr.pixels_inside) / s.hsr.quads : 0.0);
     std::printf("  memory words read: binner %llu, Pass 2A %llu\n", (unsigned long long)s.binner.words_read,
                 (unsigned long long)s.hsr.words_read);
-    std::printf("  list entries with a pixel showing %llu (%.0f%%)\n", (unsigned long long)s.visible_entries,
+    std::printf("  list entries with a visible pixel %llu (%.0f%%)\n", (unsigned long long)s.visible_entries,
                 s.binner.entries ? 100.0 * s.visible_entries / s.binner.entries : 0.0);
     {
         const Shade& sh = s.shade;
-        std::printf("  Pass 2B clocks a tile, way A (walk each showing triangle's box): %.0f = %.1f fetches + %.0f pixels\n",
+        std::printf("  Pass 2B clocks a tile, way A (walk each visible triangle's box): %.0f = %.1f fetches + %.0f pixels\n",
                     double(sh.a_fetches * SHADE_FETCH_CLOCKS + sh.a_pixels) / TILES, double(sh.a_fetches) / TILES,
                     double(sh.a_pixels) / TILES);
-        std::printf("  Pass 2B clocks a tile, way B (1,024 pixels + fetches), store of");
-        for (int k = 0; k < Shade::STORES; k++)
-            std::printf(" %d: %.0f (%.1f fetches)%s", Shade::STORE_SIZE[k],
+        std::printf("  Pass 2B clocks a tile, way B (1,024 pixels + fetches), record cache of");
+        for (int k = 0; k < Shade::RECORD_CACHES; k++)
+            std::printf(" %d: %.0f (%.1f fetches)%s", Shade::RECORD_CACHE_SIZE[k],
                         1024 + double(sh.b_fetches[k] * SHADE_FETCH_CLOCKS) / TILES, double(sh.b_fetches[k]) / TILES,
-                        k + 1 < Shade::STORES ? "," : "\n");
+                        k + 1 < Shade::RECORD_CACHES ? "," : "\n");
     }
     if (s.shade.textured_pixels) {
         std::printf("  textured pixels %llu; texture cache, words fetched a frame (blocks):", (unsigned long long)s.shade.textured_pixels);
         for (const TexCache& c : s.shade.caches)
-            std::printf(" %d x %d words: %llu (%llu)%s", c.places, c.block, (unsigned long long)(c.fetched * uint64_t(c.block)),
+            std::printf(" %d x %d words: %llu (%llu)%s", c.sets, c.block, (unsigned long long)(c.fetched * uint64_t(c.block)),
                         (unsigned long long)c.fetched, &c == &s.shade.caches.back() ? "\n" : ",");
         std::printf("  texels looked up %llu, %.2f a textured pixel\n", (unsigned long long)s.shade.caches[0].looked,
                     double(s.shade.caches[0].looked) / s.shade.textured_pixels);
@@ -101,21 +101,21 @@ int run(const Scene& scene, unsigned seed, const std::string& out) {
                 (unsigned long long)s.hsr_row_changes[0], (unsigned long long)s.hsr_row_changes[1],
                 (unsigned long long)s.hsr_row_changes[2], (unsigned long long)s.shade_row_changes[0],
                 (unsigned long long)s.shade_row_changes[1], (unsigned long long)s.shade_row_changes[2]);
-    std::printf("  the passes and the plain way: %s\n", same ? "same picture" : "DIFFERENT PICTURES");
+    std::printf("  the passes and immediate mode: %s\n", same ? "same image" : "DIFFERENT IMAGES");
     if (!out.empty()) write_ppm(out, frame);
     return same ? 0 : 1;
 }
 
 // The scene for the board. All numbers little-endian:
 //   "PVRS", u32 version (2)
-//   u32 triangles, background, fog colour, quads, second records fetched, texture words,
+//   u32 triangles, background, fog colour, quads, shading records fetched, texture words,
 //       passes into textures before the frame
 //   64 bytes: the fog table
 //   u16 x texture words: memory from word 0
-//   u16 x 32 a triangle: first records;  u16 x 64 a triangle: second records
-//   u16 x 640 x 480: the picture
+//   u16 x 32 a triangle: geometry records;  u16 x 64 a triangle: shading records
+//   u16 x 640 x 480: the image
 //   for each pass: u32 the texture's address, log2 of its width, of its height, triangles,
-//                  quads, second records fetched; then its records as above
+//                  quads, shading records fetched; then its records as above
 //   u16 x texture words: the memory from word 0 after the passes
 int export_scene(const Scene& scene, unsigned seed, const std::string& path) {
     World world;
@@ -138,9 +138,9 @@ int export_scene(const Scene& scene, unsigned seed, const std::string& path) {
     for (uint16_t w : world.mem) u16(w);
     auto records = [&](const std::vector<Record>& list) {
         for (const Record& r : list)
-            for (int i = 0; i < 16; i++) u16(r.f[i]), u16(r.f[i] >> 16);
+            for (int i = 0; i < 16; i++) u16(r.geom[i]), u16(r.geom[i] >> 16);
         for (const Record& r : list)
-            for (int i = 0; i < 32; i++) u16(r.g[i]), u16(r.g[i] >> 16);
+            for (int i = 0; i < 32; i++) u16(r.shade[i]), u16(r.shade[i] >> 16);
     };
     records(pb);
     for (uint16_t c : frame) u16(c);
@@ -164,15 +164,15 @@ int export_scene(const Scene& scene, unsigned seed, const std::string& path) {
 //   u32 frames, background, fog colour, texture words
 //   64 bytes: the fog table
 //   u16 x texture words (the same for every frame)
-//   for each frame: u32 triangles, quads, second records fetched;
-//                   u16 x 32 a triangle: first records;  u16 x 64 a triangle: second records
-//   u16 x 640 x 480, twice: the first frame's picture and the last's
+//   for each frame: u32 triangles, quads, shading records fetched;
+//                   u16 x 32 a triangle: geometry records;  u16 x 64 a triangle: shading records
+//   u16 x 640 x 480, twice: the first frame's image and the last's
 int export_frames(const Scene& scene, unsigned first, unsigned count, const std::string& path) {
     std::ofstream out(path, std::ios::binary);
     auto u32 = [&](uint32_t v) { out.put(char(v)).put(char(v >> 8)).put(char(v >> 16)).put(char(v >> 24)); };
     auto u16 = [&](uint32_t v) { out.put(char(v)).put(char(v >> 8)); };
     World world0;
-    Frame first_picture, last_picture;
+    Frame first_image, last_image;
     size_t triangles = 0;
     for (unsigned n = 0; n < count; n++) {
         World world;
@@ -190,17 +190,17 @@ int export_frames(const Scene& scene, unsigned first, unsigned count, const std:
         }
         Stats s;
         Frame frame = render(pb, world, &s);
-        if (n == 0) first_picture = frame;
-        if (n == count - 1) last_picture = frame;
+        if (n == 0) first_image = frame;
+        if (n == count - 1) last_image = frame;
         u32(uint32_t(pb.size())), u32(uint32_t(s.hsr.quads)), u32(uint32_t(s.shade.hw_fetches));
         for (const Record& r : pb)
-            for (int i = 0; i < 16; i++) u16(r.f[i]), u16(r.f[i] >> 16);
+            for (int i = 0; i < 16; i++) u16(r.geom[i]), u16(r.geom[i] >> 16);
         for (const Record& r : pb)
-            for (int i = 0; i < 32; i++) u16(r.g[i]), u16(r.g[i] >> 16);
+            for (int i = 0; i < 32; i++) u16(r.shade[i]), u16(r.shade[i] >> 16);
         triangles += pb.size();
     }
-    for (uint16_t c : first_picture) u16(c);
-    for (uint16_t c : last_picture) u16(c);
+    for (uint16_t c : first_image) u16(c);
+    for (uint16_t c : last_image) u16(c);
     std::printf("%s: %u frames from %u, %.1f triangles a frame, %zu texture words, to %s\n", scene.name.c_str(), count, first,
                 double(triangles) / count, world0.mem.size(), path.c_str());
     return out ? 0 : 1;

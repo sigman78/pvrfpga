@@ -23,7 +23,7 @@ std::vector<Record> random_triangles(unsigned seed, int count, double size) {
     std::vector<Record> pb;
     for (int i = 0; i < count; i++) {
         double cx = uniform(rng, -40, SCREEN_W + 40), cy = uniform(rng, -40, SCREEN_H + 40);
-        Point p[3];
+        Vertex p[3];
         for (auto& q : p)
             q = {cx + uniform(rng, -size, size), cy + uniform(rng, -size, size), uniform(rng, 0, 1),
                  uniform(rng, 0, 255), uniform(rng, 0, 255), uniform(rng, 0, 255)};
@@ -36,19 +36,19 @@ std::vector<Record> scene_random(unsigned seed, World&) { return random_triangle
 std::vector<Record> scene_small(unsigned seed, World&) { return random_triangles(seed, 4000, 12); }
 std::vector<Record> scene_large(unsigned seed, World&) { return random_triangles(seed, 300, 300); }
 
-// One layer over the whole screen: a grid of squares with every inner corner
-// moved a little, each square cut in two. Every pixel is in exactly one
+// One layer over the whole screen: a grid of squares with every inner vertex
+// moved a little, each square split in two. Every pixel is in exactly one
 // triangle.
 std::vector<Record> sheet(Rng& rng, int cell, double z_near, double z_far, std::vector<Record> pb = {}) {
     int nx = SCREEN_W / cell, ny = SCREEN_H / cell;
-    std::vector<Point> grid((nx + 1) * (ny + 1));
+    std::vector<Vertex> grid((nx + 1) * (ny + 1));
     for (int j = 0; j <= ny; j++) {
         for (int i = 0; i <= nx; i++) {
             bool inner = i > 0 && i < nx && j > 0 && j < ny;
             // Less than a quarter of a square, or a square could fold over the
-            // line it is cut along and its two halves overlap.
+            // line it is split along and its two halves overlap.
             double jitter = inner ? cell * 0.2 : 0;
-            // Sixteenths exactly, so that rounding moves no corner.
+            // Sixteenths exactly, so that rounding moves no vertex.
             double x = std::round((i * cell + uniform(rng, -jitter, jitter)) * 16) / 16;
             double y = std::round((j * cell + uniform(rng, -jitter, jitter)) * 16) / 16;
             grid[j * (nx + 1) + i] = {x, y, uniform(rng, z_near, z_far)};
@@ -56,8 +56,8 @@ std::vector<Record> sheet(Rng& rng, int cell, double z_near, double z_far, std::
     }
     for (int j = 0; j < ny; j++) {
         for (int i = 0; i < nx; i++) {
-            Point a = grid[j * (nx + 1) + i], b = grid[j * (nx + 1) + i + 1];
-            Point c = grid[(j + 1) * (nx + 1) + i], d = grid[(j + 1) * (nx + 1) + i + 1];
+            Vertex a = grid[j * (nx + 1) + i], b = grid[j * (nx + 1) + i + 1];
+            Vertex c = grid[(j + 1) * (nx + 1) + i], d = grid[(j + 1) * (nx + 1) + i + 1];
             if (rng() & 1) {
                 submit(pb, a, b, c, any_colour(rng));
                 submit(pb, b, d, c, any_colour(rng));
@@ -70,7 +70,7 @@ std::vector<Record> sheet(Rng& rng, int cell, double z_near, double z_far, std::
     return pb;
 }
 
-// Two triangles over the whole screen, of one colour that the seed chooses.
+// Two triangles over the whole screen, of one flat colour that the seed chooses.
 // Two of these after each other look alike to everything but the colour.
 std::vector<Record> scene_plain(unsigned seed, World&) {
     std::vector<Record> pb;
@@ -96,7 +96,7 @@ std::vector<Record> scene_layers(unsigned seed, World&) {
 // (scene_boxes and scene_town are below.) Boxes standing on a floor, seen in perspective from above the floor's near
 // end. Each side is lit by where it faces. Sides facing away are left out, as
 // the host would.
-// Texels made up from their place: floor tiles with a seam, bricks, a band.
+// Texels made up from their coordinates: floor tiles with a seam, bricks, a band.
 int speck(int u, int v, int k) { return int((unsigned(u) * 73856093u ^ unsigned(v) * 19349663u ^ unsigned(k) * 83492791u) >> 7) % 24; }
 uint16_t floor_texel(int u, int v) {
     bool seam = u % 32 < 2 || v % 32 < 2;
@@ -128,7 +128,7 @@ std::vector<Record> boxes(unsigned seed, World& world, bool textured) {
         for (int i = 0; i < 64; i++) world.fog[size_t(i)] = uint8_t(std::clamp((i - 57) * 40, 0, 255));
         world.fog_colour = world.background = rgb565(150, 170, 200);
         for (Material* m : {&floor_look, &wall_look, &band_look, &plain}) m->fog = true;
-        floor_look.mip_bias = -1;   // sharper: a floor is seen at a flat angle
+        floor_look.mip_bias = -1;   // sharper: a floor is seen at a grazing angle
     }
     std::vector<Record> pb;
     struct V {
@@ -138,7 +138,7 @@ std::vector<Record> boxes(unsigned seed, World& world, bool textured) {
     const V eye = {0, 7, -6};
     const double pitch = 0.28;   // looking down a little
 
-    auto project = [&](V w, Point& out) {
+    auto project = [&](V w, Vertex& out) {
         double x = w.x - eye.x, y = w.y - eye.y, z = w.z - eye.z;
         double yc = y * std::cos(pitch) + z * std::sin(pitch);
         double zc = -y * std::sin(pitch) + z * std::cos(pitch);
@@ -147,14 +147,14 @@ std::vector<Record> boxes(unsigned seed, World& world, bool textured) {
         out.w = zc;
         return true;
     };
-    // `look` and, for a texture, its place at a and how far it goes to b
+    // `look` and, for a texture, its coordinates at a and how far it goes to b
     // (across) and to d (down), in texels.
     auto quad = [&](V a, V b, V c, V d, int r, int g, int bl, const Material& look = {}, double u0 = 0, double v0 = 0,
                     double du = 0, double dv = 0) {
         // Seen from its front, a b c d go round clockwise on the screen.
-        Point p[4];
+        Vertex p[4];
         if (!project(a, p[0]) || !project(b, p[1]) || !project(c, p[2]) || !project(d, p[3])) return;
-        // A colour per corner: the floor fades with distance, a box gets
+        // Gouraud, a colour per vertex: the floor fades with distance, a box gets
         // darker towards its foot.
         const V w[4] = {a, b, c, d};
         for (int i = 0; i < 4; i++) {
@@ -255,7 +255,7 @@ std::vector<Record> scene_boxes(unsigned seed, World& world) { return boxes(seed
 std::vector<Record> scene_town(unsigned seed, World& world) { return boxes(seed, world, true); }
 
 // The Voodoo-class project's demo (its sw/host/raster.py, demo()), at twice
-// its size: three lit, textured solids turning through each other over a
+// its size: three lit, textured meshes turning through each other over a
 // tiled floor that slides past, a band of arrowheads at the back, all in fog.
 // `tick` is the time in sixtieths of a second: a frame for each.
 uint16_t crate_texel(int x, int y) {
@@ -297,18 +297,18 @@ uint16_t frieze_texel(int x, int y) {
 struct V3 {
     double x, y, z;
 };
-struct Solid {
-    std::vector<V3> corners;
-    std::vector<std::array<int, 3>> faces;              // outwards: see solid()
+struct Mesh {
+    std::vector<V3> vertices;
+    std::vector<std::array<int, 3>> faces;              // outwards: see mesh()
     std::vector<std::array<std::array<double, 2>, 3>> uvs;   // fractions of the texture
 };
 V3 cross(V3 u, V3 v) { return {u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x}; }
 V3 minus(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 double dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 
-Solid solid(std::vector<V3> v, const std::vector<std::array<int, 3>>& faces,
-            const std::vector<std::array<std::array<double, 2>, 3>>* uvs = nullptr) {
-    Solid out{v, {}, {}};
+Mesh mesh(std::vector<V3> v, const std::vector<std::array<int, 3>>& faces,
+          const std::vector<std::array<std::array<double, 2>, 3>>* uvs = nullptr) {
+    Mesh out{v, {}, {}};
     for (size_t n = 0; n < faces.size(); n++) {
         auto [i, j, k] = faces[n];
         V3 a = v[size_t(i)], b = v[size_t(j)], c = v[size_t(k)];
@@ -319,7 +319,7 @@ Solid solid(std::vector<V3> v, const std::vector<std::array<int, 3>>& faces,
     }
     return out;
 }
-// The faces of a solid whose faces are all triangles of one edge length.
+// The faces of a mesh whose faces are all triangles of one edge length.
 std::vector<std::array<int, 3>> neighbours(const std::vector<V3>& v) {
     auto dist2 = [&](int a, int b) { V3 d = minus(v[size_t(a)], v[size_t(b)]); return dot(d, d); };
     int n = int(v.size());
@@ -335,7 +335,7 @@ std::vector<std::array<int, 3>> neighbours(const std::vector<V3>& v) {
                 if (near(i, j) && near(j, k) && near(i, k)) out.push_back({i, j, k});
     return out;
 }
-Solid cube() {
+Mesh cube() {
     std::vector<V3> v = {{-1, -1, -1}, {1, -1, -1}, {1, 1, -1}, {-1, 1, -1}, {-1, -1, 1}, {1, -1, 1}, {1, 1, 1}, {-1, 1, 1}};
     const int quads[6][4] = {{0, 1, 2, 3}, {4, 5, 6, 7}, {0, 1, 5, 4}, {2, 3, 7, 6}, {1, 2, 6, 5}, {0, 3, 7, 4}};
     std::vector<std::array<int, 3>> faces;
@@ -346,13 +346,13 @@ Solid cube() {
         uvs.push_back({{{0, 0}, {1, 0}, {1, 1}}});      // each face shows the whole texture
         uvs.push_back({{{0, 0}, {1, 1}, {0, 1}}});
     }
-    return solid(v, faces, &uvs);
+    return mesh(v, faces, &uvs);
 }
-Solid octahedron() {
+Mesh octahedron() {
     std::vector<V3> v = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-    return solid(v, neighbours(v));
+    return mesh(v, neighbours(v));
 }
-Solid icosahedron() {
+Mesh icosahedron() {
     const double g = (1 + std::sqrt(5.0)) / 2;
     std::vector<V3> v;
     for (double a : {-1.0, 1.0})
@@ -361,7 +361,7 @@ Solid icosahedron() {
             v.push_back({a, b, 0});
             v.push_back({b, 0, a});
         }
-    return solid(v, neighbours(v));
+    return mesh(v, neighbours(v));
 }
 V3 rotate(V3 p, double ax, double ay, double az) {
     double x = p.x, y = p.y, z = p.z, t;
@@ -374,12 +374,12 @@ V3 rotate(V3 p, double ax, double ay, double az) {
 std::vector<Record> demo(unsigned tick_number, World& world, bool live) {
     const double tick = tick_number;
     const double NEAR = 1.0, FAR_PLANE = 30.0, FOCAL = 520.0;   // the camera: at the origin, looking along +z
-    const V3 LAMP = {-3.0, 4.0, 1.5};                           // up and to the left, a little in front of the solids
+    const V3 LIGHT = {-3.0, 4.0, 1.5};                           // up and to the left, a little in front of the meshes
     const int TEX = 64;
     auto depth_of = [&](double z) { return (1 / NEAR - 1 / z) / (1 / NEAR - 1 / FAR_PLANE); };
     auto distance_at = [&](double depth) { return 1 / (1 / NEAR - depth / 65535 * (1 / NEAR - 1 / FAR_PLANE)); };
     auto project = [&](V3 p) {
-        Point out{SCREEN_W / 2 + FOCAL * p.x / p.z, SCREEN_H / 2 - FOCAL * p.y / p.z, depth_of(p.z)};
+        Vertex out{SCREEN_W / 2 + FOCAL * p.x / p.z, SCREEN_H / 2 - FOCAL * p.y / p.z, depth_of(p.z)};
         out.w = p.z;
         return out;
     };
@@ -391,17 +391,17 @@ std::vector<Record> demo(unsigned tick_number, World& world, bool live) {
     look[3].tex = add_texture(world, 6, 6, true, tiles_texel);
     look[4].tex = add_texture(world, 7, 4, true, frieze_texel);
     for (Material& m : look) m.texture = m.fog = true;
-    look[3].mip_bias = -1;   // the floor is seen at a flat angle: a level sharper
+    look[3].mip_bias = -1;   // the floor is seen at a grazing angle: a level sharper
     // Everything fades into the sky's colour from 7.5 units away to 20, where the floor ends.
     world.fog_colour = world.background = rgb565(16, 24, 56);
     for (int n = 0; n < 64; n++)
         world.fog[size_t(n)] = uint8_t(std::lround(255 * std::clamp((distance_at(1024.0 * n) - 7.5) / (20 - 7.5), 0.0, 1.0)));
 
     if (live) {
-        // The crate shows no picture from the PC but one drawn into its
-        // texture before the frame (the sibling's draw_live): a turning
+        // The crate's texture is no image from the PC but a render target,
+        // drawn before the frame (the sibling's draw_live): a turning
         // triangle in three colours on a ground from dark blue to violet.
-        // Then the texture's smaller copies, each drawn from the one before:
+        // Then the texture's MIP levels, each drawn from the one before:
         // a rectangle in which every pixel's centre is where four texels of
         // that one meet, which with filtering is their mean.
         const Texture tex = look[0].tex;
@@ -412,32 +412,32 @@ std::vector<Record> demo(unsigned tick_number, World& world, bool live) {
         Pass first{{}, {tex.base, tex.nu, tex.nv, false}};
         submit(first.records, {0, 0, 0, 10, 20, 70}, {size, 0, 0, 60, 20, 90}, {0, size, 0, 20, 40, 110}, false, paint);
         submit(first.records, {size, 0, 0, 60, 20, 90}, {size, size, 0, 110, 40, 120}, {0, size, 0, 20, 40, 110}, false, paint);
-        Point turning[3];
+        Vertex turning[3];
         const double colours[3][3] = {{255, 70, 40}, {70, 255, 90}, {70, 130, 255}};
         for (int k = 0; k < 3; k++)
             turning[k] = {size / 2 + 0.45 * size * std::cos(tick * 0.05 + k * 2.0944), size / 2 + 0.45 * size * std::sin(tick * 0.05 + k * 2.0944),
                           0, colours[k][0], colours[k][1], colours[k][2]};
         submit(first.records, turning[0], turning[1], turning[2], false, paint);
         world.before.push_back(first);
-        auto copies = [&](const Texture& tex) {
+        auto mip_passes = [&](const Texture& tex) {
             for (int level = 1; level <= tex.last_level(); level++) {
                 int tu = std::max(tex.nu - level, 0), tv = std::max(tex.nv - level, 0);
-                Material copy = paint;
-                copy.texture = true;
-                copy.tex = tex;                 // the texture, and of it the copy before
-                copy.level = level - 1;
-                copy.two_levels = copy.dither = false;
-                copy.clip_w = 1 << tu, copy.clip_h = 1 << tv;
+                Material mip = paint;
+                mip.texture = true;
+                mip.tex = tex;                 // the texture, and of it the level before
+                mip.level = level - 1;
+                mip.trilinear = mip.dither = false;
+                mip.clip_w = 1 << tu, mip.clip_h = 1 << tv;
                 const double w = 1 << tu, h = 1 << tv, sw = 1 << tex.nu, sh = 1 << tex.nv;   // u, v in the texture's own texels
                 Pass pass{{}, {tex.base + level_start(tex.nu, tex.nv, level), tu, tv, false}};
-                Point a{0, 0, 0}, b{w, 0, 0}, c{w, h, 0}, d{0, h, 0};
+                Vertex a{0, 0, 0}, b{w, 0, 0}, c{w, h, 0}, d{0, h, 0};
                 b.u = sw, c.u = sw, c.v = sh, d.v = sh;
-                submit(pass.records, a, b, d, false, copy);
-                submit(pass.records, b, c, d, false, copy);
+                submit(pass.records, a, b, d, false, mip);
+                submit(pass.records, b, c, d, false, mip);
                 world.before.push_back(pass);
             }
         };
-        copies(tex);
+        mip_passes(tex);
         // And the band at the back, 128 x 16: stripes that lean, moving along.
         const Texture band = look[4].tex;
         Material ink = paint;
@@ -451,58 +451,58 @@ std::vector<Record> demo(unsigned tick_number, World& world, bool live) {
             submit(second.records, {x, 1, 0, r, g, bl}, {x + 9, 8, 0, r, g, bl}, {x, 15, 0, r, g, bl}, false, ink);
         }
         world.before.push_back(second);
-        copies(band);
+        mip_passes(band);
     }
 
     std::vector<Record> pb;
     // u and v moved by whole textures to around 0, where they are most precise.
-    auto triangle = [&](Point a, Point b, Point c, const Material& m) {
+    auto triangle = [&](Vertex a, Vertex b, Vertex c, const Material& m) {
         double w = 1 << m.tex.nu, h = 1 << m.tex.nv;
         double du = w * std::floor((std::min({a.u, b.u, c.u}) + std::max({a.u, b.u, c.u})) / 2 / w + 0.5);
         double dv = h * std::floor((std::min({a.v, b.v, c.v}) + std::max({a.v, b.v, c.v})) / 2 / h + 0.5);
-        for (Point* q : {&a, &b, &c}) q->u -= du, q->v -= dv;
+        for (Vertex* q : {&a, &b, &c}) q->u -= du, q->v -= dv;
         submit(pb, a, b, c, false, m);
     };
 
     struct Turning {
-        Solid shape;
+        Mesh mesh;
         double light[3], size;
         bool fixed;
         double turn[3];
         bool round;
     };
-    const Turning solids[3] = {{cube(), {255, 250, 240}, 1.25, true, {0.011, 0.017, 0.005}, false},
+    const Turning meshes[3] = {{cube(), {255, 250, 240}, 1.25, true, {0.011, 0.017, 0.005}, false},
                                {octahedron(), {255, 255, 255}, 2.2, true, {-0.013, 0.008, 0.019}, false},
                                {icosahedron(), {255, 255, 255}, 0.55, false, {0.03, 0.02, 0.01}, true}};
     for (int n = 0; n < 3; n++) {
-        const Turning& t = solids[n];
+        const Turning& t = meshes[n];
         // The small one goes round and through the others.
         V3 centre = t.fixed ? V3{0.0, 0.0, 6.5}
                             : V3{2.6 * std::cos(tick * 0.02), 0.8 * std::sin(tick * 0.031), 6.5 + 2.6 * std::sin(tick * 0.02)};
         std::vector<V3> turned, points;
-        for (V3 v : t.shape.corners) {
+        for (V3 v : t.mesh.vertices) {
             V3 r = rotate(v, tick * t.turn[0], tick * t.turn[1], tick * t.turn[2]);
             turned.push_back(r);
             points.push_back({t.size * r.x + centre.x, t.size * r.y + centre.y, t.size * r.z + centre.z});
         }
-        for (size_t f = 0; f < t.shape.faces.size(); f++) {
-            const auto& face = t.shape.faces[f];
+        for (size_t f = 0; f < t.mesh.faces.size(); f++) {
+            const auto& face = t.mesh.faces[f];
             V3 a = points[size_t(face[0])], b = points[size_t(face[1])], c = points[size_t(face[2])];
             V3 normal = cross(minus(b, a), minus(c, a));
             if (dot(normal, a) >= 0) continue;        // faces away from the camera
-            Point p[3];
+            Vertex p[3];
             for (int i = 0; i < 3; i++) {
                 V3 at = points[size_t(face[size_t(i)])];
                 V3 nrm = t.round ? turned[size_t(face[size_t(i)])] : normal;
-                V3 to_lamp = minus(LAMP, at);
-                double len = std::sqrt(dot(nrm, nrm)) * std::sqrt(dot(to_lamp, to_lamp));
-                double level = 0.18 + 0.82 * std::max(0.0, dot(nrm, to_lamp) / (len > 0 ? len : 1.0));
+                V3 to_light = minus(LIGHT, at);
+                double len = std::sqrt(dot(nrm, nrm)) * std::sqrt(dot(to_light, to_light));
+                double level = 0.18 + 0.82 * std::max(0.0, dot(nrm, to_light) / (len > 0 ? len : 1.0));
                 p[i] = project(at);
                 p[i].r = std::min(255, int(t.light[0] * level));
                 p[i].g = std::min(255, int(t.light[1] * level));
                 p[i].b = std::min(255, int(t.light[2] * level));
-                p[i].u = t.shape.uvs[f][size_t(i)][0] * TEX;
-                p[i].v = t.shape.uvs[f][size_t(i)][1] * TEX;
+                p[i].u = t.mesh.uvs[f][size_t(i)][0] * TEX;
+                p[i].v = t.mesh.uvs[f][size_t(i)][1] * TEX;
             }
             triangle(p[0], p[1], p[2], look[n]);
         }
@@ -510,24 +510,24 @@ std::vector<Record> demo(unsigned tick_number, World& world, bool live) {
     {   // The floor: from just below the screen's lower edge into the distance, as wide as the screen shows.
         const double level = -2.6, near = 5.2, far = 20.0, repeat = 4.0, slide = std::fmod(tick * 0.02, repeat);
         auto half = [&](double z) { return 1.05 * z * SCREEN_W / (2 * FOCAL); };
-        const V3 corners[4] = {{-half(near), level, near}, {half(near), level, near}, {half(far), level, far}, {-half(far), level, far}};
-        Point p[4];
+        const V3 vertices[4] = {{-half(near), level, near}, {half(near), level, near}, {half(far), level, far}, {-half(far), level, far}};
+        Vertex p[4];
         for (int i = 0; i < 4; i++) {
-            p[i] = project(corners[i]);
-            p[i].u = corners[i].x * TEX / repeat;
-            p[i].v = -(corners[i].z + slide) * TEX / repeat;
+            p[i] = project(vertices[i]);
+            p[i].u = vertices[i].x * TEX / repeat;
+            p[i].v = -(vertices[i].z + slide) * TEX / repeat;
         }
         triangle(p[0], p[1], p[2], look[3]);
         triangle(p[0], p[2], p[3], look[3]);
     }
-    {   // The band across the back, behind the solids, sliding along.
+    {   // The band across the back, behind the meshes, sliding along.
         const double far = 9.5, bottom = 2.3, top = 3.25, slide = tick * 0.4;
         const double half = 1.05 * far * SCREEN_W / (2 * FOCAL), texels = 2 * half / (top - bottom) * 16;
-        const V3 corners[4] = {{-half, top, far}, {half, top, far}, {half, bottom, far}, {-half, bottom, far}};
+        const V3 vertices[4] = {{-half, top, far}, {half, top, far}, {half, bottom, far}, {-half, bottom, far}};
         const double uv[4][2] = {{slide, 0}, {slide + texels, 0}, {slide + texels, 16}, {slide, 16}};
-        Point p[4];
+        Vertex p[4];
         for (int i = 0; i < 4; i++) {
-            p[i] = project(corners[i]);
+            p[i] = project(vertices[i]);
             p[i].u = uv[i][0], p[i].v = uv[i][1];
         }
         triangle(p[0], p[1], p[2], look[4]);
@@ -544,17 +544,17 @@ std::vector<Record> scene_live(unsigned tick, World& world) { return demo(tick, 
 const std::vector<Scene>& scenes() {
     static const std::vector<Scene> all = {
         {"boxes", "220 boxes on a floor in perspective, far sides left out", scene_boxes},
-        {"town", "the same with textures in perspective, filtered, from their smaller copies; fog; dithering", scene_town},
+        {"town", "the same with textures in perspective, filtered, from their MIP levels; fog; dithering", scene_town},
         {"random", "1,500 triangles up to 120 pixels across, anywhere", scene_random},
         {"small", "4,000 triangles up to 24 pixels across", scene_small},
         {"large", "300 triangles up to 600 pixels across", scene_large},
-        {"plain", "two triangles of one colour over the whole screen", scene_plain},
+        {"plain", "two triangles of one flat colour over the whole screen", scene_plain},
         {"sheet", "one layer of triangles over the whole screen, every pixel once", scene_sheet},
         {"layers", "four such layers through each other", scene_layers},
         {"switches", "the town under a sky without depth write, marks, and panels without depth test", scene_switches},
-        {"demo", "the Voodoo-class project's demo at 640x480: textured solids turning over a floor, in fog; the seed is the frame",
+        {"demo", "the Voodoo-class project's demo at 640x480: textured meshes turning over a floor, in fog; the seed is the frame",
          scene_demo},
-        {"live", "the demo with a picture on the crate that is drawn into its texture before every frame, its smaller copies too",
+        {"live", "the demo with an image on the crate that is drawn into its texture before every frame, its MIP levels too",
          scene_live},
     };
     return all;

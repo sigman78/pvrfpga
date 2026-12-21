@@ -3,7 +3,7 @@
 #           that was written, however often the reader goes back; for all time
 #   bmc   - the same for the first 30 clocks, with a real trace on failure
 #   cover - the queue fills; an entry is shown, sent back and shown again;
-#           the places wrap around
+#           the pointers wrap around
 
 [tasks]
 prove

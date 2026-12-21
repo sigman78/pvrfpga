@@ -5,7 +5,7 @@ visible pixels, a framebuffer of the same size with lines 44 words apart.
 The test runs the two clocks with no fixed relation (the pixel clock period is
 varied, so its edges slide past the system clock's), plays the memory, and
 records every visible pixel that comes out. Whole frames are then compared
-with the picture the memory contents should give.
+with the image the memory contents should give.
 """
 
 from pathlib import Path
@@ -32,13 +32,13 @@ def rgb565_to_888(word):
     return (r5 << 3) | (r5 >> 2), (g6 << 2) | (g6 >> 4), (b5 << 3) | (b5 >> 2)
 
 
-def framebuffer_picture(base):
+def framebuffer_image(base):
     """The frame on screen for a framebuffer at `base`."""
     return [[rgb565_to_888(memory_word(base + y * STRIDE + x)) for x in range(H_ACTIVE)]
             for y in range(V_ACTIVE)]
 
 
-def alternative_picture():
+def alternative_image():
     return [[(x, y, x ^ 0xFF) for x in range(H_ACTIVE)] for y in range(V_ACTIVE)]
 
 
@@ -109,7 +109,7 @@ class Bench:
             self.overruns += int(dut.overrun.value)
 
     async def _capture(self):
-        """Record the picture. Outputs are one pixel clock later than x, y, de."""
+        """Record the image. Outputs are one pixel clock later than x, y, de."""
         dut = self.dut
         frame = [[None] * H_ACTIVE for _ in range(V_ACTIVE)]
         prev = None
@@ -126,7 +126,7 @@ class Bench:
                         self.frames.append(frame)
                         frame = [[None] * H_ACTIVE for _ in range(V_ACTIVE)]
                 elif rgb != (0, 0, 0):
-                    self.errors.append(f"colour outside the picture at x={x} y={y}")
+                    self.errors.append(f"colour outside the image at x={x} y={y}")
             prev = (int(dut.x.value), int(dut.y.value), int(dut.de.value),
                     int(dut.hsync.value), int(dut.vsync.value))
 
@@ -159,7 +159,7 @@ async def off_shows_the_alternative_and_reads_nothing(dut):
     await bench.start(show=0, base=0x1000)
     await bench.frames_done(1)   # the frame cut short by reset
     for frame in await bench.frames_done(2):
-        assert first_difference(frame, alternative_picture()) is None
+        assert first_difference(frame, alternative_image()) is None
     assert bench.reads == []
     assert bench.errors == [] and bench.overruns == 0
 
@@ -172,7 +172,7 @@ async def shows_the_framebuffer(dut, pix_period_ns, access_clocks):
     await bench.start(show=1, base=base)
     await bench.frames_done(2)   # reset, then the first whole frame
     bench.reads.clear()
-    want = framebuffer_picture(base)
+    want = framebuffer_image(base)
     for frame in await bench.frames_done(4):
         assert (diff := first_difference(frame, want)) is None, diff
     assert bench.errors == [] and bench.overruns == 0
@@ -199,13 +199,13 @@ async def base_changes_between_frames(dut, pix_period_ns):
         await bench.wait_for_line(2 + 3 * n)   # a different point of the frame each time
         dut.base.value = new
         in_progress, following = await bench.frames_done(2)
-        assert (diff := first_difference(in_progress, framebuffer_picture(old))) is None, diff
-        assert (diff := first_difference(following, framebuffer_picture(new))) is None, diff
+        assert (diff := first_difference(in_progress, framebuffer_image(old))) is None, diff
+        assert (diff := first_difference(following, framebuffer_image(new))) is None, diff
     assert bench.errors == [] and bench.overruns == 0
 
 
 @cocotb.test()
-async def slow_memory_is_reported_and_picture_recovers(dut):
+async def slow_memory_is_reported_and_image_recovers(dut):
     bench = Bench(dut, access_clocks=8)    # 40 reads take 320 clocks; a line is 192
     base = 0x0400
     await bench.start(show=1, base=base)
@@ -217,7 +217,7 @@ async def slow_memory_is_reported_and_picture_recovers(dut):
     await bench.frames_done(2)
     before = bench.overruns
     for frame in await bench.frames_done(2):
-        assert (diff := first_difference(frame, framebuffer_picture(base))) is None, diff
+        assert (diff := first_difference(frame, framebuffer_image(base))) is None, diff
     assert bench.overruns == before
 
 
@@ -233,14 +233,14 @@ async def switching_off_and_on(dut):
     await bench.frames_done(1)                 # the frame in which it was switched
     bench.reads.clear()
     for frame in await bench.frames_done(2):
-        assert first_difference(frame, alternative_picture()) is None
+        assert first_difference(frame, alternative_image()) is None
     assert bench.reads == []
 
     await bench.wait_for_line(4)
     dut.show.value = 1
     await bench.frames_done(2)                 # the first whole frame may start from stale lines
     for frame in await bench.frames_done(2):
-        assert (diff := first_difference(frame, framebuffer_picture(base))) is None, diff
+        assert (diff := first_difference(frame, framebuffer_image(base))) is None, diff
     assert bench.errors == [] and bench.overruns == 0
 
 

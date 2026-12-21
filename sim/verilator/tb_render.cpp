@@ -4,11 +4,11 @@
 //
 // For each scene (default: a set that the Makefile names) the model
 // (sim/ref_model/, linked in) makes the triangles' records, the textures and
-// the picture that is right. The records and textures are put into the
+// the image that is right. The records and textures are put into the
 // simulated SDRAM from outside, the hardware (sim/verilator/tb_render.sv:
 // tile_render with arbiter, controller and the strict SDRAM model) draws the
 // frame, and its framebuffer is read back and compared, every pixel. With
-// -o the hardware's picture is written as DIR/SCENE.ppm.
+// -o the hardware's image is written as DIR/SCENE.ppm.
 //
 // Printed for each scene: the hardware's own counters, of which the clocks
 // say what a frame costs on the board's memory: without the display's reads,
@@ -108,12 +108,12 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     auto records = [&](const std::vector<Record>& list) {
         for (size_t n = 0; n < list.size(); n++) {
             for (int i = 0; i < 16; i++) {
-                mem[GEOM_BASE + 32 * n + 2 * i] = uint16_t(list[n].f[i]);
-                mem[GEOM_BASE + 32 * n + 2 * i + 1] = uint16_t(list[n].f[i] >> 16);
+                mem[GEOM_BASE + 32 * n + 2 * i] = uint16_t(list[n].geom[i]);
+                mem[GEOM_BASE + 32 * n + 2 * i + 1] = uint16_t(list[n].geom[i] >> 16);
             }
             for (int i = 0; i < 32; i++) {
-                mem[SHADE_BASE + 64 * n + 2 * i] = uint16_t(list[n].g[i]);
-                mem[SHADE_BASE + 64 * n + 2 * i + 1] = uint16_t(list[n].g[i] >> 16);
+                mem[SHADE_BASE + 64 * n + 2 * i] = uint16_t(list[n].shade[i]);
+                mem[SHADE_BASE + 64 * n + 2 * i + 1] = uint16_t(list[n].shade[i] >> 16);
             }
         }
         b.write(0x04, uint32_t(list.size()));
@@ -125,7 +125,7 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     b.write(0x1C, world.fog_colour);
     for (unsigned i = 0; i < 64; i++) b.write(0x20, i << 8 | world.fog[i]);
 
-    // What is drawn into textures before the frame: each a frame of its own
+    // The render-to-texture passes before the frame: each a frame of its own
     // for the hardware, and the texture in the memory must then be the model's.
     World drawn = world;
     bool passes_ok = true;
@@ -157,7 +157,7 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
         uint32_t q = b.read(0x34) - q0, r = b.read(0x38) - r0;
         if (wrong || q != ps.hsr.quads || r != ps.shade.hw_fetches || b.read(0x30)) {
             std::printf("%s: pass %zu into the texture at %06x, %d x %d: %ld of %zu words differ; quads %u (the model %llu), "
-                        "second records %u (the model %llu)\n", name.c_str(), k, pass.target.base, 1 << pass.target.nu,
+                        "shading records %u (the model %llu)\n", name.c_str(), k, pass.target.base, 1 << pass.target.nu,
                         1 << pass.target.nv, wrong, words, q, (unsigned long long)ps.hsr.quads, r, (unsigned long long)ps.shade.hw_fetches);
             passes_ok = false;
         }
@@ -213,7 +213,7 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     uint32_t clocks = b.read(0x24), bin = b.read(0x28), worst = b.read(0x2C), dropped = b.read(0x30);
     uint32_t quads = b.read(0x34) - quads0, fetched = b.read(0x38) - records0, blocks = b.read(0x3C);   // counted from the forgetting
     uint32_t over = b.read(0x40);
-    std::printf("%s (seed %u): %zu triangles; %s", name.c_str(), seed, pb.size(), differ ? "DIFFERS" : "the model's picture");
+    std::printf("%s (seed %u): %zu triangles; %s", name.c_str(), seed, pb.size(), differ ? "DIFFERS" : "the model's image");
     if (differ) std::printf(": %ld pixels, the first at %d,%d (%04x, the model %04x)", differ, first_x, first_y,
                             got[size_t(first_y * SCREEN_W + first_x)], want[size_t(first_y * SCREEN_W + first_x)]);
     if (differ) {
@@ -226,14 +226,14 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
             for (int i = 0; i < 3; i++) inside &= r.e0(i) + 16 * r.a(i) * x + 16 * r.b(i) * y >= 0;
             if (!inside) continue;
             uint32_t value[Record::PLANES];
-            for (int i = 0; i < Record::PLANES; i++) value[i] = r.g[3 * i] + r.g[3 * i + 1] * uint32_t(x) + r.g[3 * i + 2] * uint32_t(y);
+            for (int i = 0; i < Record::PLANES; i++) value[i] = r.shade[3 * i] + r.shade[3 * i + 1] * uint32_t(x) + r.shade[3 * i + 2] * uint32_t(y);
             int d = int((r.z0() + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
             std::printf("\n    triangle %zu covers it: depth %d, colour %04x", n, d, shade_pixel(r, value, d, x, y, world));
         }
     }
     std::printf("\n  clocks %u (%.1f frames a second at 83.3 MHz, %.1f at 100): Pass 1 %u, a tile %.0f on average, %u the longest, %u of 300 over 5,600\n",
                 clocks, 5e8 / 6 / clocks, 1e8 / clocks, bin, (clocks - bin) / 300.0, worst, over);
-    std::printf("  quads %u (the model %llu), second records fetched %u (the model %llu), texture blocks %u, list entries dropped %u\n", quads,
+    std::printf("  quads %u (the model %llu), shading records fetched %u (the model %llu), texture blocks %u, list entries dropped %u\n", quads,
                 (unsigned long long)stats.hsr.quads, fetched, (unsigned long long)stats.shade.hw_fetches, blocks, dropped);
     std::fflush(stdout);
     if (!world.before.empty())

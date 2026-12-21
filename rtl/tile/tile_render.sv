@@ -4,7 +4,7 @@
 //   Pass 1   tile_binner   every triangle's number into the lists of the
 //                          tiles it touches
 //   then for each of the 300 tiles of 32 x 32 pixels:
-//   Pass 2A  tile_hsr      which triangle shows at each pixel
+//   Pass 2A  tile_hsr      which triangle is visible at each pixel
 //   Pass 2B  tile_shade    each pixel's values from its triangle's record,
 //            shade_pipe    and its colour from them (textures through
 //            rast_cache)   into a memory of the tile's 1,024 colours
@@ -17,10 +17,10 @@
 // In the memory (word addresses; a record's 32-bit fields are two words
 // each, the lower first; sim/ref_model/format.hpp says what they are):
 //
-//   GEOM_BASE  + 32 n   triangle n's first record (edges, depth)
-//   SHADE_BASE + 64 n   its second record (colour, texture, modes)
+//   GEOM_BASE  + 32 n   triangle n's geometry record (edges, depth)
+//   SHADE_BASE + 64 n   its shading record (colour, texture, modes)
 //   LIST_BASE  + LIST_LEN * tile   the tile's list, written by Pass 1
-//   FB_BASE    + STRIDE * y + x    the picture
+//   FB_BASE    + STRIDE * y + x    the image
 //
 // Registers (32 bits; offsets from this target's address):
 //
@@ -39,11 +39,11 @@
 //   2C  TILE_CLOCKS   and the longest tile
 //   30  DROPPED       list entries that found their list full
 //   34  QUADS       read only, since reset: quads visited by Pass 2A,
-//   38  RECORDS       second records fetched by Pass 2B,
+//   38  RECORDS       shading records fetched by Pass 2B,
 //   3C  TEX_BLOCKS    blocks of texture fetched
 //   40  OVER        read only, of the last frame: tiles that took more than
 //                   BUDGET clocks
-//   44  TARGET      [8] the frame is drawn into a texture: 2^[3:0] pixels wide
+//   44  TARGET      [8] render to texture: 2^[3:0] pixels wide
 //                   and 2^[7:4] high (each up to 256), at FB_BASE, in a
 //                   texture's order (the two coordinates' bits taking turns
 //                   for as many as the shorter side has, the longer side's
@@ -52,8 +52,8 @@
 // Translucent triangles (a bit of the record) are drawn as opaque ones.
 module tile_render #(
     parameter int unsigned AW          = 24,
-    parameter int unsigned LIST_BITS   = 9,      // a tile's list has 2**LIST_BITS places
-    parameter int unsigned STRIDE_BITS = 10,     // the picture's lines are 2**STRIDE_BITS words apart
+    parameter int unsigned LIST_BITS   = 9,      // a tile's list has 2**LIST_BITS entries
+    parameter int unsigned STRIDE_BITS = 10,     // the image's lines are 2**STRIDE_BITS words apart
     parameter int unsigned CACHE_SETS  = 9,      // the texture cache keeps 2**CACHE_SETS blocks of 64 words
     parameter int unsigned BUDGET      = 5600    // clocks a tile at 60 frames a second
 ) (
@@ -272,7 +272,7 @@ module tile_render #(
     logic [2:0][9:0]    px_rgb;
     logic [31:0]        px_s, px_t, px_q;
     logic [15:0]        px_lod;
-    logic               px_texture, px_filter, px_mip, px_two, px_fog, px_dither, px_tex_levels;
+    logic               px_texture, px_filter, px_mip, px_trilinear, px_fog, px_dither, px_tex_levels;
     logic [AW-1:0]      px_tex_base;
     logic [3:0]         px_tex_nu, px_tex_nv;
 
@@ -287,7 +287,7 @@ module tile_render #(
         .fetches   (records),
         .rd_x, .rd_y, .rd_tag, .rd_depth,
         .px_valid, .px_ready, .px_id, .px_x, .px_y, .px_depth, .px_rgb, .px_s, .px_t, .px_q, .px_lod,
-        .px_texture, .px_filter, .px_mip, .px_two, .px_fog, .px_dither, .px_tex_base, .px_tex_nu, .px_tex_nv,
+        .px_texture, .px_filter, .px_mip, .px_trilinear, .px_fog, .px_dither, .px_tex_base, .px_tex_nu, .px_tex_nv,
         .px_tex_levels,
         .req_valid (sh_req_valid),
         .req_ready (mux_ready && in_shade),
@@ -325,8 +325,8 @@ module tile_render #(
         .in_texture   (px_texture),
         .in_filter    (px_filter),
         .in_mip       (px_mip),
-        .in_two       (px_two),
-        .in_two_only  (1'b1),
+        .in_trilinear       (px_trilinear),
+        .in_trilinear_only  (1'b1),
         .in_fog       (px_fog),
         .in_dither    (px_dither),
         .in_tex_base  (px_tex_base),
@@ -378,7 +378,7 @@ module tile_render #(
     logic        fill_half;        // the half Pass 2B fills
     logic        fl_start;         // one clock: flush the half just filled, the tile at tx, ty
     logic        fl_run, fl_half;
-    // The last tile across and down: of the screen, or of the texture drawn into.
+    // The last tile across and down: of the screen, or of the render target.
     wire [4:0]   last_tx = !target_on ? 5'd19 : (target_nu > 4'd5) ? 5'((8'd1 << (target_nu - 4'd5)) - 8'd1) : 5'd0;
     wire [3:0]   last_ty = !target_on ? 4'd14 : (target_nv > 4'd5) ? 4'((8'd1 << (target_nv - 4'd5)) - 8'd1) : 4'd0;
     logic [4:0]  fl_tx;
@@ -399,7 +399,7 @@ module tile_render #(
     wire [8:0] line   = {fl_ty, fl_next[9:5]};
     wire [9:0] column = {fl_tx, fl_next[4:0]};
     wire [3:0] turns  = (target_nu < target_nv) ? target_nu : target_nv;
-    logic [15:0] taking_turns, place;
+    logic [15:0] taking_turns, offset;
     logic [7:0]  longer;
     always_comb begin
         for (int i = 0; i < 8; i++) begin
@@ -407,20 +407,20 @@ module tile_render #(
             taking_turns[2 * i + 1] = line[i];
         end
         longer = (column[7:0] | line[7:0]) >> turns;
-        place  = (taking_turns & ~(16'hFFFF << (2 * turns))) | (16'(longer) << (2 * turns));
+        offset = (taking_turns & ~(16'hFFFF << (2 * turns))) | (16'(longer) << (2 * turns));
     end
     wire in_target = (column >> target_nu) == '0 && (line >> target_nv) == '0;
 
-    logic                     s1_valid;         // a stage between: the place, then the address
-    logic [9+STRIDE_BITS-1:0] s1_place;
+    logic                     s1_valid;         // a stage between: the offset, then the address
+    logic [9+STRIDE_BITS-1:0] s1_offset;
 
     always_ff @(posedge clk) begin
         if (fl_go) begin
             s1_valid <= !fl_next[10] && (!target_on || in_target);
-            s1_place <= target_on ? (9 + STRIDE_BITS)'(place) : {line, STRIDE_BITS'(0)} + (9 + STRIDE_BITS)'(column);
+            s1_offset <= target_on ? (9 + STRIDE_BITS)'(offset) : {line, STRIDE_BITS'(0)} + (9 + STRIDE_BITS)'(column);
             if (!fl_next[10]) fl_next <= fl_next + 11'd1;
             fl_valid <= s1_valid;
-            fl_addr  <= fb_base + AW'(s1_place);
+            fl_addr  <= fb_base + AW'(s1_offset);
             colour_q <= colour_1;
             if (fl_next[10] && !s1_valid) fl_run <= 1'b0;      // the last word has been taken
         end

@@ -90,7 +90,7 @@ def give(dut, n, case):
     dut.in_x.value = case["x"] & 3
     dut.in_y.value = case["y"] & 3
     dut.in_depth.value = case["depth"]
-    # A part comes with ten bits, signed, and is cut to 0..255: now and then
+    # A channel comes with ten bits, signed, and is clamped to 0..255: now and then
     # 255 is given as something above it and 0 as something below.
     def beyond(part):
         if n % 3 == 0 and part == 255:
@@ -108,7 +108,7 @@ def give(dut, n, case):
     dut.in_filter.value = mode >> 5 & 1
     dut.in_mip.value = mode >> 7 & 1
     dut.in_fog.value = mode >> 9 & 1
-    dut.in_two.value = mode >> 10 & 1
+    dut.in_trilinear.value = mode >> 10 & 1
     dut.in_tex_base.value = case["address"]
     dut.in_tex_nu.value = case["nu"]
     dut.in_tex_nv.value = case["nv"]

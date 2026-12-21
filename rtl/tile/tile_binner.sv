@@ -15,7 +15,7 @@
 // for each tile, a word written: four clocks and the memory's time.
 module tile_binner #(
     parameter int unsigned AW        = 24,
-    parameter int unsigned LIST_BITS = 9,           // a list has 2**LIST_BITS places
+    parameter int unsigned LIST_BITS = 9,           // a list has 2**LIST_BITS entries
 
     localparam int unsigned TILES = 300
 ) (

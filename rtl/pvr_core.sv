@@ -1,9 +1,9 @@
 // The board-independent system: host port, register bus and its targets,
-// SDRAM controller, the video picture and the tile renderer (rtl/tile/). The
+// SDRAM controller, the video image and the tile renderer (rtl/tile/). The
 // frame around the renderer was taken over from the sibling project
 // (docs/plan.md). A board wrapper supplies the clocks
 // and resets, connects the serial lines, turns the SDRAM signals into pins and
-// sends the picture to the display.
+// sends the image to the display.
 //
 // Two clocks: clk is the system clock; clk_pix is the pixel clock, used by the
 // video timing, the test pattern and the display half of the framebuffer
@@ -17,7 +17,7 @@
 //   0x04..  rtl/tile/tile_render.sv  the tile renderer
 // Any other address reads as zero and ignores writes.
 //
-// The framebuffer is the size of the picture, 640x480 words, with 1024 words
+// The framebuffer is the size of the image, 640x480 words, with 1024 words
 // from one line's start to the next (FB_STRIDE). The SDRAM keeps a row of 512
 // words open, and words within the open row move one per clock. With a stride
 // of two rows, a tile's 32 pixels of a line never cross a row boundary, and a
@@ -52,7 +52,7 @@ module pvr_core #(
     output logic [7:0]  led_value,
     output logic        led_override,
 
-    // The picture, on clk_pix. Sync signals are high during the pulse.
+    // The image, on clk_pix. Sync signals are high during the pulse.
     output logic [7:0]  video_r,
     output logic [7:0]  video_g,
     output logic [7:0]  video_b,

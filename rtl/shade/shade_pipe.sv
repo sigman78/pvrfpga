@@ -11,9 +11,9 @@
 //   - The modes and the texture belong to the pixel, not to registers: in a
 //     deferred renderer neighbouring pixels are of different triangles. They
 //     travel with the pixel as far as they are needed.
-//   - No depth test and no memory address: the pixel is known to show, and
-//     goes to its place in the tile (`id`, passed through).
-//   - A colour part comes in with ten bits, signed, and is cut to 0..255
+//   - No depth test and no memory address: the pixel is known to be visible, and
+//     goes to its position in the tile (`id`, passed through).
+//   - A colour channel comes in with ten bits, signed, and is clamped to 0..255
 //     here (format.hpp, Record::channel).
 //   - Nothing waits at the end: who takes the pixels always can. So the
 //     count of pixels on their way only guards the queue.
@@ -26,32 +26,32 @@
 //   21      whole part and fraction, wrapped at the level's sides. Into the queue
 //   22..23  ... rast_queue
 //   24      out of the queue
-//   25      the four texels' places in the level; where the level begins
+//   25      the four texels' addresses in the level; where the level begins
 //   26      the cache is asked
 //   27..28  ... rast_cache, three clocks
 //   29      the texels are there, or the cache has to fetch: then this pixel
 //           and those behind it up to the queue are dropped from the stages
 //           and the queue gives them again
 //   30      the four in order
-//   31, 32  mixed by the fraction of u: an upper and a lower colour
-//   33, 34  those mixed by the fraction of v
-//   35, 36  with two levels: mixed with the colour from the other level
+//   31, 32  blended (bilinear) by the fraction of u: an upper and a lower colour
+//   33, 34  those blended by the fraction of v
+//   35, 36  trilinear: blended with the colour from the other level
 //   37      times the pixel's own colour
 //   38      how far it is from the fog's colour; the amount of fog at its depth
 //   39      the two multiplied
 //   40      the colour moved that much towards the fog's
 //   41      the dithering pattern's number added
-//   42      cut to 16 bits: out
+//   42      truncated to 16 bits: out
 //
 // (The sibling has one stage for each of the pairs here, and is done at 38:
 // at 100 MHz a difference, its multiplication and the addition after it do
 // not fit into one clock. The registers' names below still carry the
 // sibling's numbers.)
 //
-// Two levels: such a pixel goes through twice, one clock after the other;
+// Trilinear: such a pixel goes through twice, one clock after the other;
 // `in_ready` is low for its first clock. The first time it leaves its own
 // level's colour at stage 33 and ends there; the second time it brings the
-// next level's and is mixed.
+// next level's and is blended.
 //
 // The pixels come out in the order in which they went in.
 module shade_pipe #(
@@ -75,19 +75,19 @@ module shade_pipe #(
     input  logic                 in_valid,
     output logic                 in_ready,
     input  logic [IW-1:0]        in_id,
-    input  logic [1:0]           in_x,          // the lowest bits of its place on the screen, for dithering
+    input  logic [1:0]           in_x,          // the lowest bits of its screen position, for dithering
     input  logic [1:0]           in_y,
     input  logic [15:0]          in_depth,
     input  logic [2:0][9:0]      in_rgb,        // blue, green, red (red highest); signed
     input  logic [31:0]          in_s,
     input  logic [31:0]          in_t,
     input  logic [31:0]          in_q,
-    input  logic [15:0]          in_lod,        // where among the texture's smaller copies
+    input  logic [15:0]          in_lod,        // where among the texture's MIP levels
     input  logic                 in_texture,
     input  logic                 in_filter,
     input  logic                 in_mip,
-    input  logic                 in_two,        // a mix of two levels
-    input  logic                 in_two_only,   // in_two says it all: texture, levels and the rest are in it
+    input  logic                 in_trilinear,        // trilinear: a blend of two MIP levels
+    input  logic                 in_trilinear_only,   // in_trilinear says it all: texture, levels and the rest are in it
     input  logic                 in_fog,
     input  logic                 in_dither,
     /* verilator lint_off UNUSEDSIGNAL */
@@ -120,20 +120,20 @@ module shade_pipe #(
     logic          room;              // on_the_way != DEPTH, in a register of its own:
                                       // it goes a long way, to whoever sends the pixels
 
-    wire  two = in_two && (in_two_only || (in_texture && in_mip && in_tex_levels));
+    wire  trilinear = in_trilinear && (in_trilinear_only || (in_texture && in_mip && in_tex_levels));
     logic again;                      // a pixel of two levels has gone in once
 
     wire  emit = in_valid && room;
-    assign in_ready = room && (!two || again);
+    assign in_ready = room && (!trilinear || again);
 
     always_ff @(posedge clk) begin
         if (rst)       again <= 1'b0;
-        else if (emit) again <= two && !again;
+        else if (emit) again <= trilinear && !again;
     end
 
-    // A colour part cut to 0..255.
-    function automatic logic [7:0] cut(input logic [9:0] part);
-        return part[9] ? 8'd0 : part[8] ? 8'd255 : part[7:0];
+    // A colour channel clamped to 0..255.
+    function automatic logic [7:0] clamp8(input logic [9:0] ch);
+        return ch[9] ? 8'd0 : ch[8] ? 8'd255 : ch[7:0];
     endfunction
 
     function automatic logic [3:0] bayer(input logic [1:0] row, input logic [1:0] col);
@@ -145,7 +145,7 @@ module shade_pipe #(
         endcase
     endfunction
 
-    // ---- the place in the texture -----------------------------------------------
+    // ---- the texture coordinates ------------------------------------------------
     localparam int unsigned DIV = 20;
 
     logic [11:0] u_div, v_div;
@@ -153,25 +153,25 @@ module shade_pipe #(
     logic [3:0]  frac_div;
 
     rast_persp u_persp (
-        .clk  (clk),
-        .s    (in_s),
-        .t    (in_t),
-        .q    (in_q),
-        .base (in_lod),
-        .last ((in_mip && in_tex_levels) ? ((in_tex_nu > in_tex_nv) ? in_tex_nu : in_tex_nv) : 4'd0),
-        .up   (again),
-        .u    (u_div),
-        .v    (v_div),
-        .level(level_div),
-        .frac (frac_div)
+        .clk        (clk),
+        .s          (in_s),
+        .t          (in_t),
+        .q          (in_q),
+        .lod_base   (in_lod),
+        .last_level ((in_mip && in_tex_levels) ? ((in_tex_nu > in_tex_nv) ? in_tex_nu : in_tex_nv) : 4'd0),
+        .next_level (again),
+        .u          (u_div),
+        .v          (v_div),
+        .level      (level_div),
+        .lod_frac   (frac_div)
     );
 
     // ---- small sums (the sibling's) ---------------------------------------------
-    function automatic logic [7:0] plus(input logic [7:0] part, input logic [2:0] less, input logic [2:0] little);
-        return part - {5'd0, less} + {5'd0, little};
+    function automatic logic [7:0] dither_add(input logic [7:0] ch, input logic [2:0] less, input logic [2:0] little);
+        return ch - {5'd0, less} + {5'd0, little};
     endfunction
 
-    function automatic logic [23:0] wide(input logic [15:0] c);
+    function automatic logic [23:0] expand565(input logic [15:0] c);
         return {c[15:11], c[15:13], c[10:5], c[10:9], c[4:0], c[4:2]};
     endfunction
 
@@ -181,21 +181,21 @@ module shade_pipe #(
     endfunction
 
     /* verilator lint_off UNUSEDSIGNAL */
-    function automatic logic [11:0] across(input logic [7:0] from, input logic signed [8:0] gap, input logic [3:0] f);
+    function automatic logic [11:0] lerp_u(input logic [7:0] from, input logic signed [8:0] gap, input logic [3:0] f);
         logic signed [17:0] sum;
         sum = 18'({from, 4'd0}) + times(14'(gap), f);
         return sum[11:0];
     endfunction
 
-    // An 8-bit part's f/16, in sixteenths (0..3825). The sibling's `rest`
-    // is {part, 0000} less this, its `with_rest` what was kept plus this.
-    function automatic logic [11:0] share16(input logic [7:0] part, input logic [3:0] f);
+    // An 8-bit channel's f/16, in sixteenths (0..3825). The sibling's `rest`
+    // is {ch, 0000} less this, its `with_rest` what was kept plus this.
+    function automatic logic [11:0] share16(input logic [7:0] ch, input logic [3:0] f);
         logic signed [17:0] share;
-        share = times($signed({6'd0, part}), f);
+        share = times($signed({6'd0, ch}), f);
         return share[11:0];
     endfunction
 
-    function automatic logic [7:0] down(input logic [11:0] from, input logic signed [13:0] gap, input logic [3:0] f);
+    function automatic logic [7:0] lerp_v(input logic [11:0] from, input logic signed [13:0] gap, input logic [3:0] f);
         logic signed [17:0] sum;
         sum = 18'({from, 4'd0}) + times(gap, f) + 18'sd128;
         return sum[15:8];
@@ -203,14 +203,14 @@ module shade_pipe #(
 
     // `by1` is the pixel's own colour plus one (1..256), worked out a stage
     // before: the addition in front of the multiplier was too much for a clock.
-    function automatic logic [7:0] lit(input logic [7:0] part, input logic [8:0] by1);
+    function automatic logic [7:0] modulate(input logic [7:0] ch, input logic [8:0] by1);
         logic [16:0] times_by;
-        times_by = {9'd0, part} * {8'd0, by1};
+        times_by = {9'd0, ch} * {8'd0, by1};
         return times_by[15:8];
     endfunction
 
-    // A part moved towards the fog's (the sibling's `towards`, in two
-    // halves): `step` is the fog's part less this one, `weight` (0..256) how
+    // A channel moved towards the fog's (the sibling's `towards`, in two
+    // halves): `step` is the fog's channel less this one, `weight` (0..256) how
     // many 256ths of that way it goes.
     function automatic logic signed [10:0] share_of(input logic signed [8:0] step, input logic [8:0] weight);
         logic signed [18:0] share;
@@ -218,9 +218,9 @@ module shade_pipe #(
         return 11'(share >>> 8);
     endfunction
 
-    function automatic logic [7:0] moved(input logic [7:0] part, input logic signed [10:0] share);
+    function automatic logic [7:0] fog_blend(input logic [7:0] ch, input logic signed [10:0] share);
         logic signed [10:0] sum;
-        sum = $signed({3'b000, part}) + share;
+        sum = $signed({3'b000, ch}) + share;
         return sum[7:0];
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
@@ -242,7 +242,7 @@ module shade_pipe #(
         logic [2:0]     t;        // half the dithering pattern's number here
         logic           dither;
         logic           h;        // with two levels: it is here for the first time
-        logic           two;      // it is of two levels
+        logic           trilinear;      // it is of two levels
         logic           texture;
         logic           filter;
         logic           fog;
@@ -252,8 +252,8 @@ module shade_pipe #(
     } along_t;
 
     along_t along_in, along_21;
-    assign along_in = '{z: in_depth, id: in_id, c: {cut(in_rgb[2]), cut(in_rgb[1]), cut(in_rgb[0])},
-                        t: 3'(bayer(in_y, in_x) >> 1), dither: in_dither, h: two && !again, two: two,
+    assign along_in = '{z: in_depth, id: in_id, c: {clamp8(in_rgb[2]), clamp8(in_rgb[1]), clamp8(in_rgb[0])},
+                        t: 3'(bayer(in_y, in_x) >> 1), dither: in_dither, h: trilinear && !again, trilinear: trilinear,
                         texture: in_texture, filter: in_filter, fog: in_fog, base: in_tex_base[AW-1:BLOCK],
                         nu: in_tex_nu, nv: in_tex_nv};
 
@@ -311,7 +311,7 @@ module shade_pipe #(
     logic [2*TB+1:0] start_25;
     logic [7:0]      from [QO+2:HIT];
     logic [15:0]    t00_30, t01_30, t10_30, t11_30;
-    logic signed [8:0] gapu_30 [3], gapl_30 [3];   // the right texel's part less the left's
+    logic signed [8:0] gapu_30 [3], gapl_30 [3];   // the right texel's channel less the left's
     logic [7:0]     leftu_30 [3], leftl_30 [3];
     logic [11:0]    upper_31 [3];
     logic [11:0]    lower_31 [3];
@@ -324,7 +324,7 @@ module shade_pipe #(
     logic           merged;
     logic [7:0]     tex_33 [3];
     logic [23:0]       c_34, c_35;
-    logic [8:0]        by1 [3];         // the colour's parts plus one, for stage TEX
+    logic [8:0]        by1 [3];         // the colour's channels plus one, for stage TEX
     logic signed [8:0] step_35 [3];
     logic [8:0]        weight_35;
     logic [23:0]       c_36;
@@ -335,7 +335,7 @@ module shade_pipe #(
     /* verilator lint_on UNUSEDSIGNAL */
     logic [15:0]       c_38;
 
-    wire [23:0]        fog_wide = wide(fog_color);
+    wire [23:0]        fog_wide = expand565(fog_color);
 
     // The amount of fog at the pixel's depth; none for a pixel without fog.
     rast_fog u_fog (
@@ -361,7 +361,7 @@ module shade_pipe #(
     );
 
     // Where a texel is in the memory (the sibling's functions; see there).
-    function automatic logic [2*TB-1:0] share(input logic [TB-1:0] x, input logic [3:0] turns, input logic is_v);
+    function automatic logic [2*TB-1:0] interleave(input logic [TB-1:0] x, input logic [3:0] turns, input logic is_v);
         logic [2*TB-1:0] out;
         for (int i = 0; i < 2 * TB; i++) begin
             if (5'(i) < {turns, 1'b0})     out[i] = (i[0] == is_v) && x[i/2];
@@ -394,7 +394,7 @@ module shade_pipe #(
     wire [TB-1:0] v1_24     = (v0_24 + TB'(1)) & down_24;
 
     logic [3:0]               need_25;
-    logic [3:0][2*TB+1:0]     place_25;
+    logic [3:0][2*TB+1:0]     addr_25;
     wire  [1:0]               q00_25 = su0_25[1:0] | sv0_25[1:0] | start_25[1:0];
     wire  [1:0]               q01_25 = su1_25[1:0] | sv0_25[1:0] | start_25[1:0];
     wire  [1:0]               q10_25 = su0_25[1:0] | sv1_25[1:0] | start_25[1:0];
@@ -402,7 +402,7 @@ module shade_pipe #(
 
     always_comb begin
         for (int qt = 0; qt < 4; qt++) begin
-            place_25[qt] = start_25 | (2*TB+2)'(((su0_25[0] == qt[0]) ? su0_25 : su1_25)
+            addr_25[qt] = start_25 | (2*TB+2)'(((su0_25[0] == qt[0]) ? su0_25 : su1_25)
                                               | ((sv0_25[1] == qt[1]) ? sv0_25 : sv1_25));
         end
         if (!sa[QO+1].texture)     need_25 = 4'b0000;
@@ -410,10 +410,10 @@ module shade_pipe #(
         else                       need_25 = 4'b1111;
     end
 
-    wire [23:0]     t00 = wide(t00_30);
-    wire [23:0]     t01 = wide(t01_30);
-    wire [23:0]     t10 = wide(t10_30);
-    wire [23:0]     t11 = wide(t11_30);
+    wire [23:0]     t00 = expand565(t00_30);
+    wire [23:0]     t01 = expand565(t01_30);
+    wire [23:0]     t10 = expand565(t10_30);
+    wire [23:0]     t11 = expand565(t11_30);
 
     always_ff @(posedge clk) begin
         pv[0] <= emit && !rst;
@@ -458,18 +458,18 @@ module shade_pipe #(
         for (int i = QO + 2; i <= HIT + 4; i++) fv[i] <= fv[i-1];
 
         // 25
-        su0_25   <= share(u0_24, turns_24, 1'b0);
-        su1_25   <= share(u1_24, turns_24, 1'b0);
-        sv0_25   <= share(v0_24, turns_24, 1'b1);
-        sv1_25   <= share(v1_24, turns_24, 1'b1);
+        su0_25   <= interleave(u0_24, turns_24, 1'b0);
+        su1_25   <= interleave(u1_24, turns_24, 1'b0);
+        sv0_25   <= interleave(v0_24, turns_24, 1'b1);
+        sv1_25   <= interleave(v1_24, turns_24, 1'b1);
         start_25 <= starts(along_24.nu, along_24.nv) & above(5'(ku_24) + 5'(kv_24));
 
         // 26: the cache is asked.
         lk_valid <= sv[QO+1] && !lk_miss && !rst;
         lk_need  <= need_25;
         for (int qt = 0; qt < 4; qt++) begin
-            lk_block[qt] <= sa[QO+1].base + BKW'(place_25[qt][2*TB+1:BLOCK]);
-            lk_word[qt]  <= place_25[qt][BLOCK-1:2];
+            lk_block[qt] <= sa[QO+1].base + BKW'(addr_25[qt][2*TB+1:BLOCK]);
+            lk_word[qt]  <= addr_25[qt][BLOCK-1:2];
         end
         from[QO+2] <= {q11_25, q10_25, q01_25, q00_25};
         for (int i = QO + 3; i <= HIT; i++) from[i] <= from[i-1];
@@ -481,49 +481,49 @@ module shade_pipe #(
         t11_30 <= lk_data[from[HIT][7:6]];
 
         // 31, 32, 33, 34
-        for (int part = 0; part < 3; part++) begin
-            gapu_30[part]  <= $signed({1'b0, t01[8*part +: 8]}) - $signed({1'b0, t00[8*part +: 8]});
-            gapl_30[part]  <= $signed({1'b0, t11[8*part +: 8]}) - $signed({1'b0, t10[8*part +: 8]});
-            leftu_30[part] <= t00[8*part +: 8];
-            leftl_30[part] <= t10[8*part +: 8];
-            upper_31[part] <= across(leftu_30[part], gapu_30[part], fu[HIT+2]);
-            lower_31[part] <= across(leftl_30[part], gapl_30[part], fu[HIT+2]);
-            gap_32[part]   <= $signed({2'd0, lower_31[part]}) - $signed({2'd0, upper_31[part]});
-            up_32[part]    <= upper_31[part];
-            tex_32[part]   <= down(up_32[part], gap_32[part], fv[HIT+4]);
+        for (int ch = 0; ch < 3; ch++) begin
+            gapu_30[ch]  <= $signed({1'b0, t01[8*ch +: 8]}) - $signed({1'b0, t00[8*ch +: 8]});
+            gapl_30[ch]  <= $signed({1'b0, t11[8*ch +: 8]}) - $signed({1'b0, t10[8*ch +: 8]});
+            leftu_30[ch] <= t00[8*ch +: 8];
+            leftl_30[ch] <= t10[8*ch +: 8];
+            upper_31[ch] <= lerp_u(leftu_30[ch], gapu_30[ch], fu[HIT+2]);
+            lower_31[ch] <= lerp_u(leftl_30[ch], gapl_30[ch], fu[HIT+2]);
+            gap_32[ch]   <= $signed({2'd0, lower_31[ch]}) - $signed({2'd0, upper_31[ch]});
+            up_32[ch]    <= upper_31[ch];
+            tex_32[ch]   <= lerp_v(up_32[ch], gap_32[ch], fv[HIT+4]);
         end
 
         // 33, 34: the two levels. First the colour's f/16 (four shifted copies
         // added up), then what is done with it: the first visit keeps the
         // colour less that share, the second adds its own share to what was
         // kept. (One stage in the sibling; at 100 MHz it is two.)
-        for (int part = 0; part < 3; part++) begin
-            share_33[part] <= share16(tex_32[part], fl[MIX]);
-            t_33[part]     <= tex_32[part];
-            if (sv[TEX-1] && sa[TEX-1].h) own_33[part] <= {t_33[part], 4'd0} - share_33[part];
-            tex_33[part] <= sa[TEX-1].two ? 8'((own_33[part] + share_33[part]) >> 4) : t_33[part];
+        for (int ch = 0; ch < 3; ch++) begin
+            share_33[ch] <= share16(tex_32[ch], fl[MIX]);
+            t_33[ch]     <= tex_32[ch];
+            if (sv[TEX-1] && sa[TEX-1].h) own_33[ch] <= {t_33[ch], 4'd0} - share_33[ch];
+            tex_33[ch] <= sa[TEX-1].trilinear ? 8'((own_33[ch] + share_33[ch]) >> 4) : t_33[ch];
         end
         merged <= sv[TEX-1] && sa[TEX-1].h && !rst;
 
         // 34
-        c_34 <= sa[TEX].texture ? {lit(tex_33[2], by1[2]), lit(tex_33[1], by1[1]),
-                                   lit(tex_33[0], by1[0])}
+        c_34 <= sa[TEX].texture ? {modulate(tex_33[2], by1[2]), modulate(tex_33[1], by1[1]),
+                                   modulate(tex_33[0], by1[0])}
                                 : sa[TEX].c;
 
         // 35, 36, 37: the fog
-        for (int part = 0; part < 3; part++) by1[part] <= 9'(sa[TEX-1].c[8*part +: 8]) + 9'd1;
+        for (int ch = 0; ch < 3; ch++) by1[ch] <= 9'(sa[TEX-1].c[8*ch +: 8]) + 9'd1;
         c_35 <= c_34;
         c_36 <= c_35;
-        for (int part = 0; part < 3; part++) begin
-            step_35[part]      <= $signed({1'b0, fog_wide[8*part +: 8]}) - $signed({1'b0, c_34[8*part +: 8]});
-            share_36[part]     <= share_of(step_35[part], weight_35);
-            c_37f[8*part +: 8] <= moved(c_36[8*part +: 8], share_36[part]);
+        for (int ch = 0; ch < 3; ch++) begin
+            step_35[ch]      <= $signed({1'b0, fog_wide[8*ch +: 8]}) - $signed({1'b0, c_34[8*ch +: 8]});
+            share_36[ch]     <= share_of(step_35[ch], weight_35);
+            c_37f[8*ch +: 8] <= fog_blend(c_36[8*ch +: 8], share_36[ch]);
         end
 
         // 38, 39
-        c_37 <= {plus(c_37f[23:16], sa[FOG+2].dither ? c_37f[23:21] : 3'd0,         sa[FOG+2].dither ? sa[FOG+2].t : 3'd0),
-                 plus(c_37f[15:8],  sa[FOG+2].dither ? {1'b0, c_37f[15:14]} : 3'd0, sa[FOG+2].dither ? {1'b0, sa[FOG+2].t[2:1]} : 3'd0),
-                 plus(c_37f[7:0],   sa[FOG+2].dither ? c_37f[7:5] : 3'd0,           sa[FOG+2].dither ? sa[FOG+2].t : 3'd0)};
+        c_37 <= {dither_add(c_37f[23:16], sa[FOG+2].dither ? c_37f[23:21] : 3'd0,         sa[FOG+2].dither ? sa[FOG+2].t : 3'd0),
+                 dither_add(c_37f[15:8],  sa[FOG+2].dither ? {1'b0, c_37f[15:14]} : 3'd0, sa[FOG+2].dither ? {1'b0, sa[FOG+2].t[2:1]} : 3'd0),
+                 dither_add(c_37f[7:0],   sa[FOG+2].dither ? c_37f[7:5] : 3'd0,           sa[FOG+2].dither ? sa[FOG+2].t : 3'd0)};
         c_38 <= {c_37[23:19], c_37[15:10], c_37[7:3]};
     end
 
@@ -550,8 +550,8 @@ module shade_pipe #(
 
     always_ff @(posedge clk) begin
         if (!rst) begin
-            assert (!(sv[MIX] && sa[MIX].two && !sa[MIX].h && fl[MIX] != f_first))
-                else $error("with two levels, a pixel's second visit has another fraction than its first");
+            assert (!(sv[MIX] && sa[MIX].trilinear && !sa[MIX].h && fl[MIX] != f_first))
+                else $error("with trilinear levels, a pixel's second visit has another fraction than its first");
         end
     end
 `endif

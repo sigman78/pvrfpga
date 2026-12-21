@@ -2,7 +2,7 @@
 
 Phase 3 begun. The tile renderer draws on the ULX3S at 83.33 MHz, and every one of the
 eight scenes comes back from the board's framebuffer equal to the reference model's
-picture in all 307,200 pixels, with the model's counts of quads and second records and no
+image in all 307,200 pixels, with the model's counts of quads and shading records and no
 list entry dropped. Among them `town`: textures in perspective, filtered, from two MIP
 levels, fog, dithering: the Voodoo-class project's rasteriser features, all of them.
 
@@ -24,10 +24,10 @@ agreed with the vgafpga session; SRAM only.
 | large | 443 | 6,177,081 | 13.5 | 5,723,331 |
 
 The display's reads of the same memory cost 8 to 22%: the first measurement of that. Town
-drawn 200 times after each other: the same picture, 46.4 frames a second, no display line
+drawn 200 times after each other: the same image, 46.4 frames a second, no display line
 late, no byte lost.
 
-What this is not yet: the picture is drawn into the frame that is shown (question 2, two
+What this is not yet: the image is drawn into the frame that is shown (question 2, two
 framebuffers), triangles come as records made on the PC, and only `plain` keeps to 60
 frames a second. Frame time is the next work: the 3,400 clocks every tile costs before any
 triangle, and Pass 2A's walk of whole boxes (question 8).

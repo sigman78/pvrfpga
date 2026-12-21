@@ -10,14 +10,14 @@
 // of texels, and that the four texels around any point have four different
 // lowest two address bits (sim/models/raster_model.py, "The texture").
 //
-// So the store is four memories, one for each value of an address's lowest
-// two bits ("quarter" below), as in the texture store this replaces: a
+// So the cache's storage is four memories, one for each value of an address's lowest
+// two bits ("quarter" below), as in the texel storage this replaces: a
 // lookup asks each of the four for one word, and each of those may be in a
 // different block.
 //
 // Which blocks are there. The cache keeps 2**SETS blocks. A block can be in
-// one place only: the one numbered by the lowest SETS bits of its number.
-// What is kept with each place is the rest of the number of the block that
+// one set only: the one numbered by the lowest SETS bits of its number.
+// What is kept with each set is the rest of the number of the block that
 // is in it (the "tag") and whether there is one at all. A lookup reads that
 // for each of its four words and compares. This is the simplest kind of
 // cache ("direct mapped"): two blocks whose numbers end in the same bits
@@ -26,7 +26,7 @@
 // A lookup takes three clocks, and one can start in every clock:
 //
 //   0   lk_valid, with for each quarter: whether a word of it is needed,
-//       its block's number and its place in the block. The tags and the
+//       its block's number and its offset in the block. The tags and the
 //       words are read at the same time (rtl/shade/rast_texram.sv)
 //   1   the tags are there
 //   2   compared: are all the blocks that are needed in the cache?
@@ -46,7 +46,7 @@
 // No lookups while `busy`. So nothing is ever read while it is written, and
 // a block that is half fetched is never seen.
 //
-// `flush`, one clock while not busy, empties the cache: every place is
+// `flush`, one clock while not busy, empties the cache: every set is
 // marked as having no block, one per clock (`busy` meanwhile). The same
 // happens after reset. Whoever writes to a part of the memory that may be
 // in the cache has to do this, or the old words stay.
@@ -56,7 +56,7 @@ module rast_cache #(
     parameter int unsigned SETS  = 9,     // 2**SETS blocks are kept; at least 2
 
     localparam int unsigned BKW = AW - BLOCK,     // bits of a block's number
-    localparam int unsigned WW  = BLOCK - 2       // bits of a word's place in its quarter of a block
+    localparam int unsigned WW  = BLOCK - 2       // bits of a word's offset in its quarter of a block
 ) (
     input  logic                clk,
     input  logic                rst,        // synchronous, active high
@@ -69,7 +69,7 @@ module rast_cache #(
     input  logic                lk_valid,   // not while busy
     input  logic [3:0]          lk_need,    // which quarters' words are needed
     input  logic [3:0][BKW-1:0] lk_block,   // for each quarter: the block's number,
-    input  logic [3:0][WW-1:0]  lk_word,    //   and the word's place in the block (without its lowest two bits)
+    input  logic [3:0][WW-1:0]  lk_word,    //   and the word's offset in the block (without its lowest two bits)
     output logic                lk_hit,     // three clocks later: all that was needed is there,
     output logic [3:0][15:0]    lk_data,    //   and these are the words
     output logic                lk_miss,    // or it is not: see above
@@ -163,10 +163,10 @@ module rast_cache #(
     typedef enum logic [2:0] {C_FORGET, C_IDLE, C_FETCH, C_TAG, C_SETTLE} state_t;
     state_t state;
 
-    logic [SETS-1:0]  forget_at;   // forgetting: the place that is next
+    logic [SETS-1:0]  forget_at;   // forgetting: the set that is next
     logic [BKW-1:0]   fetching;    // the block being fetched
     logic [BLOCK:0]   to_ask;      // reads still to ask for
-    logic [BLOCK-1:0] word;        // the place in the block of the next answer
+    logic [BLOCK-1:0] word;        // the offset in the block of the next answer
 
     logic             got;         // an answer, a clock ago (it comes late in the clock),
     logic [15:0]      got_data;    //   and what it was

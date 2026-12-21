@@ -4,7 +4,7 @@
 // words apart. The test supplies
 // both clocks, the memory and the registers' values.
 //
-// The alternative picture is made from the coordinates, so the test can tell
+// The alternative image is made from the coordinates, so the test can tell
 // that it comes through aligned.
 module tb_fb #(
     parameter int unsigned H_ACTIVE = 40,

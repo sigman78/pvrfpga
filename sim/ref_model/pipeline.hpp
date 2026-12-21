@@ -4,11 +4,11 @@
 //
 //   Binner   parameter buffer -> a list of triangle numbers for every tile
 //   Hsr      one tile's list  -> depth and tag for its 1,024 pixels (Pass 2A)
-//   Shade    tags             -> colours (Pass 2B; a colour per corner so far)
+//   Shade    tags             -> colours (Pass 2B; a colour per vertex so far)
 //
-// immediate() draws the same records the plain way, triangle after triangle
+// immediate() draws the same records in immediate mode, triangle after triangle
 // into a depth buffer the size of the screen. The passes must give the same
-// picture, pixel for pixel.
+// image, pixel for pixel.
 #pragma once
 #include <array>
 #include <cstdint>
@@ -25,7 +25,7 @@ using Frame = std::vector<uint16_t>;   // SCREEN_W * SCREEN_H colours, line afte
 // textures in it, and the registers that hold for the whole frame.
 // Triangles drawn into a texture before the frame: the target's 2^nu x 2^nv
 // pixels are written in a texture's order from target.base (one level: its
-// smaller copies are passes of their own).
+// MIP levels are passes of their own).
 struct Pass {
     std::vector<Record> records;
     Texture target;
@@ -40,26 +40,26 @@ struct World {
     uint16_t read(uint32_t addr) const { return addr < mem.size() ? mem[addr] : 0; }
 };
 
-// The texture cache, counted only: `places` blocks of `block` words, a
-// block's place is its number's lowest bits (as the sibling's rast_cache).
+// The texture cache, counted only: `sets` blocks of `block` words, a
+// block's set is its number's lowest bits (as the sibling's rast_cache).
 struct TexCache {
-    int block, places;
+    int block, sets;
     std::vector<uint32_t> kept;      // block number + 1, or 0
     uint64_t looked = 0, fetched = 0;
-    TexCache(int block_words, int n) : block(block_words), places(n), kept(size_t(n)) {}
+    TexCache(int block_words, int n) : block(block_words), sets(n), kept(size_t(n)) {}
     void use(uint32_t addr) {
         uint32_t b = addr / uint32_t(block);
         looked++;
-        if (kept[b % uint32_t(places)] != b + 1) {
-            kept[b % uint32_t(places)] = b + 1;
+        if (kept[b % uint32_t(sets)] != b + 1) {
+            kept[b % uint32_t(sets)] = b + 1;
             fetched++;
         }
     }
 };
 
 // A pixel's colour from its triangle's record and the six plane values there
-// (red, green, blue, S, T, Q), its depth and its place on the screen. If
-// `caches` is given, every texel address is shown to each of them.
+// (red, green, blue, S, T, Q), its depth and its screen position. If
+// `caches` is given, every texel address is passed to each of them.
 uint16_t shade_pixel(const Record& r, const uint32_t value[Record::PLANES], int depth, int x, int y, const World& world,
                      std::vector<TexCache>* caches = nullptr);
 
@@ -75,10 +75,10 @@ struct Binner {
 };
 
 struct Hsr {
-    // Four memories of 256 places each, chosen by {y[0], x[0]}: the four
-    // pixels of a 2x2 quad are one place in each.
+    // Four memories of 256 entries each, chosen by {y[0], x[0]}: the four
+    // pixels of a 2x2 quad are one entry in each.
     // `depth` is what later triangles are tested against, `shown` the depth
-    // of the pixel that shows (they differ where a triangle without depth
+    // of the visible pixel (they differ where a triangle without depth
     // write has won): fog goes by `shown`.
     std::array<std::array<uint16_t, 256>, 4> depth, shown, tag;
 
@@ -93,38 +93,38 @@ struct Hsr {
     // Works one triangle into the tile at (tx, ty); returns the quads visited.
     int triangle(const Record& r, uint16_t number, int tx, int ty);
 
-    uint16_t depth_at(int x, int y) const { return shown[bank(x, y)][place(x, y)]; }
-    uint16_t tag_at(int x, int y) const { return tag[bank(x, y)][place(x, y)]; }
+    uint16_t depth_at(int x, int y) const { return shown[bank(x, y)][index(x, y)]; }
+    uint16_t tag_at(int x, int y) const { return tag[bank(x, y)][index(x, y)]; }
     static int bank(int x, int y) { return (y & 1) << 1 | (x & 1); }
-    static int place(int x, int y) { return (y >> 1) << 4 | (x >> 1); }
+    static int index(int x, int y) { return (y >> 1) << 4 | (x >> 1); }
 };
 
 // Pass 2B. Two ways to get from tags to colours are counted side by side;
-// the picture is the same.
+// the image is the same.
 //
-//   A  For each triangle of the list that shows: fetch its second record,
-//      move its planes to the tile's corner, walk its bounding box in the
+//   A  For each triangle of the list that is visible: fetch its shading record,
+//      move its planes to the tile's origin, walk its bounding box in the
 //      tile a pixel a clock, and colour the pixels whose tag is its number.
 //      Additions only; clocks go to pixels that are not its own.
 //   B  Go through the tile's 1,024 pixels once. A pixel's triangle is looked
-//      up in a small store of records moved to the tile's corner; if it is
-//      not there, it is fetched and takes the place of the one unused for
+//      up in a small cache of records moved to the tile's origin; if it is
+//      not there, it is fetched and replaces the one unused for
 //      longest. Every pixel's value is its plane's start plus two products
 //      with a 5-bit number.
 struct Shade {
-    static constexpr int STORES = 5;
-    static constexpr std::array<int, STORES> STORE_SIZE = {1, 4, 16, 64, 4096};
+    static constexpr int RECORD_CACHES = 5;
+    static constexpr std::array<int, RECORD_CACHES> RECORD_CACHE_SIZE = {1, 4, 16, 64, 4096};
 
-    uint64_t a_fetches = 0;                   // way A: records fetched (= triangles showing, summed over tiles)
+    uint64_t a_fetches = 0;                   // way A: records fetched (= visible triangles, summed over tiles)
     uint64_t a_pixels = 0;                    //        pixels walked
-    std::array<uint64_t, STORES> b_fetches{}; // way B: records fetched, by size of the store
+    std::array<uint64_t, RECORD_CACHES> b_fetches{}; // way B: records fetched, by size of the cache
     // As the hardware has it (rtl/tile/tile_shade.sv): 16 records, kept from
     // tile to tile, the one fetched first goes first.
     std::vector<uint16_t> hw_kept;
     uint64_t hw_fetches = 0;
 
     // Colours the tile at (tx, ty) from the tags in `hsr` into `frame`.
-    // Returns the number of triangles that show.
+    // Returns the number of triangles that are visible.
     std::vector<TexCache> caches;             // the texture caches tried side by side
     uint64_t textured_pixels = 0;
 
@@ -139,12 +139,12 @@ struct Stats {
     int triangles = 0;                         // records in the parameter buffer
     std::array<int, TILES> list_length{};      // opaque triangles a tile
     std::array<int, TILES> hsr_clocks{};       // Pass 2A, by the count below
-    std::array<int, TILES> visible{};          // triangles with a pixel showing
+    std::array<int, TILES> visible{};          // triangles with a visible pixel
     Binner binner;
     Hsr hsr;                                   // counters only
     Shade shade;
     uint64_t pixels_background = 0;
-    uint64_t visible_entries = 0;              // list entries with a pixel showing: what Pass 2B fetches
+    uint64_t visible_entries = 0;              // list entries with a visible pixel: what Pass 2B fetches
     // Row changes of the SDRAM (a row is 512 words) while Pass 2A fetches a
     // tile's triangles one after the other, if a triangle's record takes
     // 64, 32 or 16 words; and while Pass 2B fetches the visible ones.
@@ -154,7 +154,7 @@ struct Stats {
 
 // Clocks of Pass 2A for a tile, as counted for now: 256 to clear, and for
 // each triangle of the list 22 to read its record and SETUP_CLOCKS to move
-// its edge functions and depth to the tile's corner, then one for each quad.
+// its edge functions and depth to the tile's origin, then one for each quad.
 inline constexpr int CLEAR_CLOCKS = 256;
 inline constexpr int FETCH_CLOCKS = 2 * HSR_FIELDS;
 inline constexpr int SETUP_CLOCKS = 4;
@@ -165,7 +165,7 @@ Frame render(const std::vector<Record>& pb, const World& world, Stats* stats = n
 // One of world.before's passes by itself: the triangles through the passes, into the texture in world.mem.
 void draw_into(const std::vector<Record>& pb, World& world, const Texture& target, Stats* stats = nullptr);
 
-// The same picture the plain way.
+// The same image in immediate mode.
 Frame immediate(const std::vector<Record>& pb, const World& world);
 
 }  // namespace pvr

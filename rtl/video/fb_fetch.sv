@@ -4,7 +4,7 @@
 // The framebuffer is WIDTH x HEIGHT pixels of 16 bits, one memory word each;
 // a line starts STRIDE words after the line above, the first at the word
 // address `base`. `base` is taken when line 0
-// is fetched, so changing it switches pictures between two frames, never in
+// is fetched, so changing it switches images between two frames, never in
 // the middle of one.
 //
 // The line buffer holds two lines: line n goes into half n[0], while the

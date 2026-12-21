@@ -25,7 +25,7 @@ module tb_shade #(
     input  logic            in_texture,
     input  logic            in_filter,
     input  logic            in_mip,
-    input  logic            in_two,
+    input  logic            in_trilinear,
     input  logic            in_fog,
     input  logic            in_dither,
     input  logic [AW-1:0]   in_tex_base,
@@ -51,7 +51,7 @@ module tb_shade #(
     logic [3:0][BLOCK-3:0]    lk_word;
     logic [3:0][15:0]         lk_data;
 
-    shade_pipe #(.AW(AW), .IW(IW), .BLOCK(BLOCK)) u_pipe (.in_two_only(1'b0), .*);
+    shade_pipe #(.AW(AW), .IW(IW), .BLOCK(BLOCK)) u_pipe (.in_trilinear_only(1'b0), .*);
 
     /* verilator lint_off PINCONNECTEMPTY */
     rast_cache #(.AW(AW), .BLOCK(BLOCK), .SETS(SETS)) u_cache (

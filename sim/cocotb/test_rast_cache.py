@@ -183,7 +183,7 @@ async def what_is_there_costs_nothing(dut):
     everything is fetched again."""
     memory = await start(dut, stall=0.0)
     rng = random.Random(3)
-    lookups = some_lookups(rng, 400, [0x1230, 0x1234], need=15)     # 8 blocks, one for each place
+    lookups = some_lookups(rng, 400, [0x1230, 0x1234], need=15)     # 8 blocks, one for each set
     got, misses, _clocks = await look_up(dut, lookups)
     check(lookups, got)
     blocks = {block for _need, four, _words in lookups for block in four}
@@ -206,7 +206,7 @@ async def what_is_there_costs_nothing(dut):
             await FallingEdge(dut.clk)
             emptying += 1
         assert emptying >= 1 << SETS
-        # The place that was emptied last, asked about in the first clock
+        # The set that was emptied last, asked about in the first clock
         # that the cache is not busy: its block is gone like the others.
         again = [(15, [0x1237] * 4, [3] * 4)] + lookups
         got, misses, _clocks = await look_up(dut, again, at_once=True)

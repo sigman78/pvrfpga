@@ -1,4 +1,4 @@
-// Test pattern: eight colour bars over the top two thirds of the picture, four
+// Test pattern: eight colour bars over the top two thirds of the image, four
 // sawtooth ramps (red, green, blue, grey) below, and a one-pixel white frame
 // around the edge. The frame shows at a glance whether the first and last row
 // and column reach the screen; the ramps exercise every 8-bit colour value.
@@ -46,7 +46,7 @@ module test_pattern #(
     end
 
     always_comb begin
-        {r, g, b} = 24'h000000;  // black outside the picture and by default
+        {r, g, b} = 24'h000000;  // black outside the image and by default
         if (de) begin
             if (border) begin
                 {r, g, b} = 24'hFFFFFF;

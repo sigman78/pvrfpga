@@ -20,10 +20,10 @@ uint32_t fixed16(double v) {
 
 }  // namespace
 
-std::optional<Record> setup(Corner c0, Corner c1, Corner c2, bool translucent, const Material& material) {
+std::optional<Record> setup(FixedVertex c0, FixedVertex c1, FixedVertex c2, bool translucent, const Material& material) {
     // Twice the area, in 1/256 pixel^2. Positive is the winding the edge
-    // functions below are written for; the other one gets two corners swapped.
-    auto area2 = [](Corner p, Corner q, Corner r) {
+    // functions below are written for; the other one gets two vertices swapped.
+    auto area2 = [](FixedVertex p, FixedVertex q, FixedVertex r) {
         return int64_t(q.x - p.x) * (r.y - p.y) - int64_t(r.x - p.x) * (q.y - p.y);
     };
     int64_t area = area2(c0, c1, c2);
@@ -34,7 +34,7 @@ std::optional<Record> setup(Corner c0, Corner c1, Corner c2, bool translucent, c
     }
 
     // A pixel's centre is at 16 * p + 8. The centres that can be inside lie
-    // between the smallest and the largest corner coordinate.
+    // between the smallest and the largest vertex coordinate.
     int xlo = std::min({c0.x, c1.x, c2.x}), xhi = std::max({c0.x, c1.x, c2.x});
     int ylo = std::min({c0.y, c1.y, c2.y}), yhi = std::max({c0.y, c1.y, c2.y});
     int xmin = std::max(ceil16(xlo - 8), 0), xmax = std::min(floor16(xhi - 8), material.clip_w - 1);
@@ -42,24 +42,24 @@ std::optional<Record> setup(Corner c0, Corner c1, Corner c2, bool translucent, c
     if (xmin > xmax || ymin > ymax) return std::nullopt;
 
     Record r;
-    r.f[0] = uint32_t(xmin) | uint32_t(xmax) << 16;
-    r.f[1] = uint32_t(ymin) | uint32_t(ymax) << 16 | uint32_t(translucent) << 31 | uint32_t(!material.depth_test) << 30 |
+    r.geom[0] = uint32_t(xmin) | uint32_t(xmax) << 16;
+    r.geom[1] = uint32_t(ymin) | uint32_t(ymax) << 16 | uint32_t(translucent) << 31 | uint32_t(!material.depth_test) << 30 |
              uint32_t(!material.depth_write) << 29;
 
-    const Corner c[3] = {c0, c1, c2};
+    const FixedVertex c[3] = {c0, c1, c2};
     for (int i = 0; i < 3; i++) {
-        Corner p = c[i], q = c[(i + 1) % 3];
+        FixedVertex p = c[i], q = c[(i + 1) % 3];
         int a = p.y - q.y, b = q.x - p.x;
         int64_t cc = int64_t(p.x) * q.y - int64_t(q.x) * p.y;
         bool left_or_top = a > 0 || (a == 0 && b > 0);
         int64_t e0 = int64_t(a) * 8 + int64_t(b) * 8 + cc - (left_or_top ? 0 : 1);
-        r.f[2 + 2 * i] = uint32_t(int32_t(e0));
-        r.f[3 + 2 * i] = (uint32_t(a) & 0xFFFF) | (uint32_t(b) & 0xFFFF) << 16;
+        r.geom[2 + 2 * i] = uint32_t(int32_t(e0));
+        r.geom[3 + 2 * i] = (uint32_t(a) & 0xFFFF) | (uint32_t(b) & 0xFFFF) << 16;
     }
 
-    // A plane through the three corners' values, in 16.16: its steps for a
+    // A plane through the three vertices' values, in 16.16: its steps for a
     // pixel, in floating point and then rounded; its value at the first
-    // pixel of the bounding box, worked out from a corner, with half a unit
+    // pixel of the bounding box, worked out from a vertex, with half a unit
     // added so that taking the bits from 16 up rounds to the nearest instead
     // of down; and from there back to pixel (0, 0) with the rounded steps, so
     // that the value inside the triangle is the one meant and the rounding
@@ -78,14 +78,14 @@ std::optional<Record> setup(Corner c0, Corner c1, Corner c2, bool translucent, c
         out[1] = step_x;
         out[2] = step_y;
     };
-    plane(c[0].z, c[1].z, c[2].z, &r.f[8]);
-    plane(c[0].r, c[1].r, c[2].r, &r.g[0]);
-    plane(c[0].g, c[1].g, c[2].g, &r.g[3]);
-    plane(c[0].b, c[1].b, c[2].b, &r.g[6]);
+    plane(c[0].z, c[1].z, c[2].z, &r.geom[8]);
+    plane(c[0].r, c[1].r, c[2].r, &r.shade[0]);
+    plane(c[0].g, c[1].g, c[2].g, &r.shade[3]);
+    plane(c[0].b, c[1].b, c[2].b, &r.shade[6]);
 
     uint32_t mode = uint32_t(material.fog) << 20 | uint32_t(material.dither) << 21;
     if (material.texture) {
-        // Q is 1 / w scaled so that it is 2^31 at the corner nearest the eye;
+        // Q is 1 / w scaled so that it is 2^31 at the vertex nearest the eye;
         // S and T are u / w and v / w on the same scale, less the 4096 that
         // the division puts back. The planes are made in units of 65536, as
         // the others are, so that the words come out as these whole numbers.
@@ -97,11 +97,11 @@ std::optional<Record> setup(Corner c0, Corner c1, Corner c2, bool translucent, c
             tv[i] = c[i].vw / c[i].iw * q[i] / 4096;
         }
         double step[3][2];
-        plane(sv[0] / 65536, sv[1] / 65536, sv[2] / 65536, &r.g[9], 0, step[0]);
-        plane(tv[0] / 65536, tv[1] / 65536, tv[2] / 65536, &r.g[12], 0, step[1]);
-        plane(q[0] / 65536, q[1] / 65536, q[2] / 65536, &r.g[15], 0, step[2]);
+        plane(sv[0] / 65536, sv[1] / 65536, sv[2] / 65536, &r.shade[9], 0, step[0]);
+        plane(tv[0] / 65536, tv[1] / 65536, tv[2] / 65536, &r.shade[12], 0, step[1]);
+        plane(q[0] / 65536, q[1] / 65536, q[2] / 65536, &r.shade[15], 0, step[2]);
 
-        // Where among the texture's smaller copies: the level that is right
+        // Where among the texture's MIP levels: the level that is right
         // at the triangle's middle, as a word for pixel.hpp's mip_lod (the
         // sibling's mip_base). Right is the log2 of the texels that a step
         // of one pixel crosses, across or down, whichever is more.
@@ -122,16 +122,16 @@ std::optional<Record> setup(Corner c0, Corner c1, Corner c2, bool translucent, c
         if (material.tex.base % 64) throw std::invalid_argument("a texture's address is a multiple of 64");
         mode |= uint32_t(base) & 0xFFFF;
         mode |= 1u << 16 | uint32_t(material.filter) << 17 | uint32_t(material.mip) << 18 |
-                uint32_t(material.two_levels) << 19 | uint32_t(material.tex.levels) << 22;
-        r.g[19] = (material.tex.base & 0xFFFFFF) | uint32_t(material.tex.nu) << 24 | uint32_t(material.tex.nv) << 28;
+                uint32_t(material.trilinear) << 19 | uint32_t(material.tex.levels) << 22;
+        r.shade[19] = (material.tex.base & 0xFFFFFF) | uint32_t(material.tex.nu) << 24 | uint32_t(material.tex.nv) << 28;
     }
-    r.g[18] = mode;
+    r.shade[18] = mode;
     return r;
 }
 
-int submit(std::vector<Record>& out, Point p0, Point p1, Point p2, uint16_t colour, bool translucent) {
+int submit(std::vector<Record>& out, Vertex p0, Vertex p1, Vertex p2, uint16_t colour, bool translucent) {
     double r = (colour >> 11) * 255.0 / 31, g = ((colour >> 5) & 63) * 255.0 / 63, b = (colour & 31) * 255.0 / 31;
-    for (Point* p : {&p0, &p1, &p2}) p->r = r, p->g = g, p->b = b;
+    for (Vertex* p : {&p0, &p1, &p2}) p->r = r, p->g = g, p->b = b;
     return submit(out, p0, p1, p2, translucent, Material{});
 }
 
@@ -152,7 +152,7 @@ Texture add_texture(World& world, int nu, int nv, bool levels, uint16_t (*colour
         for (int v = 0; v < h; v++)
             for (int u = 0; u < w; u++) {
                 F f = level[size_t(v * w + u)];
-                world.mem[tex.base + texel_place(nu, nv, n, uint32_t(u), uint32_t(v))] =
+                world.mem[tex.base + texel_offset(nu, nv, n, uint32_t(u), uint32_t(v))] =
                     uint16_t(std::lround(f.r * 31) << 11 | std::lround(f.g * 63) << 5 | std::lround(f.b * 31));
             }
         if (!levels || (w == 1 && h == 1)) break;
@@ -174,17 +174,17 @@ Texture add_texture(World& world, int nu, int nv, bool levels, uint16_t (*colour
     return tex;
 }
 
-int submit(std::vector<Record>& out, Point p0, Point p1, Point p2, bool translucent, const Material& material) {
-    // Cut against the four sides of the screen, one after the other
+int submit(std::vector<Record>& out, Vertex p0, Vertex p1, Vertex p2, bool translucent, const Material& material) {
+    // Clipped against the four sides of the screen, one after the other
     // (Sutherland-Hodgman). Depth and colour are linear on the screen, so
-    // they are cut along; of the texture it is u / w, v / w and 1 / w that
-    // are, so those stand in u, v and w while the cutting goes on.
-    for (Point* p : {&p0, &p1, &p2}) p->u /= p->w, p->v /= p->w, p->w = 1 / p->w;
-    std::vector<Point> poly = {p0, p1, p2}, next;
-    auto cut = [&](auto inside, auto cross) {
+    // they are interpolated along; of the texture it is u / w, v / w and 1 / w that
+    // are, so those stand in u, v and w while the clipping goes on.
+    for (Vertex* p : {&p0, &p1, &p2}) p->u /= p->w, p->v /= p->w, p->w = 1 / p->w;
+    std::vector<Vertex> poly = {p0, p1, p2}, next;
+    auto clip = [&](auto inside, auto cross) {
         next.clear();
         for (size_t i = 0; i < poly.size(); i++) {
-            Point a = poly[i], b = poly[(i + 1) % poly.size()];
+            Vertex a = poly[i], b = poly[(i + 1) % poly.size()];
             bool ia = inside(a), ib = inside(b);
             if (ia) next.push_back(a);
             if (ia != ib) next.push_back(cross(a, b));
@@ -192,28 +192,28 @@ int submit(std::vector<Record>& out, Point p0, Point p1, Point p2, bool transluc
         poly.swap(next);
     };
     auto at_x = [](double x) {
-        return [x](Point a, Point b) {
+        return [x](Vertex a, Vertex b) {
             double t = (x - a.x) / (b.x - a.x);
-            return Point{x, a.y + t * (b.y - a.y), a.z + t * (b.z - a.z), a.r + t * (b.r - a.r), a.g + t * (b.g - a.g), a.b + t * (b.b - a.b),
+            return Vertex{x, a.y + t * (b.y - a.y), a.z + t * (b.z - a.z), a.r + t * (b.r - a.r), a.g + t * (b.g - a.g), a.b + t * (b.b - a.b),
                          a.u + t * (b.u - a.u), a.v + t * (b.v - a.v), a.w + t * (b.w - a.w)};
         };
     };
     auto at_y = [](double y) {
-        return [y](Point a, Point b) {
+        return [y](Vertex a, Vertex b) {
             double t = (y - a.y) / (b.y - a.y);
-            return Point{a.x + t * (b.x - a.x), y, a.z + t * (b.z - a.z), a.r + t * (b.r - a.r), a.g + t * (b.g - a.g), a.b + t * (b.b - a.b),
+            return Vertex{a.x + t * (b.x - a.x), y, a.z + t * (b.z - a.z), a.r + t * (b.r - a.r), a.g + t * (b.g - a.g), a.b + t * (b.b - a.b),
                          a.u + t * (b.u - a.u), a.v + t * (b.v - a.v), a.w + t * (b.w - a.w)};
         };
     };
-    cut([](Point p) { return p.x >= 0; }, at_x(0));
+    clip([](Vertex p) { return p.x >= 0; }, at_x(0));
     const double cw = material.clip_w, ch = material.clip_h;
-    cut([cw](Point p) { return p.x <= cw; }, at_x(cw));
-    cut([](Point p) { return p.y >= 0; }, at_y(0));
-    cut([ch](Point p) { return p.y <= ch; }, at_y(ch));
+    clip([cw](Vertex p) { return p.x <= cw; }, at_x(cw));
+    clip([](Vertex p) { return p.y >= 0; }, at_y(0));
+    clip([ch](Vertex p) { return p.y <= ch; }, at_y(ch));
     if (poly.size() < 3) return 0;
 
-    auto corner = [](Point p) {
-        return Corner{std::clamp(int(std::lround(p.x * SUB)), 0, COORD_MAX),
+    auto snap = [](Vertex p) {
+        return FixedVertex{std::clamp(int(std::lround(p.x * SUB)), 0, COORD_MAX),
                       std::clamp(int(std::lround(p.y * SUB)), 0, COORD_MAX),
                       std::clamp(int(std::lround(1 + p.z * 65533.0)), 1, 65534),
                       std::clamp(int(std::lround(p.r)), 0, 255), std::clamp(int(std::lround(p.g)), 0, 255),
@@ -222,7 +222,7 @@ int submit(std::vector<Record>& out, Point p0, Point p1, Point p2, bool transluc
     int made = 0;
     for (size_t i = 1; i + 1 < poly.size(); i++) {
         if (out.size() >= size_t(MAX_TRIANGLES)) break;
-        if (auto r = setup(corner(poly[0]), corner(poly[i]), corner(poly[i + 1]), translucent, material)) {
+        if (auto r = setup(snap(poly[0]), snap(poly[i]), snap(poly[i + 1]), translucent, material)) {
             out.push_back(*r);
             made++;
         }

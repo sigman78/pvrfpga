@@ -1,13 +1,13 @@
-// Framebuffer display, on the pixel clock: shows the picture in the line
+// Framebuffer display, on the pixel clock: shows the image in the line
 // buffer, one framebuffer pixel per display pixel, and tells the system-clock
 // side which line to fetch next.
 //
 // The line buffer has two halves; line n is read from half n[0]. While it is
 // on screen, line n+1 is fetched into the other half, so it has one display
 // line of time (32 us at 640x480) to arrive. Line 0 is asked for one display
-// line before the top of the picture.
+// line before the top of the image.
 //
-// With each request goes the line's place in the framebuffer, as a number of
+// With each request goes the line's offset in the framebuffer, as a number of
 // words from the top left: this side has a slow clock and simply adds STRIDE
 // for every line, which saves the fast side a multiplication. STRIDE is the
 // distance in words between the starts of two lines; it may be more than the
@@ -18,7 +18,7 @@
 // full scale stays full scale.
 //
 // The line buffer answers one clock after its address, so everything that
-// travels with the pixel (data enable, sync, the alternative picture) is
+// travels with the pixel (data enable, sync, the alternative image) is
 // delayed by one clock here to stay aligned.
 module fb_display #(
     parameter int unsigned H_ACTIVE = 640,
@@ -34,7 +34,7 @@ module fb_display #(
     input  logic          clk,        // pixel clock
     input  logic          rst,        // synchronous, active high
 
-    input  logic          show,       // 1: show the framebuffer, 0: the alternative picture
+    input  logic          show,       // 1: show the framebuffer, 0: the alternative image
 
     // From video_timing
     input  logic [XW-1:0] x,
@@ -42,7 +42,7 @@ module fb_display #(
     input  logic          de,
     input  logic          hsync,
     input  logic          vsync,
-    // The alternative picture (the test pattern), valid with x and y
+    // The alternative image (the test pattern), valid with x and y
     input  logic [7:0]    alt_r,
     input  logic [7:0]    alt_g,
     input  logic [7:0]    alt_b,
@@ -57,7 +57,7 @@ module fb_display #(
     output logic [CW:0]   buf_addr,   // {half, column}
     input  logic [15:0]   buf_data,   // one clock after buf_addr
 
-    // The picture, one clock later than x, y, de
+    // The image, one clock later than x, y, de
     output logic [7:0]    r,
     output logic [7:0]    g,
     output logic [7:0]    b,
@@ -66,7 +66,7 @@ module fb_display #(
     output logic          vsync_out
 );
     if (V_TOTAL < V_ACTIVE + 1 || STRIDE < H_ACTIVE) begin : g_check
-        $error("fb_display: the picture needs at least 1 blank line, and a stride of at least its width");
+        $error("fb_display: the image needs at least 1 blank line, and a stride of at least its width");
     end
 
     // ---- which line to fetch --------------------------------------------------

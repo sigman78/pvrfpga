@@ -2,7 +2,7 @@
 
 The module is combinational, so there is no clock: set x, y and de, let the
 simulator settle, and compare the colour with a Python description of the same
-picture. Full rows and columns are sampled around every boundary in the pattern.
+image. Full rows and columns are sampled around every boundary in the pattern.
 """
 
 from pathlib import Path

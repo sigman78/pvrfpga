@@ -5,7 +5,7 @@ set in every clock. The test feeds it a new set every clock and compares what
 comes out with `perspective`, `mip_level` and `mip_levels` in the reference model
 (sim/models/raster_model.py), which sim/cocotb/test_raster_model.py in turn
 compares with exact fractions. The triangle's two numbers for the MIP level
-(`base` and `last`) change with every set here, which they never do in the
+(`lod_base` and `last_level`) change with every set here, which they never do in the
 rasteriser: each pixel must come out with those it went in with.
 
 The reciprocal inside has only 32768 different inputs, so one test goes
@@ -42,8 +42,8 @@ def expected(s, t, q, base, last, up=0):
 
 async def run(dut, inputs, levels=None):
     """Give the module one (s, t, q) per clock and check every result.
-    `levels` gives (base, last, up) for a q; without it there are no smaller
-    copies. Returns the number of results checked, and the levels seen.
+    `levels` gives (base, last, up) for a q; without it there are no MIP
+    levels. Returns the number of results checked, and the levels seen.
     run.fractions and run.raised are the fractions seen and the number of
     results where `up` made the level another."""
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
@@ -55,7 +55,7 @@ async def run(dut, inputs, levels=None):
         # What is at the output now went in LATENCY rising edges ago.
         if len(on_the_way) == LATENCY:
             was = on_the_way.popleft()
-            got = [int(dut.u.value), int(dut.v.value), int(dut.level.value), int(dut.frac.value)]
+            got = [int(dut.u.value), int(dut.v.value), int(dut.level.value), int(dut.lod_frac.value)]
             assert got == expected(*was), (f"s {was[0]:#x}, t {was[1]:#x}, q {was[2]:#x}, base {was[3]:#x}, "
                                            f"last {was[4]}, up {was[5]}")
             seen.add(got[2])
@@ -66,9 +66,9 @@ async def run(dut, inputs, levels=None):
         dut.s.value = s & M32
         dut.t.value = t & M32
         dut.q.value = q & M32
-        dut.base.value = base
-        dut.last.value = last
-        dut.up.value = up
+        dut.lod_base.value = base
+        dut.last_level.value = last
+        dut.next_level.value = up
         on_the_way.append((s, t, q, base, last, up))
     return checked, seen
 
@@ -143,7 +143,7 @@ async def levels(dut):
     checked, seen = await run(dut, inputs(), near_a_border)
     assert checked > 30000 and seen >= set(range(11)) | {15}
     assert run.fractions == set(range(16)) and run.raised > 3000
-    # The model's own corners: nothing to mix below level 0 and from the last level on.
+    # The model's own edge cases: nothing to blend below level 0 and from the last level on.
     assert rm.mip_levels(rm.Q_ONE, (-96 - 1) & 0xFFFF, 8) == (0, 0, 0)
     assert rm.mip_levels(rm.Q_ONE, (-96 + 16 * 3 + 5) & 0xFFFF, 8) == (3, 4, 5)
     assert rm.mip_levels(rm.Q_ONE, (-96 + 16 * 7 + 15) & 0xFFFF, 8) == (7, 8, 15)
@@ -165,7 +165,7 @@ async def no_perspective(dut):
             assert int(dut.u.value) == (s >> 12) & 0xFFF and int(dut.v.value) == (t >> 12) & 0xFFF
         if i < len(values):
             dut.s.value, dut.t.value, dut.q.value = values[i]
-            dut.base.value, dut.last.value, dut.up.value = 0xFFFF, 0, 0
+            dut.lod_base.value, dut.last_level.value, dut.next_level.value = 0xFFFF, 0, 0
 
 
 def test_rast_persp():

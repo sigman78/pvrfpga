@@ -1,6 +1,6 @@
 // What happens to one pixel in Pass 2B, after its triangle's values are
 // known: perspective division, choice of MIP level, the texels and their
-// mix, fog, and the way to a 16-bit colour.
+// bilinear blend, fog, and the way to a 16-bit colour.
 //
 // This arithmetic is the Voodoo-class project's, word for word
 // (../vgafpga/sim/models/raster_model.py, where each piece is explained at
@@ -11,14 +11,14 @@
 // In short:
 //   u = 4096 * S / Q texels, in sixteenths, 12 bits kept (so the texture
 //       repeats): Q's leading zeros n are shifted out, the reciprocal of its
-//       upper 16 bits comes from a table, S << n is cut to 18 bits.
+//       upper 16 bits comes from a table, S << n is truncated to 18 bits.
 //   level = (base + 32 n - the 5 bits below Q's first 1) / 16, in sixteenths
-//       of a level; with two levels the pixel mixes its own and the next.
+//       of a level; trilinear: the pixel blends its own and the next.
 //   A texture is 1 << nu by 1 << nv texels (0 .. 8 each) in Morton order,
-//       its smaller copies behind it; a texel is a 16-bit colour.
-//   Filtered: the four texels around, mixed by 4 bits of fraction each way.
-//   colour = texel * (corner colour + 1) >> 8; then fog by a table of 64
-//       amounts over the depth; then, with dithering, onto the memory's
+//       its MIP levels behind it; a texel is a 16-bit colour.
+//   Filtered (bilinear): the four texels around, blended by 4 bits of fraction each way.
+//   colour = texel * (vertex colour + 1) >> 8; then fog by a table of 64
+//       amounts over the depth; then, with dithering, onto the framebuffer's
 //       scale plus a number from a 4x4 pattern.
 #pragma once
 #include <array>
@@ -38,10 +38,10 @@ int fog_weight(const FogTable& table, int depth);   // 0 .. 256
 
 int leading_zeros(uint32_t q);                      // 0 .. 31
 int reciprocal(int mantissa);                       // 32768 .. 65536
-struct TexPoint {
+struct TexCoord {
     int u, v;                                       // sixteenths of a texel of level 0, 12 bits
 };
-TexPoint perspective(uint32_t s, uint32_t t, uint32_t q);
+TexCoord perspective(uint32_t s, uint32_t t, uint32_t q);
 
 int mip_lod(uint32_t q, uint16_t base);
 int mip_level(uint32_t q, uint16_t base, int last);
@@ -53,17 +53,17 @@ Levels mip_levels(uint32_t q, uint16_t base, int last);
 struct Texture {
     uint32_t base = 0;      // word address, a multiple of 64
     int nu = 0, nv = 0;     // logarithms of width and height
-    bool levels = false;    // its smaller copies follow it
+    bool levels = false;    // its MIP levels follow it
     int last_level() const { return nu > nv ? nu : nv; }
 };
-uint32_t place_in(int turns, uint32_t u, uint32_t v);
+uint32_t morton_offset(int turns, uint32_t u, uint32_t v);
 uint32_t level_start(int nu, int nv, int level);
-uint32_t texel_place(int nu, int nv, int level, uint32_t u, uint32_t v);
+uint32_t texel_offset(int nu, int nv, int level, uint32_t u, uint32_t v);
 uint32_t texture_words(int nu, int nv, bool levels);   // how many words it takes
 
 // The addresses of the texels that make the colour at u, v in a level
 // (upper left, upper right, lower left, lower right; one without filtering),
-// and the fractions to mix them by.
+// and the fractions to blend them by.
 struct Around {
     std::array<uint32_t, 4> addr;
     int count;
@@ -78,12 +78,12 @@ Rgb texel(const Texture& tex, bool filter, int u, int v, int level, Read&& read)
     if (a.count == 1) return expand565(read(a.addr[0]));
     Rgb t[4];
     for (int i = 0; i < 4; i++) t[i] = expand565(read(a.addr[i]));
-    auto mix = [&](int Rgb::*part) {
-        int upper = t[0].*part * 16 + (t[1].*part - t[0].*part) * a.fu;   // sixteenths
-        int lower = t[2].*part * 16 + (t[3].*part - t[2].*part) * a.fu;
+    auto blend = [&](int Rgb::*ch) {
+        int upper = t[0].*ch * 16 + (t[1].*ch - t[0].*ch) * a.fu;   // sixteenths
+        int lower = t[2].*ch * 16 + (t[3].*ch - t[2].*ch) * a.fu;
         return (upper * 16 + (lower - upper) * a.fv + 128) >> 8;
     };
-    return {mix(&Rgb::r), mix(&Rgb::g), mix(&Rgb::b)};
+    return {blend(&Rgb::r), blend(&Rgb::g), blend(&Rgb::b)};
 }
 
 }  // namespace pvr

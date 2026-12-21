@@ -23,8 +23,8 @@ are keyed by both.
 
 On the board: ID reads back, the link test passes, the self-test covers 16,777,216 words in
 0.36 s a pass (93.7 million a second; it was 80 million at 83.33 by the sibling's log), the
-word-by-word test passes, a 640x480 picture loads from the PC in 2.24 s with no late lines.
-Whether the picture looks right on the monitor nobody has said yet.
+word-by-word test passes, a 640x480 image loads from the PC in 2.24 s with no late lines.
+Whether the image looks right on the monitor nobody has said yet.
 
 A tile now has 5,600 clocks and the memory 200 MB/s. Both margins are what the renderer will
 eat; the rule for "not overboard" is in the plan: cheap cuts, then back to 83.33.
@@ -49,9 +49,9 @@ one of 32; only the rows differ, and not by much: a smaller record saves a row c
 8 clocks) for one triangle in ten or so. Where triangles are scattered ("random", "small")
 nearly every fetch changes row whatever the size. So memory traffic does not settle it. Two
 records are taken for another reason: Pass 2B's can grow to what shading needs (three colour
-planes, texture place, 1/w: 72 bytes and more) without Pass 2A's growing, and Pass 2A's can
-shrink later. Pass 2B fetches for 6 to 91% of the list entries, about 40% where things hide
-things.
+planes, texture coordinates, 1/w: 72 bytes and more) without Pass 2A's growing, and Pass 2A's can
+shrink later. Pass 2B fetches for 6 to 91% of the list entries, about 40% where there is
+overdraw.
 
 ## The board
 

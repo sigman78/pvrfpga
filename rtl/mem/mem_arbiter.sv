@@ -94,7 +94,7 @@ module mem_arbiter #(
                 out_addr  <= req_addr[first];
                 out_wdata <= req_wdata[first];
                 // The port is noted for every request, and kept (tag_wr
-                // moves on) only for a read: a write's note is in a place
+                // moves on) only for a read: a write's note is in an entry
                 // that is not in use, and the next request writes over it.
                 // So whether the memory of notes is written does not wait
                 // for "which port, and is its request a write".

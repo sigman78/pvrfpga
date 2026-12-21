@@ -1,5 +1,5 @@
-# Taken as it is from the Voodoo-class project (../vgafpga, sim/models/raster_model.py):
-# it is the word for the per-pixel units in rtl/shade/ that came from there, and for
+# Taken from the Voodoo-class project (../vgafpga, sim/models/raster_model.py):
+# with only its terms renamed (vertex, MIP level, clip, channel): it is the word for the per-pixel units in rtl/shade/ that came from there, and for
 # sim/ref_model/pixel.hpp (scripts/pixel_vectors.py). Only that part of it is used here.
 """Reference model of the rasteriser, rtl/rast/rasteriser.sv.
 
@@ -14,7 +14,7 @@ one after the other to the PARAM register; the last one starts the drawing.
 Which words there are depends on the mode: see "The parameter list" below.
 (The PC works the numbers out: sw/host/raster.py.)
 
-A triangle has one long edge, from its top corner to its bottom corner (the
+A triangle has one long edge, from its top vertex to its bottom vertex (the
 "major" edge), and two short ones on the other side, one after the other
 (the "minor" edges). It is drawn row by row from the top:
 
@@ -36,7 +36,7 @@ An edge's x is the first pixel whose centre is at or to the right of it. So
 with the major edge on the left the pixels are x_major .. x_minor - 1, and
 with the major edge on the right they are x_major - 1 down to x_minor.
 
-Besides its place, a pixel has values that change evenly across the
+Besides its position, a pixel has values that change evenly across the
 triangle: its depth; with shading on, red, green and blue; with texture on,
 the texture coordinates u and v. Each such value has three parameters, all
 16.16 fixed point:
@@ -65,43 +65,43 @@ where a colour's 255 stands for 1: white leaves the texture as it is.
 With fog on (mode bit 9), the colour is then moved towards the FOG_COLOR
 register's, the further the deeper the pixel is: see "Fog" below.
 
-That has 8 bits per part where the memory has 5, 6 and 5. Without dithering
-the lowest bits are cut off. With dithering an area of a colour between two
-of the memory's colours comes out as a mix of both. For that the part is
-first put on the memory's scale, where its 31 colours are 8 apart: 1/32 of
+That has 8 bits per channel where the framebuffer has 5, 6 and 5. Without dithering
+the lowest bits are truncated. With dithering an area of a colour between two
+of the framebuffer's colours comes out as a mix of both. For that the channel is
+first put on the framebuffer's scale, where its 31 colours are 8 apart: 1/32 of
 it is taken off (for green, with 63 colours 4 apart, 1/64), so that 255
-becomes 248 and each of the memory's own colours, which is 8 times its
+becomes 248 and each of the framebuffer's own colours, which is 8 times its
 number plus its upper bits again, becomes 8 times its number exactly. Then
 a number that depends on where the pixel is (0 to 7, from a 4x4 pattern) is
-added and the lowest bits are cut off. One of the memory's colours stays as
+added and the lowest bits are truncated. One of the framebuffer's colours stays as
 it is in every pixel, and nothing can go past the largest.
 
 The texture
 -----------
-A picture of 1, 2, 4, ... up to 256 pixels ("texels") wide, and as many or
+An image of 1, 2, 4, ... up to 256 pixels ("texels") wide, and as many or
 any other of those high, in the memory at address TEX_BASE, which is a
 multiple of 64 (the lowest six bits written are not kept). TEX_SIZE says how
 large: bits 3..0 the width's logarithm, 0 to 8, and bits 7..4 the height's.
 A texel is a word like a pixel of the framebuffer.
 
 The texels are not stored row after row but in "Morton order": the bits of a
-texel's place are those of u and v in turn, u's lowest bit lowest. So texels
+texel's index are those of u and v in turn, u's lowest bit lowest. So texels
 (0,0) (1,0) (0,1) (1,1) come first, then the same square to the right of
 it, then the two squares below: every run of 4, 16, 64 ... words from a
-multiple of its length is a square of the picture. (The hardware fetches 64
+multiple of its length is a square of the image. (The hardware fetches 64
 words at a time and keeps them: an 8 x 8 square, which the pixels around
 will want too.)
 
-That is for a square picture. In one that is wider than high, or higher
+That is for a square image. In one that is wider than high, or higher
 than wide, u and v take turns only for as many bits as the shorter side
 has, and the bits that the longer side has left follow above those
-(`place_in`): the picture is a row (or a column) of squares, one after the
+(`morton_offset`): the image is a row (or a column) of squares, one after the
 other, each in Morton order. No word is left out for that: a texture of w
 by h texels is w * h words, whatever its shape. And a run of 64 words is a
-piece 8 x 8 where the picture is 8 or more high, 16 x 4 where it is 4
+piece 8 x 8 where the image is 8 or more high, 16 x 4 where it is 4
 high, 32 x 2, and 64 x 1 for a single row of texels.
 
-With bit 8 of TEX_SIZE set, the texture has smaller copies ("MIP levels").
+With bit 8 of TEX_SIZE set, the texture has MIP levels ("MIP levels").
 They follow it in the memory, each half as wide and half as high as the one
 before, but never less than 1 (64 x 16 is followed by 32 x 8, 16 x 4, 8 x 2,
 4 x 1, 2 x 1 and 1 x 1), and each in the same order, down to a single texel:
@@ -110,8 +110,8 @@ logarithm. What is in them is the PC's business (normally each texel is the
 mean of those that it covers in the level before).
 
 A texture can be drawn, too: with mode bit 8 the surface is in the same
-order, pixel (x, y) at DST_BASE + `place_in` of x and y and not at
-DST_BASE + y * width + x. (The place in the depth buffer is then that number
+order, pixel (x, y) at DST_BASE + `morton_offset` of x and y and not at
+DST_BASE + y * width + x. (The offset in the depth buffer is then that number
 as well.) How many bits x and y take turns for is the logarithm of the
 surface's shorter side, rounded up (`surface_turns`). That is meant for a
 surface whose sides are powers of two. Any other has its pixels at addresses
@@ -140,15 +140,15 @@ next, by the depth's bits 9..2; after the last entry it stays that entry's.
     i      = depth >> 10
     amount = table[i] + (((table[i + 1] - table[i]) * ((depth >> 2) & 255)) >> 8)
     weight = amount + (amount >> 7)                     0 .. 256
-    part   = part + (((fog's part - part) * weight) >> 8)       for red, green and blue
+    ch     = ch + (((fog's ch - ch) * weight) >> 8)             for red, green and blue
 
 (>> rounds down, also for negative numbers.) An amount of 0 leaves the
 colour as it is and 255 makes it the fog's exactly. The fog's colour is a
-16-bit colour, widened to 8 bits a part like COLOR. The table is in a memory
+16-bit colour, widened to 8 bits a channel like COLOR. The table is in a memory
 of the hardware that a reset does not clear.
 
-Where a pixel is in the texture
--------------------------------
+A pixel's texture coordinates
+-----------------------------
 On a surface seen at an angle u and v do not change evenly from pixel to
 pixel: the far part of the surface takes fewer pixels than the near part.
 What does change evenly on the screen is u/w, v/w and 1/w, with w the
@@ -159,7 +159,7 @@ T and Q, and every pixel divides:
 
 S and T are signed 32-bit numbers and Q an unsigned one. Only the ratios
 count, so the PC is free to scale all three by any one factor per triangle,
-and uses that to make Q large (about 2**31 at the corner nearest the eye),
+and uses that to make Q large (about 2**31 at the vertex nearest the eye),
 which keeps the division precise. With perspective off (mode bit 6) Q is
 not in the list and is taken as 2**28 everywhere: then u = S / 65536, S is
 plain u in 16.16 fixed point, and the division changes nothing.
@@ -179,19 +179,19 @@ The division is done the way the hardware can do it for a pixel every clock
 For a Q that is a power of two (so always with perspective off) this is
 the exact quotient rounded down to a sixteenth of a texel: r is 65536 and
 the rest is shifts. Otherwise it can be up to one more sixteenth too small
-(S is cut to 18 bits), and off by one part in 32768 of itself either way (Q
-is cut to 16 bits and r is rounded down, which pull opposite ways). The
+(S is truncated to 18 bits), and off by one part in 32768 of itself either way (Q
+is truncated to 16 bits and r is rounded down, which pull opposite ways). The
 whole part of u must fit 12 bits (4096 texels either way); what does not fit
 wraps around.
 
 Without filtering a pixel gets the texel that its u, v lie in. With
-filtering it gets a mix of the four texels whose centres are around it, by
+filtering (bilinear) it gets a blend of the four texels whose centres are around it, by
 how near it is to each: u and v less a half are split into a whole part (the
-upper left one of the four) and a fraction, the 4 bits there are. The mix is
+upper left one of the four) and a fraction, the 4 bits there are. The blend is
 exact for those 4 bits, rounded once at the end.
 
-Which copy of the texture
--------------------------
+Which MIP level
+---------------
 A texture drawn small shows only some of its texels, and other ones in the
 next frame: it flickers. With MIP levels on (mode bit 7) each pixel takes
 its texels from the level whose texels are about as large as a pixel there.
@@ -223,19 +223,19 @@ without its levels, the level is 0 whatever the mode.
 u and v then count in texels of that level: both are shifted right by the
 level before anything else is done with them.
 
-Between two copies ("trilinear")
---------------------------------
-Where the level goes from one copy to the next, the picture gets blurrier
+Between two levels (trilinear)
+------------------------------
+Where the level goes from one to the next, the image gets blurrier
 at a line. With mode bit 10 (and MIP levels on, and a texture that has
-them) a pixel takes its texture colour from two copies, its own level and
-the next smaller one, each as described above (filtered or not), and mixes
+them) a pixel takes its texture colour from two levels, its own and
+the next smaller one, each as described above (filtered or not), and blends
 them by how far it is from the one to the other: lod's lowest 4 bits.
 
     frac = lod % 16                                    0 if lod < 0, or at the last level
     part = own + (((next - own) * frac) >> 4)          red, green, blue
 
-At the last level, and below level 0, both are the same copy and the mix is
-that copy's colour. The texels of the own level are asked for first, then
+At the last level, and below level 0, both are the same level and the blend is
+that level's colour. The texels of the own level are asked for first, then
 those of the next (`mip_levels` below).
 
 The parameter list
@@ -259,25 +259,25 @@ perspective is off and MIP levels on. The list ends with the last word that
 the mode has (24, 42, 54, 60 or 61), or any word after that one. The PARAM
 register reads as the number of the word that comes next.
 
-The list from corners
+The list from vertices
 ---------------------
 (docs/edges-in-fpga.md; in the hardware it is rtl/rast/rast_setup.sv.)
 
-With mode bit 11 the list begins with the triangle's three corners in place
+With mode bit 11 the list begins with the triangle's three vertices in place
 of words 0 to 18, and the hardware works those nineteen out:
 
-    0, 1     x and y of the top corner, in sixteenths of a pixel (signed)
-    2, 3     of the middle corner
-    4, 5     of the bottom corner
+    0, 1     x and y of the top vertex, in sixteenths of a pixel (signed)
+    2, 3     of the middle vertex
+    4, 5     of the bottom vertex
     19..     as above
 
 After word 5 comes word 19. When the list is complete, words 0 to 18 are
-made from words 0 to 5 (`corner_words` below) and the triangle is drawn as
+made from words 0 to 5 (`vertex_words` below) and the triangle is drawn as
 ever; the values' words (19 and on) are the PC's as before, and count from
 the same first pixel, the long edge's in the first row. Nothing is drawn,
-and no triangle counted, if the corners are not in order from top to bottom
+and no triangle counted, if the vertices are not in order from top to bottom
 (by y; either order for two with the same y), if no row's centre is between
-the top and the bottom corner on the surface, or if the three are on one
+the top and the bottom vertex on the surface, or if the three are on one
 line. The surface's height is the DST_SIZE register's at that moment.
 """
 
@@ -304,7 +304,7 @@ FOG_ENTRIES = 64
 CTRL_CLEAR_DEPTH = 1
 CTRL_FLUSH_TEX = 2       # the hardware forgets the texture words it keeps: nothing to do here
 CTRL_ZERO = 4            # the counters to 0
-TEX_LEVELS = 256         # TEX_SIZE: the texture's smaller copies follow it
+TEX_LEVELS = 256         # TEX_SIZE: the texture's MIP levels follow it
 TEX_BLOCK = 64           # words the hardware fetches at a time; TEX_BASE is a multiple of it
 MODE_DEPTH_TEST = 1
 MODE_DEPTH_WRITE = 2
@@ -316,8 +316,8 @@ MODE_PERSP = 64
 MODE_MIP = 128
 MODE_MORTON = 256        # the surface is in Morton order, like a texture
 MODE_FOG = 512
-MODE_TRILINEAR = 1024    # with MIP levels: a mix of two copies of the texture
-MODE_CORNERS = 2048      # the list begins with the corners
+MODE_TRILINEAR = 1024    # with MIP levels: a blend of two MIP levels
+MODE_VERTICES = 2048      # the list begins with the vertices
 MODE_MASK = 0xFFF        # the bits that the hardware keeps
 TEX_BITS = 8             # the largest texture is 256 x 256
 
@@ -329,7 +329,7 @@ P_R, P_G, P_B = 25, 31, 37                  # only with shading on
 P_U, P_V = 43, 49                           # only with texture on: S and T
 P_Q = 55                                    # only with texture and perspective on
 P_LOD = 61                                  # only with texture and MIP levels on
-PARAMS = 62                                 # places in the list
+PARAMS = 62                                 # entries in the list
 Q_ONE = 1 << 28                             # the Q of a triangle without perspective
 FLAG_DIR = 1                                # the major edge is the right one: walk to the left
 
@@ -352,13 +352,13 @@ def edge_step(x, e, step, n, d):
 
 
 def expand565(color):
-    """An RGB565 word to 8 bits per part: the upper bits repeated below."""
+    """An RGB565 word to 8 bits per channel: the upper bits repeated below."""
     r, g, b = color >> 11, (color >> 5) & 0x3F, color & 0x1F
     return r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2
 
 
 def to565(r, g, b, x, y, dither):
-    """8 bits per part to an RGB565 word, for the pixel at x, y."""
+    """8 bits per channel to an RGB565 word, for the pixel at x, y."""
     if dither:
         t = BAYER[y & 3][x & 3]
         r, g, b = r - (r >> 5) + (t >> 1), g - (g >> 6) + (t >> 2), b - (b >> 5) + (t >> 1)
@@ -375,7 +375,7 @@ def fog_weight(table, depth):
 
 
 def last_word(mode):
-    """The place of the last parameter word a triangle has in this mode."""
+    """The index of the last parameter word a triangle has in this mode."""
     if mode & MODE_TEXTURE:
         return P_LOD if mode & MODE_MIP else P_Q + 5 if mode & MODE_PERSP else P_V + 5
     return P_B + 5 if mode & MODE_SHADE else P_Z + 5
@@ -383,7 +383,7 @@ def last_word(mode):
 
 def list_length(mode):
     """How many parameter words a triangle has in this mode."""
-    return (12 if mode & MODE_CORNERS else 25) + (18 if mode & MODE_SHADE else 0) + (
+    return (12 if mode & MODE_VERTICES else 25) + (18 if mode & MODE_SHADE else 0) + (
         (18 if mode & MODE_PERSP else 12) + (1 if mode & MODE_MIP else 0) if mode & MODE_TEXTURE else 0)
 
 
@@ -392,8 +392,8 @@ def first_row(y):
     return (y + 7) >> 4
 
 
-def corner_edge(a, b, row):
-    """The five words of the edge from corner `a` down to corner `b`, in
+def vertex_edge(a, b, row):
+    """The five words of the edge from vertex `a` down to vertex `b`, in
     `row`: x, step, remainder e, n, d (see edge_step). x is the first pixel
     whose centre is at or to the right of the edge in that row; the
     remainder counts in 1/dy of a pixel. Whole numbers only: two
@@ -405,10 +405,10 @@ def corner_edge(a, b, row):
     return [x & M16, step & M16, e, n, dy]
 
 
-def corner_words(corners, height):
-    """Parameter words 0 to 18 from the six corner words, for a surface of
+def vertex_words(vertices, height):
+    """Parameter words 0 to 18 from the six vertex words, for a surface of
     `height` rows; or None if there is nothing to draw."""
-    a, b, c = ((signed16(corners[i]), signed16(corners[i + 1])) for i in (0, 2, 4))
+    a, b, c = ((signed16(vertices[i]), signed16(vertices[i + 1])) for i in (0, 2, 4))
     if not a[1] <= b[1] <= c[1]:
         return None
     area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])
@@ -417,9 +417,9 @@ def corner_words(corners, height):
         return None
     middle = min(max(first_row(b[1]), top), bottom)
     words = [FLAG_DIR if area < 0 else 0, top, middle - top, bottom - middle]
-    words += corner_edge(a, c, top)
-    words += corner_edge(a, b, top) if middle > top else [0] * 5
-    words += corner_edge(b, c, middle) if bottom > middle else [0] * 5
+    words += vertex_edge(a, c, top)
+    words += vertex_edge(a, b, top) if middle > top else [0] * 5
+    words += vertex_edge(b, c, middle) if bottom > middle else [0] * 5
     return words
 
 
@@ -441,9 +441,9 @@ def leading_zeros(q):
 
 
 def mip_lod(q, base):
-    """A pixel's place among the MIP levels, in sixteenths of a level, from
-    its Q and the triangle's `base` (the parameter word): see "Which copy of
-    the texture"."""
+    """A pixel's level of detail among the MIP levels, in sixteenths of a level, from
+    its Q and the triangle's `base` (the parameter word): see "Which MIP
+    level"."""
     n = leading_zeros(q)
     return signed16(base) + 32 * n - ((((q & M32) << n) >> 26) & 31)
 
@@ -454,7 +454,7 @@ def mip_level(q, base, last):
 
 
 def mip_levels(q, base, last):
-    """For mixing two levels: a pixel's own level, the next one, and how far
+    """For trilinear, blending two levels: a pixel's own level, the next one, and how far
     it is from the first towards the second, in sixteenths. Where there is
     no next one (at the last level, and below level 0) both are the same
     and the distance is 0."""
@@ -467,7 +467,7 @@ def mip_levels(q, base, last):
 
 
 def morton(u, v):
-    """The place of texel u, v in a square picture kept in Morton order:
+    """The index of texel u, v in a square image kept in Morton order:
     the bits of u and v in turn, u's lowest bit lowest."""
     at = 0
     for bit in range(12):
@@ -475,12 +475,12 @@ def morton(u, v):
     return at
 
 
-def place_in(turns, u, v):
-    """The place of texel u, v in a picture whose shorter side is
+def morton_offset(turns, u, v):
+    """The index of texel u, v in an image whose shorter side is
     1 << turns: the lowest `turns` bits of u and v in turn, and above them
     what is left, which only the longer side has. (Both are taken, one on
     top of the other: for a u and a v that both go beyond the shorter side
-    the place means nothing.)"""
+    the index means nothing.)"""
     low = (1 << turns) - 1
     return morton(u & low, v & low) | ((u | v) >> turns) << (2 * turns)
 
@@ -499,11 +499,11 @@ def level_start(nu, nv, level):
     return sum(1 << sum(level_sides(nu, nv, before)) for before in range(level))
 
 
-def texel_place(nu, nv, level, u, v):
+def texel_offset(nu, nv, level, u, v):
     """Where texel u, v of a level is, counted from the address of a
     texture of 1 << nu by 1 << nv texels: after all the levels before."""
     ku, kv = level_sides(nu, nv, level)
-    return level_start(nu, nv, level) + place_in(min(ku, kv), u, v)
+    return level_start(nu, nv, level) + morton_offset(min(ku, kv), u, v)
 
 
 def pyramid_words(nu, nv=None):
@@ -522,7 +522,7 @@ def surface_turns(width, height):
 
 def perspective(s, t, q):
     """u = S / Q and v = T / Q for one pixel, as the hardware divides (see
-    "Where a pixel is in the texture" at the top). Returns the lowest 12
+    "A pixel's texture coordinates" at the top). Returns the lowest 12
     bits of each, in sixteenths of a texel."""
     q &= M32
     n = leading_zeros(q)
@@ -540,12 +540,12 @@ class RasterModel:
         """`mem` is indexed by word address, for writing pixels and for
         reading textures (a word that is not there reads as 0)."""
         self.mem = mem
-        self.nothing = 0                 # lists from corners that had nothing to draw (no register: for the tests)
+        self.nothing = 0                 # lists from vertices that had nothing to draw (no register: for the tests)
         self.depth = [0] * depth_words   # as a block RAM is after configuration
         self.tex_bits = tex_bits         # the largest texture is 1 << tex_bits texels a side
         self.tex_base = 0
         self.tex_nu = self.tex_nv = 0    # the texture is 1 << tex_nu texels wide and 1 << tex_nv high
-        self.tex_levels = False          # its smaller copies follow it
+        self.tex_levels = False          # its MIP levels follow it
         self.dst_base = 0
         self.dst_w, self.dst_h = 320, 240
         self.mode = MODE_DEPTH_TEST | MODE_DEPTH_WRITE
@@ -589,14 +589,14 @@ class RasterModel:
             # (>= and not ==: the mode may have been changed within a list.)
             if self.count >= last_word(self.mode):
                 self.count = 0
-                if self.mode & MODE_CORNERS:
-                    head = corner_words(self.params[:6], self.dst_h)
+                if self.mode & MODE_VERTICES:
+                    head = vertex_words(self.params[:6], self.dst_h)
                     if head is None:
                         self.nothing += 1
                         return
                     self.params[:P_Z] = head
                 self._triangle()
-            elif self.count == 5 and self.mode & MODE_CORNERS:
+            elif self.count == 5 and self.mode & MODE_VERTICES:
                 self.count = P_Z
             elif self.count == P_Z + 5 and not self.mode & MODE_SHADE:
                 self.count = P_U
@@ -639,12 +639,12 @@ class RasterModel:
         # The values that change across the triangle: depth; with shading
         # red, green, blue; with texture S, T and Q. (Those that the mode
         # leaves out are not looked at; without perspective Q is in the
-        # list's place 55 all the same, and is not used.)
+        # list's entry 55 all the same, and is not used.)
         texture = bool(self.mode & MODE_TEXTURE)
-        places = [P_Z] + ([P_R, P_G, P_B] if shade else []) + ([P_U, P_V, P_Q] if texture else [])
-        value = [p[at] | p[at + 1] << 16 for at in places]          # at the row's first pixel
-        per_row = [p[at + 2] | p[at + 3] << 16 for at in places]
-        per_px = [p[at + 4] | p[at + 5] << 16 for at in places]
+        indices = [P_Z] + ([P_R, P_G, P_B] if shade else []) + ([P_U, P_V, P_Q] if texture else [])
+        value = [p[at] | p[at + 1] << 16 for at in indices]          # at the row's first pixel
+        per_row = [p[at + 2] | p[at + 3] << 16 for at in indices]
+        per_px = [p[at + 4] | p[at + 5] << 16 for at in indices]
 
         for i in range(rows1 + rows2):
             if i == rows1:                                           # on to the second minor edge
@@ -669,9 +669,9 @@ class RasterModel:
 
     def _pixel(self, x, row, here, shade, texture):
         # The pixel's number on the surface: its memory address less the
-        # surface's, and its place in the depth buffer.
+        # surface's, and its offset in the depth buffer.
         if self.mode & MODE_MORTON:
-            at = place_in(surface_turns(self.dst_w, self.dst_h), x, row)
+            at = morton_offset(surface_turns(self.dst_w, self.dst_h), x, row)
         else:
             at = row * self.dst_w + x
         self.counters[PIXELS] += 1
@@ -681,22 +681,22 @@ class RasterModel:
             return
         if self.mode & MODE_DEPTH_WRITE and known:
             self.depth[at] = depth
-        parts = [(v >> 16) & 0xFF for v in here[1:4]] if shade else expand565(self.color)
+        channels = [(v >> 16) & 0xFF for v in here[1:4]] if shade else expand565(self.color)
         if texture:
             points, frac = self.texture_points(here)
             texel = self.texel(*points[0])
             if len(points) == 2:
                 other = self.texel(*points[1])
                 texel = [own + (((smaller - own) * frac) >> 4) for own, smaller in zip(texel, other)]
-            parts = [(t * (c + 1)) >> 8 for t, c in zip(texel, parts)]
+            channels = [(t * (c + 1)) >> 8 for t, c in zip(texel, channels)]
         if self.mode & MODE_FOG:
             weight = fog_weight(self.fog_table, depth)
-            parts = [c + (((f - c) * weight) >> 8) for c, f in zip(parts, expand565(self.fog_color))]
-        self.mem[(self.dst_base + at) & MASK] = to565(*parts, x, row, bool(self.mode & MODE_DITHER))
+            channels = [c + (((f - c) * weight) >> 8) for c, f in zip(channels, expand565(self.fog_color))]
+        self.mem[(self.dst_base + at) & MASK] = to565(*channels, x, row, bool(self.mode & MODE_DITHER))
         self.counters[WRITTEN] += 1
 
     def texture_point(self, here):
-        """Where in the texture a pixel is, from its stepped values: u, v
+        """A pixel's texture coordinates, from its stepped values: u, v
         and the level, as texel() takes them."""
         q = here[-1] if self.mode & MODE_PERSP else Q_ONE
         last = self.last_level if self.mode & MODE_MIP and self.tex_levels else 0
@@ -707,16 +707,16 @@ class RasterModel:
         """The texture's last level, of one texel."""
         return max(self.tex_nu, self.tex_nv)
 
-    def two_levels(self):
-        """Whether pixels are a mix of two copies of the texture."""
+    def trilinear(self):
+        """Whether pixels are a blend of two MIP levels."""
         return bool(self.mode & MODE_TRILINEAR and self.mode & MODE_MIP and self.tex_levels)
 
     def texture_points(self, here):
-        """The places in the texture that a pixel's colour is taken from,
+        """The texel addresses that a pixel's colour is taken from,
         each as texel() takes it, in the order in which they are asked for:
         one, or with two levels the pixel's own and the next. And how far
         the pixel is from the first towards the second, in sixteenths."""
-        if not self.two_levels():
+        if not self.trilinear():
             return [self.texture_point(here)], 0
         q = here[-1] if self.mode & MODE_PERSP else Q_ONE
         own, smaller, frac = mip_levels(q, self.params[P_LOD], self.last_level)
@@ -727,7 +727,7 @@ class RasterModel:
         """The memory addresses of the texels that make the texture's colour
         at u, v (which are 12 bits each and count in sixteenths of a texel
         of level 0) in the given level: upper left, upper right, lower left,
-        lower right; and the fractions to mix them by. Without filtering
+        lower right; and the fractions to blend them by. Without filtering
         only the upper left one counts, and the others are not given."""
         ku, kv = level_sides(self.tex_nu, self.tex_nv, level)     # the level is 1 << ku by 1 << kv texels
         across, down = (1 << ku) - 1, (1 << kv) - 1
@@ -739,7 +739,7 @@ class RasterModel:
         u0, v0 = (u >> 4) & across, (v >> 4) & down
         u1, v1 = (u0 + 1) & across, (v0 + 1) & down
         around = ((v0, u0), (v0, u1), (v1, u0), (v1, u1)) if self.mode & MODE_FILTER else ((v0, u0),)
-        return [(self.tex_base + texel_place(self.tex_nu, self.tex_nv, level, x, y)) & MASK for y, x in around], fu, fv
+        return [(self.tex_base + texel_offset(self.tex_nu, self.tex_nv, level, x, y)) & MASK for y, x in around], fu, fv
 
     def texel(self, u, v, level=0):
         """The texture's red, green and blue (8 bits each) at u, v, which
@@ -764,18 +764,18 @@ class RasterModel:
 # in order. The tests compare the hardware's reads with it, and it can count
 # the fetches of a scene for a cache of another size or kind
 # (sim/models/cache_study.py).
-CACHE_SETS = 10          # the board's cache has 1 << CACHE_SETS places, one block in each
+CACHE_SETS = 10          # the board's cache has 1 << CACHE_SETS sets, one block in each
 
 
 class BlockCache:
-    """Which blocks a cache keeps: (1 << sets) places of `ways` blocks each;
-    a block's place is its number's lowest bits. With more than one way, the
-    block that goes is the one of its place that was used longest ago. (The
+    """Which blocks a cache keeps: (1 << sets) sets of `ways` blocks each;
+    a block's set is its number's lowest bits. With more than one way, the
+    block that goes is the one of its set that was used longest ago. (The
     hardware has one way.)"""
 
     def __init__(self, sets=CACHE_SETS, ways=1):
         self.sets, self.ways = sets, ways
-        self.kept = {}           # place: its blocks, the one used last at the end
+        self.kept = {}           # set: its blocks, the one used last at the end
 
     def forget(self):
         self.kept = {}

@@ -14,7 +14,7 @@
 // `done`. So the reader may look at entries ahead of the one it is stuck
 // on, at full speed, and lose nothing but a few clocks when it has to stop.
 //
-// Three places are counted: where the next entry is written (wr), which
+// Three pointers are kept: where the next entry is written (wr), which
 // entry is read next (rd), and the oldest one not done (first). Going back
 // is rd <= first. An entry is read from the memory in one clock, put into
 // the output register in the next and shown in the one after.
@@ -40,7 +40,7 @@ module rast_queue #(
         $error("rast_queue: DEPTH must be a power of two, at least 4");
     end
 
-    // One bit wider than a place in the memory, as in fifo_sync: wr - first
+    // One bit wider than an address in the memory, as in fifo_sync: wr - first
     // is then the number of entries, 0 to DEPTH.
     logic [PW:0] wr, rd, first;
 
@@ -104,7 +104,7 @@ module rast_queue #(
     /* verilator lint_on PROCASSINIT */
     always_ff @(posedge clk) f_past_valid <= 1'b1;
 
-    // The solver picks one place in the memory, any place, and keeps it
+    // The solver picks one address in the memory, any address, and keeps it
     // (as in fifo_sync). f_data is the word most recently written there.
     logic [PW-1:0]    f_slot;
     logic [WIDTH-1:0] f_data;
@@ -117,7 +117,7 @@ module rast_queue #(
     wire [PW-1:0] f_offset   = f_slot - first[PW-1:0];
     wire          f_occupied = ({1'b0, f_offset} < f_count);
 
-    // Which entry is in each stage of the reading: its place, counted like rd.
+    // Which entry is in each stage of the reading: its address, counted like rd.
     logic [PW:0] f_read_at, f_out_at;
 
     always_ff @(posedge clk) begin

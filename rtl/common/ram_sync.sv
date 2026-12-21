@@ -1,6 +1,6 @@
 // A memory with one clock, one port that writes and one that reads; the
 // read takes a clock and, with `rd_en` low, keeps the word it had. In the
-// FPGA this is block RAM. Reading a place in the clock in which it is
+// FPGA this is block RAM. Reading an address in the clock in which it is
 // written gives the old word or the new one: do not.
 module ram_sync #(
     parameter int unsigned WIDTH = 16,

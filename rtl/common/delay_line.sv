@@ -3,10 +3,10 @@
 // many bits wide and wait long: those would be WIDTH * DELAY flip-flops, and
 // this is a small memory and a counter.
 //
-// How. The memory is written in every clock, at the counter's place, and
-// read at the place written DELAY - 1 clocks ago; the memory takes one clock
+// How. The memory is written in every clock, at the write pointer, and
+// read at the address written DELAY - 1 clocks ago; the memory takes one clock
 // more to give what is there. It has room for DELAY values or more (the next
-// power of two), so the place read is never the one being written.
+// power of two), so the address read is never the one being written.
 //
 // No reset and no "valid": the line never stops and carries whatever it is
 // given. After power-on, `out` is anything for the first DELAY clocks; who
@@ -27,18 +27,18 @@ module delay_line #(
     end
 
     /* verilator lint_off PROCASSINIT */
-    logic [AW-1:0] place = '0;   // where the value of this clock goes; any start will do
+    logic [AW-1:0] wr_ptr = '0;  // where the value of this clock goes; any start will do
     /* verilator lint_on PROCASSINIT */
 
-    always_ff @(posedge clk) place <= place + AW'(1);
+    always_ff @(posedge clk) wr_ptr <= wr_ptr + AW'(1);
 
     ram_dual_clock #(.WIDTH(WIDTH), .DEPTH(2**AW)) u_values (
         .wr_clk (clk),
         .wr_en  (1'b1),
-        .wr_addr(place),
+        .wr_addr(wr_ptr),
         .wr_data(in),
         .rd_clk (clk),
-        .rd_addr(place - AW'(DELAY - 1)),
+        .rd_addr(wr_ptr - AW'(DELAY - 1)),
         .rd_data(out)
     );
 

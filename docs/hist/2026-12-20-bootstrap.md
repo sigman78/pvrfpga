@@ -53,7 +53,7 @@ the framebuffer starts on a multiple of 32. It costs 384 unused words a line, 1%
 memory in all. What it does not buy: each line of a tile is still in another row than the
 line above, 32 row changes a tile. Keeping the framebuffer tile by tile (a tile is exactly
 two rows) would remove those and give them to the display instead, 20 a line; that is no
-gain, and the PC could no longer load a picture as lines.
+gain, and the PC could no longer load an image as lines.
 
 ## What the tests caught on the way
 
@@ -64,11 +64,11 @@ doing their job on my changes:
   had changed it in the hardware and in `hostlink.py` only.
 - `test_fb_regs` read address 0x10 expecting 0, "nothing lives here": the new `FB_STRIDE`
   lives there.
-- `test_core` ran the self-test over the framebuffer to get a picture into the memory
+- `test_core` ran the self-test over the framebuffer to get an image into the memory
   without sending it down the serial line. The framebuffer is now 491,520 words instead of
   76,800, and the test's patience (200 polls) ran out.
 
-The scan-out's own test passed at the first run after its expected picture and its memory
+The scan-out's own test passed at the first run after its expected image and its memory
 speeds were rewritten: in its tiny video mode a line is 192 system clocks, so the pretended
 memory may take at most 4 clocks a word where it used to take up to 15.
 

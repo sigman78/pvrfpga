@@ -1,20 +1,20 @@
 // Pass 2B's first half for one tile: for each of its 1,024 pixels, the
-// triangle that shows there (Pass 2A's tag), that triangle's second record,
+// triangle that is visible there (Pass 2A's tag), that triangle's shading record,
 // and from it the pixel's values, handed to the pixel pipeline
 // (rtl/shade/shade_pipe.sv).
 //
 // What comes out is sim/ref_model/pipeline.cpp, Shade::tile ("way B"): one
 // pass over the tile's pixels in order, whatever triangle each belongs to.
 //
-// The records. A second record is 40 words that matter (sim/ref_model/
+// The records. A shading record is 40 words that matter (sim/ref_model/
 // format.hpp: six planes of start, per pixel across and per pixel down; the
-// modes; the texture). The last 16 used are kept here, with the triangles'
+// modes; the texture). The last 16 used are kept here (the record cache), with the triangles'
 // numbers beside them. A pixel whose triangle is not among them waits while
-// the record is fetched from the memory into the place of the oldest.
+// the record is fetched from the memory into the entry of the oldest.
 //
 // A pixel's value on a plane is start + across * x + down * y, with x and y
-// the pixel's place on the screen: two multiplications a plane, in every
-// clock, modulo 2**32. (The model has the start moved to the tile's corner
+// the pixel's screen position: two multiplications a plane, in every
+// clock, modulo 2**32. (The model has the start moved to the tile's origin
 // first; modulo 2**32 that is the same number.)
 //
 // A pixel that no triangle covers goes the same way with the background's
@@ -76,7 +76,7 @@ module tile_shade #(
     output logic                 px_texture,
     output logic                 px_filter,
     output logic                 px_mip,
-    output logic                 px_two,
+    output logic                 px_trilinear,
     output logic                 px_fog,
     output logic                 px_dither,
     output logic [AW-1:0]        px_tex_base,
@@ -95,15 +95,15 @@ module tile_shade #(
     localparam int unsigned KEPT   = 16;
 
     // ---- the records kept -----------------------------------------------------------
-    logic [RW-1:0]  store [KEPT];
+    logic [RW-1:0]  cache [KEPT];
     logic [11:0]    key [KEPT];
     logic [KEPT-1:0] there;
-    logic [3:0]     oldest;                         // the place the next record goes to
+    logic [3:0]     oldest;                         // the entry the next record goes to
 
-    logic           store_we;
+    logic           cache_we;
     logic [RW-1:0]  in_words;                       // a record on its way in, first word lowest
 
-    always_ff @(posedge clk) if (store_we) store[oldest] <= in_words;
+    always_ff @(posedge clk) if (cache_we) cache[oldest] <= in_words;
 
     // ---- the stages -----------------------------------------------------------------
     logic        a_valid;          // A: a pixel's number is at the memories
@@ -231,7 +231,7 @@ module tile_shade #(
         logic [2:0][9:0] rgb;
         logic [31:0]     s, t, q;
         logic [15:0]     lod;
-        logic            texture, filter, mip, two, fog, dither, tex_levels;
+        logic            texture, filter, mip, trilinear, fog, dither, tex_levels;
         logic [AW-1:0]   tex_base;
         logic [3:0]      tex_nu, tex_nv;
     } pixel_t;
@@ -263,7 +263,7 @@ module tile_shade #(
     assign px_texture    = px.texture;
     assign px_filter     = px.filter;
     assign px_mip        = px.mip;
-    assign px_two        = px.two;
+    assign px_trilinear  = px.trilinear;
     assign px_fog        = px.fog;
     assign px_dither     = px.dither;
     assign px_tex_levels = px.tex_levels;
@@ -292,11 +292,11 @@ module tile_shade #(
     // ---- fetching a record ------------------------------------------------------------
     logic [5:0]  asked, got;
 
-    // The record's place may be written while no pixel behind T still has to
-    // read its record from the store: R is the only such stage.
-    assign store_we = (fstate == F_WRITE);
+    // The record's entry may be written while no pixel behind T still has to
+    // read its record from the cache: R is the only such stage.
+    assign cache_we = (fstate == F_WRITE);
 
-    // The pixel's place on the screen, in registers of M's own: the tile's
+    // The pixel's screen position, in registers of M's own: the tile's
     // column and row come from the sequencer, a long way off.
     logic [9:0] screen_x;
     logic [8:0] screen_y;
@@ -350,7 +350,7 @@ module tile_shade #(
         screen_y <= {ty, r_id[9:5]};
         m_depth <= r_depth;
         m_none  <= r_none;
-        m_rec   <= store[r_which];
+        m_rec   <= cache[r_which];
         // S
         begin
             s_valid <= m_valid;
@@ -402,14 +402,14 @@ module tile_shade #(
             p.lod        <= v_modes[15:0];
             p.filter     <= v_modes[17];
             p.mip        <= v_modes[18];
-            p.two        <= v_modes[19] && v_modes[16] && v_modes[18] && v_modes[22] && !v_none;   // as the pipeline asks
+            p.trilinear        <= v_modes[19] && v_modes[16] && v_modes[18] && v_modes[22] && !v_none;   // as the pipeline asks
             p.tex_levels <= v_modes[22];
             p.tex_base   <= v_modes[32 +: AW];
             p.tex_nu     <= v_modes[56 +: 4];
             p.tex_nv     <= v_modes[60 +: 4];
         end
 
-        // Fetching: 40 words into the oldest place.
+        // Fetching: 40 words into the oldest entry.
         unique case (fstate)
             F_IDLE: begin
                 if (miss) begin
@@ -433,7 +433,7 @@ module tile_shade #(
                     if (got == 6'(2 * FIELDS - 1)) fstate <= F_WRITE;
                 end
             end
-            // The record goes into its place, and in the next clock the place
+            // The record goes into its entry, and in the next clock the entry
             // gets its key. By now R has long been empty (W has waited for at
             // least 40 clocks), and U and W hold what they held: asserted below.
             F_WRITE: fstate <= F_KEY;
@@ -481,7 +481,7 @@ module tile_shade #(
     always_ff @(posedge clk) begin
         if (!rst && (fstate == F_WRITE || fstate == F_KEY)) begin
             assert (!r_valid)
-                else $error("tile_shade: a record written while a pixel reads the store");
+                else $error("tile_shade: a record written while a pixel reads the cache");
             assert (!(f_valid && u_load))
                 else $error("tile_shade: a pixel compared with a key in the clock it changes");
             assert (same == (u_tag == w_tag))

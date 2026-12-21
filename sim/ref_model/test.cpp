@@ -4,11 +4,11 @@
 //     another way (a sample point moved off the centre by next to nothing,
 //     to the right and, by far less, down: a centre on a left or top edge
 //     lands inside, one on a right or bottom edge outside).
-//  2. Depth from a record against the plane through the corners.
+//  2. Depth from a record against the plane through the vertices.
 //  3. A sheet of triangles covers every pixel exactly once.
-//  4. A triangle cut to the screen draws the uncut triangle's pixels.
-//  5. The passes draw every scene as the plain way does, and their memories
-//     hold what the plain way's depth buffer holds.
+//  4. A triangle clipped to the screen draws the unclipped triangle's pixels.
+//  5. The passes draw every scene as immediate mode does, and their memories
+//     hold what immediate mode's depth buffer holds.
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -47,11 +47,11 @@ bool covers(const Record& r, int x, int y) {
 
 // The plain statement. Coordinates are scaled by 2^34; the sample is the
 // pixel's centre plus 2^17 to the right and 1 down.
-bool plainly_inside(Corner c0, Corner c1, Corner c2, int x, int y) {
+bool plainly_inside(FixedVertex c0, FixedVertex c1, FixedVertex c2, int x, int y) {
     __extension__ typedef __int128 Wide;
     const Wide scale = Wide(1) << 34;
     Wide sx = Wide(16 * x + 8) * scale + (Wide(1) << 17), sy = Wide(16 * y + 8) * scale + 1;
-    auto side = [&](Corner p, Corner q) {
+    auto side = [&](FixedVertex p, FixedVertex q) {
         return Wide(q.x - p.x) * (sy - Wide(p.y) * scale) - Wide(q.y - p.y) * (sx - Wide(p.x) * scale);
     };
     Wide a = side(c0, c1), b = side(c1, c2), c = side(c2, c0);
@@ -62,12 +62,12 @@ void test_coverage() {
     std::mt19937 rng(11);
     long pixels = 0, inside = 0;
     for (int n = 0; n < 40000; n++) {
-        // Corners near each other, at one of three kinds of place: anywhere,
+        // Vertices near each other, at one of three kinds of position: anywhere,
         // on half pixels (so that edges go through centres), on whole pixels.
         int grain = (n % 3 == 0) ? 1 : (n % 3 == 1) ? 8 : 16;
         int span = 16 * (2 + int(rng() % 40));
         int ox = int(rng() % (16 * 600)), oy = int(rng() % (16 * 440));
-        Corner c[3];
+        FixedVertex c[3];
         for (auto& p : c) {
             p.x = (ox + int(rng() % span)) / grain * grain;
             p.y = (oy + int(rng() % span)) / grain * grain;
@@ -94,14 +94,14 @@ void test_depth() {
     long looked = 0;
     double worst = 0, worst_colour = 0;
     for (int n = 0; n < 20000; n++) {
-        Corner c[3];
+        FixedVertex c[3];
         int ox = int(rng() % (16 * 500)), oy = int(rng() % (16 * 380));
         for (auto& p : c)
             p = {ox + int(rng() % 1600), oy + int(rng() % 1600), 1 + int(rng() % 65534), int(rng() % 256),
                  (rng() & 1) ? 255 : 0, int(rng() % 256)};
         auto r = setup(c[0], c[1], c[2]);
         if (!r) continue;
-        // The plane, in floating point, from the corners as given.
+        // The plane, in floating point, from the vertices as given.
         double area = double(c[1].x - c[0].x) * (c[2].y - c[0].y) - double(c[2].x - c[0].x) * (c[1].y - c[0].y);
         if (std::fabs(area) < 16 * 16 * 4) continue;   // thinner than a pixel or so: nothing promised
         double zx = (double(c[1].z - c[0].z) * (c[2].y - c[0].y) - double(c[2].z - c[0].z) * (c[1].y - c[0].y)) / area;
@@ -115,14 +115,14 @@ void test_depth() {
                 worst = std::max(worst, std::fabs(got - want));
                 CHECK(std::fabs(got - want) <= 0.52, "triangle %d pixel %d,%d: depth %d, plane says %.3f", n, x, y, got, want);
                 // Colour the same way; a value the plane puts a fraction
-                // outside 0 .. 255 is cut to the end.
-                const int corner[3][3] = {{c[0].r, c[0].g, c[0].b}, {c[1].r, c[1].g, c[1].b}, {c[2].r, c[2].g, c[2].b}};
+                // outside 0 .. 255 is clamped to the end.
+                const int vertex[3][3] = {{c[0].r, c[0].g, c[0].b}, {c[1].r, c[1].g, c[1].b}, {c[2].r, c[2].g, c[2].b}};
                 for (int k = 0; k < 3; k++) {
-                    double d1 = corner[1][k] - corner[0][k], d2 = corner[2][k] - corner[0][k];
+                    double d1 = vertex[1][k] - vertex[0][k], d2 = vertex[2][k] - vertex[0][k];
                     double cx = (d1 * (c[2].y - c[0].y) - d2 * (c[1].y - c[0].y)) / area;
                     double cy = (d2 * (c[1].x - c[0].x) - d1 * (c[2].x - c[0].x)) / area;
-                    double wantc = corner[0][k] + cx * (16 * x + 8 - c[0].x) + cy * (16 * y + 8 - c[0].y);
-                    int gotc = Record::channel(r->g[3 * k] + r->g[3 * k + 1] * uint32_t(x) + r->g[3 * k + 2] * uint32_t(y));
+                    double wantc = vertex[0][k] + cx * (16 * x + 8 - c[0].x) + cy * (16 * y + 8 - c[0].y);
+                    int gotc = Record::channel(r->shade[3 * k] + r->shade[3 * k + 1] * uint32_t(x) + r->shade[3 * k + 2] * uint32_t(y));
                     worst_colour = std::max(worst_colour, std::fabs(gotc - wantc));
                     CHECK(std::fabs(gotc - wantc) <= 0.52 && gotc >= 0 && gotc <= 255,
                           "triangle %d pixel %d,%d colour %d: %d, plane says %.3f", n, x, y, k, gotc, wantc);
@@ -147,19 +147,19 @@ void test_sheet() {
     std::printf("sheet: every pixel in exactly one triangle, 5 sheets\n");
 }
 
-// A triangle that hangs over the screen is cut to it before it is rounded, so
-// the cut edges get new corners on the screen's sides, a 32nd of a pixel off
+// A triangle that hangs over the screen is clipped to it before it is rounded, so
+// the clipped edges get new vertices on the screen's sides, a 32nd of a pixel off
 // at most. What is drawn is then the uncut triangle's pixels but for those
-// whose centre is within that 32nd of a cut edge: an edge is at most 800
+// whose centre is within that 32nd of a clipped edge: an edge is at most 800
 // pixels long on the screen, so 25 pixels an edge at the very most. Depth is
-// cut along with the corners and rounded once more at the new ones: it stays
+// clipped along with the vertices and rounded once more at the new ones: it stays
 // within one unit, and a 16th of a pixel's worth of its slope, of the uncut
 // triangle's plane.
 void test_clip() {
     std::mt19937 rng(13);
     long inside = 0, differ = 0, pieces = 0, depths = 0;
     for (int n = 0; n < 400; n++) {
-        Corner c[3];
+        FixedVertex c[3];
         double z[3];
         for (int i = 0; i < 3; i++) {
             c[i] = {int(rng() % (16 * 2400)) - 16 * 900, int(rng() % (16 * 2400)) - 16 * 900, 0};
@@ -187,7 +187,7 @@ void test_clip() {
                     CHECK(std::fabs(got - want) <= 1.5 + std::fabs(zx) + std::fabs(zy),
                           "clip %d pixel %d,%d: depth %d, the uncut plane says %.2f", n, x, y, got, want);
                     double want_red = (want - 1) * 255 / 65533;
-                    int red = Record::channel(r.g[0] + r.g[1] * uint32_t(x) + r.g[2] * uint32_t(y));
+                    int red = Record::channel(r.shade[0] + r.shade[1] * uint32_t(x) + r.shade[2] * uint32_t(y));
                     CHECK(std::fabs(red - want_red) <= 1.5 + (std::fabs(zx) + std::fabs(zy)) * 255 / 65533,
                           "clip %d pixel %d,%d: red %d, the uncut plane says %.2f", n, x, y, red, want_red);
                 }
@@ -249,7 +249,7 @@ void test_pixel(const std::string& golden) {
             int w = fog_weight(fog_table(int(v[0])), int(v[1]));
             CHECK(w == v[2], "%s: %d", text, w);
         } else if (kind == 'P') {
-            TexPoint p = perspective(uint32_t(v[0]), uint32_t(v[1]), uint32_t(v[2]));
+            TexCoord p = perspective(uint32_t(v[0]), uint32_t(v[1]), uint32_t(v[2]));
             CHECK(p.u == v[3] && p.v == v[4], "%s: %d %d", text, p.u, p.v);
         } else if (kind == 'L') {
             Levels l = mip_levels(uint32_t(v[0]), uint16_t(v[1]), int(v[2]));
@@ -262,13 +262,13 @@ void test_pixel(const std::string& golden) {
             CHECK(c.r == v[7] && c.g == v[8] && c.b == v[9], "%s: %d %d %d", text, c.r, c.g, c.b);
         } else if (kind == 'X') {
             // That model's mode bits: 8 dithering, 16 texture, 32 filtered,
-            // 128 smaller copies, 512 fog, 1024 a mix of two.
+            // 128 MIP levels, 512 fog, 1024 trilinear.
             Record r{};
             int mode = int(v[0]);
-            r.g[18] = (uint32_t(v[4]) & 0xFFFF) | uint32_t(mode >> 4 & 1) << 16 | uint32_t(mode >> 5 & 1) << 17 |
+            r.shade[18] = (uint32_t(v[4]) & 0xFFFF) | uint32_t(mode >> 4 & 1) << 16 | uint32_t(mode >> 5 & 1) << 17 |
                       uint32_t(mode >> 7 & 1) << 18 | uint32_t(mode >> 10 & 1) << 19 | uint32_t(mode >> 9 & 1) << 20 |
                       uint32_t(mode >> 3 & 1) << 21 | uint32_t(v[3]) << 22;
-            r.g[19] = uint32_t(v[17]) | uint32_t(v[1]) << 24 | uint32_t(v[2]) << 28;
+            r.shade[19] = uint32_t(v[17]) | uint32_t(v[1]) << 24 | uint32_t(v[2]) << 28;
             whole.fog = fog_table(int(v[5]));
             whole.fog_colour = uint16_t(v[6]);
             uint32_t value[Record::PLANES] = {uint32_t(v[10]) << 16 | 0x1234, uint32_t(v[11]) << 16 | 0xFEDC, uint32_t(v[12]) << 16,
@@ -283,20 +283,20 @@ void test_pixel(const std::string& golden) {
     std::printf("pixel: %ld cases as the Voodoo-class model has them\n", lines);
 }
 
-// Where a pixel is in the texture, from the record, against the plain
+// A pixel's texture coordinates, from the record, against the plain
 // statement: u / w, v / w and 1 / w change evenly across the screen, and u is
-// the first divided by the last. And which of the texture's smaller copies:
-// a texture drawn at 1, 2, 4 texels a pixel takes copy 0, 1, 2.
+// the first divided by the last. And which of the texture's MIP levels:
+// a texture drawn at 1, 2, 4 texels a pixel takes level 0, 1, 2.
 void test_texture() {
     std::mt19937 rng(14);
     long looked = 0;
     int worst = 0;
-    double worst_cut = -100;
+    double worst_clip = -100;
     Material look;
     look.texture = true;
     look.tex = {64, 8, 8, true};
     for (int n = 0; n < 6000; n++) {
-        Corner c[3];
+        FixedVertex c[3];
         int ox = int(rng() % (16 * 500)), oy = int(rng() % (16 * 380));
         for (auto& p : c) {
             p = {ox + int(rng() % 1600), oy + int(rng() % 1600), 1 + int(rng() % 65534)};
@@ -308,20 +308,20 @@ void test_texture() {
         if (!r) continue;
         double area = double(c[1].x - c[0].x) * (c[2].y - c[0].y) - double(c[2].x - c[0].x) * (c[1].y - c[0].y);
         if (std::fabs(area) < 256.0 * 200) continue;
-        auto at = [&](double Corner::*part, int x, int y) {   // the plane through the corners' values, at a pixel
-            double d1 = c[1].*part - c[0].*part, d2 = c[2].*part - c[0].*part;
+        auto at = [&](double FixedVertex::*attr, int x, int y) {   // the plane through the vertices' values, at a pixel
+            double d1 = c[1].*attr - c[0].*attr, d2 = c[2].*attr - c[0].*attr;
             double sx = (d1 * (c[2].y - c[0].y) - d2 * (c[1].y - c[0].y)) / area;
             double sy = (d2 * (c[1].x - c[0].x) - d1 * (c[2].x - c[0].x)) / area;
-            return c[0].*part + sx * (16 * x + 8 - c[0].x) + sy * (16 * y + 8 - c[0].y);
+            return c[0].*attr + sx * (16 * x + 8 - c[0].x) + sy * (16 * y + 8 - c[0].y);
         };
         for (int y = r->ymin(); y <= r->ymax(); y += 2) {
             for (int x = r->xmin(); x <= r->xmax(); x += 2) {
                 if (!covers(*r, x, y)) continue;
-                double iw = at(&Corner::iw, x, y);
-                double want[2] = {at(&Corner::uw, x, y) / iw * 16, at(&Corner::vw, x, y) / iw * 16};   // sixteenths
+                double iw = at(&FixedVertex::iw, x, y);
+                double want[2] = {at(&FixedVertex::uw, x, y) / iw * 16, at(&FixedVertex::vw, x, y) / iw * 16};   // sixteenths
                 uint32_t val[3];
-                for (int i = 0; i < 3; i++) val[i] = r->g[9 + 3 * i] + r->g[10 + 3 * i] * uint32_t(x) + r->g[11 + 3 * i] * uint32_t(y);
-                TexPoint p = perspective(val[0], val[1], val[2]);
+                for (int i = 0; i < 3; i++) val[i] = r->shade[9 + 3 * i] + r->shade[10 + 3 * i] * uint32_t(x) + r->shade[11 + 3 * i] * uint32_t(y);
+                TexCoord p = perspective(val[0], val[1], val[2]);
                 const int got[2] = {p.u, p.v};
                 for (int k = 0; k < 2; k++) {
                     int off = (got[k] - int(std::floor(want[k]))) & 0xFFF;   // 12 bits: the texture repeats
@@ -334,12 +334,12 @@ void test_texture() {
             }
         }
     }
-    // Cut by the screen's sides: the pieces show the texture where the
-    // uncut triangle would. (Corners of pieces are rounded to sixteenths of
+    // Clipped by the screen's sides: the pieces show the texture where the
+    // uncut triangle would. (Vertices of pieces are rounded to sixteenths of
     // a pixel, which moves the texture by that much of its step.)
-    long cut = 0;
+    long clipped = 0;
     for (int n = 0; n < 300; n++) {
-        Point p[3];
+        Vertex p[3];
         for (auto& q : p) {
             q.x = int(rng() % 1600) - 480, q.y = int(rng() % 1200) - 360, q.z = 0.5;
             q.u = int(rng() % 600) - 300, q.v = int(rng() % 600) - 300, q.w = 1 + (rng() % 700) / 100.0;
@@ -347,7 +347,7 @@ void test_texture() {
         double area = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[2].x - p[0].x) * (p[1].y - p[0].y);
         if (std::fabs(area) < 40000) continue;
         auto at = [&](int k, double x, double y) {   // k: 0 u / w, 1 v / w, 2 1 / w
-            auto val = [&](const Point& q) { return k == 0 ? q.u / q.w : k == 1 ? q.v / q.w : 1 / q.w; };
+            auto val = [&](const Vertex& q) { return k == 0 ? q.u / q.w : k == 1 ? q.v / q.w : 1 / q.w; };
             double d1 = val(p[1]) - val(p[0]), d2 = val(p[2]) - val(p[0]);
             double sx = (d1 * (p[2].y - p[0].y) - d2 * (p[1].y - p[0].y)) / area;
             double sy = (d2 * (p[1].x - p[0].x) - d1 * (p[2].x - p[0].x)) / area;
@@ -361,8 +361,8 @@ void test_texture() {
                 for (int x = r.xmin(); x <= r.xmax(); x += 5) {
                     if (!covers(r, x, y)) continue;
                     uint32_t val[3];
-                    for (int i = 0; i < 3; i++) val[i] = r.g[9 + 3 * i] + r.g[10 + 3 * i] * uint32_t(x) + r.g[11 + 3 * i] * uint32_t(y);
-                    TexPoint tp = perspective(val[0], val[1], val[2]);
+                    for (int i = 0; i < 3; i++) val[i] = r.shade[9 + 3 * i] + r.shade[10 + 3 * i] * uint32_t(x) + r.shade[11 + 3 * i] * uint32_t(y);
+                    TexCoord tp = perspective(val[0], val[1], val[2]);
                     const int got[2] = {tp.u, tp.v};
                     for (int k = 0; k < 2; k++) {
                         auto plain = [&](double px, double py) { return at(k, px, py) / at(2, px, py) * 16; };
@@ -370,29 +370,29 @@ void test_texture() {
                         double step = std::fabs(plain(x + 1, y) - want) + std::fabs(plain(x, y + 1) - want);
                         int off = (got[k] - int(std::floor(want))) & 0xFFF;
                         if (off > 2048) off -= 4096;
-                        worst_cut = std::max(worst_cut, std::abs(off) - step / 4);
-                        CHECK(std::abs(off) <= 4 + step / 4, "cut texture %d pixel %d,%d: %c is %d sixteenths, plainly %.2f", n, x, y,
+                        worst_clip = std::max(worst_clip, std::abs(off) - step / 4);
+                        CHECK(std::abs(off) <= 4 + step / 4, "clipped texture %d pixel %d,%d: %c is %d sixteenths, plainly %.2f", n, x, y,
                               "uv"[k], got[k], want);
                     }
-                    cut++;
+                    clipped++;
                 }
             }
         }
     }
-    CHECK(cut > 20000, "only %ld pixels of cut textures looked at", cut);
-    std::printf("texture cut by the screen: %ld pixels looked at, worst %.1f sixteenths past a quarter step\n", cut, worst_cut);
+    CHECK(clipped > 20000, "only %ld pixels of clipped textures looked at", clipped);
+    std::printf("texture clipped by the screen: %ld pixels looked at, worst %.1f sixteenths past a quarter step\n", clipped, worst_clip);
     for (int texels = 1; texels <= 8; texels *= 2) {
         for (double w : {1.0, 7.0}) {
-            Corner c[3] = {{160, 160, 100}, {16 * 300, 160, 100}, {160, 16 * 300, 100}};
+            FixedVertex c[3] = {{160, 160, 100}, {16 * 300, 160, 100}, {160, 16 * 300, 100}};
             double uv[3][2] = {{0, 0}, {290.0 * texels, 0}, {0, 290.0 * texels}};
             for (int i = 0; i < 3; i++) c[i].uw = uv[i][0] / w, c[i].vw = uv[i][1] / w, c[i].iw = 1 / w;
             auto r = setup(c[0], c[1], c[2], false, look);
-            uint32_t q = r->g[15] + r->g[16] * 100u + r->g[17] * 100u;
+            uint32_t q = r->shade[15] + r->shade[16] * 100u + r->shade[17] * 100u;
             int level = mip_level(q, r->lod_base(), 8), want = texels == 1 ? 0 : texels == 2 ? 1 : texels == 4 ? 2 : 3;
-            CHECK(level == want, "%d texels a pixel at distance %.0f: copy %d", texels, w, level);
+            CHECK(level == want, "%d texels a pixel at distance %.0f: level %d", texels, w, level);
         }
     }
-    std::printf("texture: %ld pixels looked at, furthest from the plain place %d sixteenths of a texel\n", looked, worst);
+    std::printf("texture: %ld pixels looked at, furthest from the exact coordinates %d sixteenths of a texel\n", looked, worst);
 }
 
 void test_passes() {
@@ -406,12 +406,12 @@ void test_passes() {
             Frame a = render(pb, world, &s), b = immediate(pb, world);
             long differ = 0;
             for (size_t i = 0; i < a.size(); i++) differ += a[i] != b[i];
-            CHECK(differ == 0, "%s seed %u: %ld pixels differ between the passes and the plain way", scene.name.c_str(),
+            CHECK(differ == 0, "%s seed %u: %ld pixels differ between the passes and immediate mode", scene.name.c_str(),
                   seed, differ);
             CHECK(s.hsr.pixels_inside >= uint64_t(SCREEN_W * SCREEN_H) - s.pixels_background, "%s: counters", scene.name.c_str());
         }
     }
-    std::printf("passes: %zu scenes, 3 seeds each, the same picture as the plain way\n", scenes().size());
+    std::printf("passes: %zu scenes, 3 seeds each, the same image as immediate mode\n", scenes().size());
 }
 
 }  // namespace

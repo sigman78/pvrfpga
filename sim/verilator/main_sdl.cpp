@@ -1,7 +1,7 @@
 // Live view of the simulated video output (sim/verilator/top_sim.sv).
 //
 // Behaves like a monitor: it never sees the design's x/y counters. It rebuilds
-// the picture from de, hsync, vsync and the RGB lines alone, and reports any
+// the image from de, hsync, vsync and the RGB lines alone, and reports any
 // line or frame that is not the size it expects.
 //
 //   sim_video                  open a window, run until closed (Esc or Q)
@@ -157,7 +157,7 @@ int main(int argc, char** argv) {
     dut->rst = 0;
     dut->eval();
 
-    Frame fb(W * H, 0xFF202020);  // picture being received
+    Frame fb(W * H, 0xFF202020);  // image being received
     Frame last(W * H, 0);         // last complete frame
     int px = 0, py = 0;           // where the next pixel goes
     bool prev_de = false, prev_vs = false;

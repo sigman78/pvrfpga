@@ -32,7 +32,7 @@ int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty) {
     words_read += 2 * HSR_FIELDS;
 
     // The edge functions and the depth at the tile's first pixel. The tile's
-    // corner is at (32 tx, 32 ty), so each is its value at pixel (0, 0) plus
+    // vertex is at (32 tx, 32 ty), so each is its value at pixel (0, 0) plus
     // (A tx + B ty) * 512, or (dzdx tx + dzdy ty) * 32: small multiplications
     // by a tile number below 20, once a triangle and tile.
     int32_t e[3], ex[3], ey[3];
@@ -63,10 +63,10 @@ int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty) {
                 pixels_inside++;
                 uint16_t d = uint16_t((z + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
                 // Nearer wins; of two at the same depth, the one that came first.
-                if (r.no_test() || d < depth[k][place(x, y)]) {
-                    if (!r.no_write()) depth[k][place(x, y)] = d;
-                    shown[k][place(x, y)] = d;
-                    tag[k][place(x, y)] = number;
+                if (r.no_test() || d < depth[k][index(x, y)]) {
+                    if (!r.no_write()) depth[k][index(x, y)] = d;
+                    shown[k][index(x, y)] = d;
+                    tag[k][index(x, y)] = number;
                     pixels_won++;
                 }
             }
@@ -83,7 +83,7 @@ uint16_t shade_pixel(const Record& r, const uint32_t value[Record::PLANES], int 
     if (r.textured()) {
         Texture tex{r.tex_base(), r.tex_nu(), r.tex_nv(), r.tex_levels()};
         uint32_t q = value[5];
-        TexPoint p = perspective(value[3], value[4], q);
+        TexCoord p = perspective(value[3], value[4], q);
         bool levels = r.mip() && tex.levels;
         auto look = [&](int level) {
             if (caches) {
@@ -102,7 +102,7 @@ uint16_t shade_pixel(const Record& r, const uint32_t value[Record::PLANES], int 
             return texel(tex, r.filtered(), p.u, p.v, level, [&](uint32_t addr) { return world.read(addr); });
         };
         Rgb t;
-        if (levels && r.two_levels()) {
+        if (levels && r.trilinear()) {
             Levels l = mip_levels(q, r.lod_base(), tex.last_level());
             Rgb own = look(l.own);
             t = own;
@@ -132,16 +132,16 @@ Shade::Shade() {
 
 int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, int tx, int ty, const World& world,
                 std::vector<uint16_t>& frame) {
-    // A triangle's planes with their start moved to the tile's corner.
+    // A triangle's planes with their start moved to the tile's origin.
     struct Moved {
         uint32_t start[Record::PLANES], dx[Record::PLANES], dy[Record::PLANES];
     };
     auto move = [&](const Record& r) {
         Moved m;
         for (int i = 0; i < Record::PLANES; i++) {
-            m.dx[i] = r.g[3 * i + 1];
-            m.dy[i] = r.g[3 * i + 2];
-            m.start[i] = r.g[3 * i] + m.dx[i] * uint32_t(TILE * tx) + m.dy[i] * uint32_t(TILE * ty);
+            m.dx[i] = r.shade[3 * i + 1];
+            m.dy[i] = r.shade[3 * i + 2];
+            m.start[i] = r.shade[3 * i] + m.dx[i] * uint32_t(TILE * tx) + m.dy[i] * uint32_t(TILE * ty);
         }
         return m;
     };
@@ -152,28 +152,28 @@ int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, int tx, int ty, c
         return shade_pixel(r, value, hsr.depth_at(x, y), TILE * tx + x, TILE * ty + y, world, &caches);
     };
 
-    // Way B draws the picture; its stores are only counted (a record is the
+    // Way B draws the image; its record caches are only counted (a record is the
     // same wherever it is kept).
-    std::array<std::vector<uint16_t>, STORES> store;   // most lately used last
-    std::set<uint16_t> showing;
+    std::array<std::vector<uint16_t>, RECORD_CACHES> cache;   // most lately used last
+    std::set<uint16_t> visible;
     for (int y = 0; y < TILE; y++) {
         for (int x = 0; x < TILE; x++) {
             uint16_t t = hsr.tag_at(x, y);
             uint16_t c = world.background;
             if (t != TAG_NONE) {
                 c = colour(pb[t], move(pb[t]), x, y);
-                showing.insert(t);
+                visible.insert(t);
                 if (std::find(hw_kept.begin(), hw_kept.end(), t) == hw_kept.end()) {
                     hw_fetches++;
                     if (hw_kept.size() == 16) hw_kept.erase(hw_kept.begin());
                     hw_kept.push_back(t);
                 }
-                for (int k = 0; k < STORES; k++) {
-                    auto& st = store[k];
+                for (int k = 0; k < RECORD_CACHES; k++) {
+                    auto& st = cache[k];
                     auto at = std::find(st.begin(), st.end(), t);
                     if (at == st.end()) {
                         b_fetches[k]++;
-                        if (int(st.size()) == STORE_SIZE[k]) st.erase(st.begin());
+                        if (int(st.size()) == RECORD_CACHE_SIZE[k]) st.erase(st.begin());
                     } else {
                         st.erase(at);
                     }
@@ -185,15 +185,15 @@ int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, int tx, int ty, c
     }
 
     // Way A, counted: the bounding box's part in the tile, for each
-    // triangle that shows.
-    for (uint16_t t : showing) {
+    // triangle that is visible.
+    for (uint16_t t : visible) {
         const Record& r = pb[t];
         int w = std::min(r.xmax(), TILE * tx + TILE - 1) - std::max(r.xmin(), TILE * tx) + 1;
         int h = std::min(r.ymax(), TILE * ty + TILE - 1) - std::max(r.ymin(), TILE * ty) + 1;
         a_fetches++;
         a_pixels += uint64_t(w * h);
     }
-    return int(showing.size());
+    return int(visible.size());
 }
 
 namespace {
@@ -229,13 +229,13 @@ Frame render_tiles(const std::vector<Record>& pb, const World& world, Stats* sta
             s.hsr_clocks[tile] = clocks;
 
             // Pass 2B
-            int showing = shade.tile(pb, hsr, tx, ty, world, frame);
+            int visible = shade.tile(pb, hsr, tx, ty, world, frame);
             std::set<uint16_t> seen;
             for (int y = 0; y < TILE; y++)
                 for (int x = 0; x < TILE; x++)
                     if (hsr.tag_at(x, y) == TAG_NONE) s.pixels_background++;
                     else seen.insert(hsr.tag_at(x, y));
-            (void)showing;
+            (void)visible;
             s.visible[tile] = int(seen.size());
             s.visible_entries += seen.size();
             for (int k = 0; k < 3; k++) {
@@ -258,7 +258,7 @@ void into_texture(const Frame& frame, World& world, const Texture& target) {
     if (world.mem.size() < target.base + size_t(w * h)) world.mem.resize(target.base + size_t(w * h));
     for (int y = 0; y < h; y++)
         for (int x = 0; x < w; x++)
-            world.mem[target.base + place_in(std::min(target.nu, target.nv), uint32_t(x), uint32_t(y))] = frame[size_t(y * SCREEN_W + x)];
+            world.mem[target.base + morton_offset(std::min(target.nu, target.nv), uint32_t(x), uint32_t(y))] = frame[size_t(y * SCREEN_W + x)];
 }
 
 Frame immediate_frame(const std::vector<Record>& pb, const World& world);
@@ -302,7 +302,7 @@ Frame immediate_frame(const std::vector<Record>& pb, const World& world) {
                     if (!r.no_write()) depth[y * SCREEN_W + x] = d;
                     uint32_t value[Record::PLANES];
                     for (int i = 0; i < Record::PLANES; i++)
-                        value[i] = r.g[3 * i] + r.g[3 * i + 1] * uint32_t(x) + r.g[3 * i + 2] * uint32_t(y);
+                        value[i] = r.shade[3 * i] + r.shade[3 * i + 1] * uint32_t(x) + r.shade[3 * i + 2] * uint32_t(y);
                     frame[y * SCREEN_W + x] = shade_pixel(r, value, d, x, y, world);
                 }
             }

@@ -43,7 +43,7 @@ module fb_scanout #(
     input  logic          de,
     input  logic          hsync,
     input  logic          vsync,
-    input  logic [7:0]    alt_r,      // the picture to show while `show` is 0
+    input  logic [7:0]    alt_r,      // the image to show while `show` is 0
     input  logic [7:0]    alt_g,
     input  logic [7:0]    alt_b,
 

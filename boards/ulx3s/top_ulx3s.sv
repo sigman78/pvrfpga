@@ -52,7 +52,7 @@ module top_ulx3s #(
     reset_sync u_rst_pix   (.clk(clk_pix),   .arst(arst), .rst(rst_pix));
     reset_sync u_rst_shift (.clk(clk_shift), .arst(arst), .rst(rst_shift));
 
-    // ---- the picture goes out as DVI over the GPDI connector ---------------------
+    // ---- the image goes out as DVI over the GPDI connector ---------------------
     logic [7:0] r, g, b;
     logic       de, hsync, vsync;
 
@@ -73,7 +73,7 @@ module top_ulx3s #(
 
     gpdi_out u_gpdi (.clk_shift(clk_shift), .ddr(ddr), .gpdi_dp(gpdi_dp));
 
-    // ---- the system: host port, registers, SDRAM controller, video picture -------
+    // ---- the system: host port, registers, SDRAM controller, video image -------
     // On clk_sys and clk_pix. What it gets from the outside (buttons, serial
     // input) it synchronises itself.
     logic [7:0]  led_value;

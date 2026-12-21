@@ -26,7 +26,7 @@ module rast_texram #(
     input  logic [AW-1:0] rd_addr,
     output logic [15:0]   rd_data     // three clocks later
 );
-    // The addresses as block number and place in the block.
+    // The addresses as block number and offset in the block.
     wire [BW+9:0] wr_at = (BW + 10)'(wr_addr);
     wire [BW+9:0] rd_at = (BW + 10)'(rd_addr);
 

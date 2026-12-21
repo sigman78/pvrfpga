@@ -33,7 +33,7 @@ int leading_zeros(uint32_t q) { return std::min(std::countl_zero(q), 31); }
 
 int reciprocal(int mantissa) { return int((uint32_t(1) << 31) / uint32_t(0x8000 | mantissa)); }
 
-TexPoint perspective(uint32_t s, uint32_t t, uint32_t q) {
+TexCoord perspective(uint32_t s, uint32_t t, uint32_t q) {
     int n = leading_zeros(q);
     int r = reciprocal(int(((uint64_t(q) << n) >> 16) & 0x7FFF));
     auto divide = [&](uint32_t value) {
@@ -58,7 +58,7 @@ Levels mip_levels(uint32_t q, uint16_t base, int last) {
     return {lod >> 4, (lod >> 4) + 1, lod & 15};
 }
 
-uint32_t place_in(int turns, uint32_t u, uint32_t v) {
+uint32_t morton_offset(int turns, uint32_t u, uint32_t v) {
     uint32_t low = (uint32_t(1) << turns) - 1, at = 0;
     for (int bit = 0; bit < turns; bit++)
         at |= ((u >> bit) & 1) << (2 * bit) | ((v >> bit) & 1) << (2 * bit + 1);
@@ -72,9 +72,9 @@ uint32_t level_start(int nu, int nv, int level) {
     return start;
 }
 
-uint32_t texel_place(int nu, int nv, int level, uint32_t u, uint32_t v) {
+uint32_t texel_offset(int nu, int nv, int level, uint32_t u, uint32_t v) {
     int ku = std::max(nu - level, 0), kv = std::max(nv - level, 0);
-    return level_start(nu, nv, level) + place_in(std::min(ku, kv), u, v);
+    return level_start(nu, nv, level) + morton_offset(std::min(ku, kv), u, v);
 }
 
 uint32_t texture_words(int nu, int nv, bool levels) {
@@ -95,7 +95,7 @@ Around texels_around(const Texture& tex, bool filter, int u, int v, int level) {
     }
     int u0 = (u >> 4) & across, v0 = (v >> 4) & down;
     int u1 = (u0 + 1) & across, v1 = (v0 + 1) & down;
-    auto at = [&](int x, int y) { return (tex.base + texel_place(tex.nu, tex.nv, level, uint32_t(x), uint32_t(y))) & 0xFFFFFF; };
+    auto at = [&](int x, int y) { return (tex.base + texel_offset(tex.nu, tex.nv, level, uint32_t(x), uint32_t(y))) & 0xFFFFFF; };
     a.addr = {at(u0, v0), at(u1, v0), at(u0, v1), at(u1, v1)};
     a.count = filter ? 4 : 1;
     return a;
