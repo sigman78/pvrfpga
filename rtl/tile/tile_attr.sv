@@ -44,7 +44,7 @@ module tile_attr (
     output logic [11:0]   tri_raddr,
     input  logic [43:0]   tri_q,
     output logic [11:0]   vtx_raddr,  // positions and attributes
-    input  logic [47:0]   pos_q,
+    input  logic [31:0]   pos_q,      // [13:0] x, [27:14] y, [31:28] e
     input  logic [95:0]   att_q,
     output logic [7:0]    look_raddr,
     input  logic [63:0]   look_q
@@ -304,9 +304,7 @@ module tile_attr (
     assign busy = (step != 7'd0);
 
     logic [43:0] tri_r;
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic [47:0] pos_r;               // (the depth is Pass 2A's)
-    /* verilator lint_on UNUSEDSIGNAL */
+    logic [31:0] pos_r;
     logic [95:0] att_r;
     logic [63:0] look_r;
 
@@ -330,16 +328,16 @@ module tile_attr (
             7'd5: vtx_raddr <= v1;
             7'd6: vtx_raddr <= v2;
             7'd8: begin
-                {e[0], y[0], x[0]}                <= {pos_r[47:44], pos_r[27:0]};
+                {e[0], y[0], x[0]}                <= pos_r;
                 {colour[0], t24[0], s24[0], q24[0]} <= att_r;
                 look                              <= look_r;
             end
             7'd9: begin
-                {e[1], y[1], x[1]}                <= {pos_r[47:44], pos_r[27:0]};
+                {e[1], y[1], x[1]}                <= pos_r;
                 {colour[1], t24[1], s24[1], q24[1]} <= att_r;
             end
             7'd10: begin
-                {e[2], y[2], x[2]}                <= {pos_r[47:44], pos_r[27:0]};
+                {e[2], y[2], x[2]}                <= pos_r;
                 {colour[2], t24[2], s24[2], q24[2]} <= att_r;
             end
             7'd11: begin

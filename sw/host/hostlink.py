@@ -573,6 +573,30 @@ def frame_format(link):
     return True
 
 
+def pvr_fill(link, base, colour):
+    """The whole screen at `base` in one colour (RGB565), by the tile renderer: a frame without triangles is
+    its background everywhere, and takes the board 5 ms where 307,200 words over the link take 2 s. The
+    renderer's registers and the memory the empty frame is put into are left as they were. False if the
+    bitstream has no renderer that can."""
+    regs = [PVR_FRAME_BASE, PVR_FB_BASE, PVR_BACKGROUND, PVR_TARGET]
+    before = link.read_many(regs)
+    link.write(PVR_FRAME_BASE, SCENE_FRAME)
+    if link.read(PVR_FRAME_BASE) != SCENE_FRAME:
+        return False
+    empty = [0, 0, 0, 0] + [0] * 301        # no vertices, triangles, materials or entries; 301 list offsets
+    kept = link.mem_read(SCENE_FRAME, len(empty))
+    link.mem_write(SCENE_FRAME, empty)
+    link.write_many([(PVR_FB_BASE, base), (PVR_BACKGROUND, colour), (PVR_TARGET, 0), (PVR_CTRL, 1)])
+    deadline = time.monotonic() + 2.0
+    while link.read(PVR_CTRL) & 1:
+        if time.monotonic() > deadline:
+            raise HostLinkError("the renderer did not finish a frame without triangles in 2 s")
+    drawn = link.read(PVR_TRIANGLES) == 0
+    link.mem_write(SCENE_FRAME, kept)
+    link.write_many(list(zip(regs, before)))
+    return drawn
+
+
 def cmd_render(link, args):
     """Load a scene, let the tile renderer draw it, read the framebuffer back
     and compare it with the reference model's image, every pixel."""
@@ -620,6 +644,16 @@ def cmd_render(link, args):
               + ("all are the model's" if not wrong else f"{wrong} DIFFER from the model's"))
         failed |= bool(wrong)
     link.write(PVR_TARGET, 0)
+    if args.check:
+        # A colour no scene has, so that a pixel never written shows. The renderer fills the screen with
+        # it; three lines are read back, in case it wrote nothing at all and an older image is still there.
+        if not pvr_fill(link, SCENE_FB, 0xDEAD):
+            print("the renderer did not draw the frame without triangles")
+            return 1
+        for line in (0, SCREEN_H // 2 - 1, SCREEN_H - 1):
+            if link.mem_read(SCENE_FB + line * stride, SCREEN_W) != [0xDEAD] * SCREEN_W:
+                print(f"line {line} of the screen was not filled by the frame without triangles")
+                return 1
     link.mem_write(SCENE_FRAME, scene.frame)
     link.write(PVR_FB_BASE, SCENE_FB)
     print(f"{args.scene}: {scene.triangles} triangles, {len(scene.frame)} words of frame, {len(scene.textures)} texture words, "
@@ -628,10 +662,6 @@ def cmd_render(link, args):
     link.write(FB_STATUS, 1)
 
     for frame in range(args.frames):
-        if args.check and frame == 0:
-            # A colour no scene has, so that a pixel never written shows.
-            for line in range(SCREEN_H):
-                link.mem_write(SCENE_FB + line * stride, [0xDEAD] * SCREEN_W)
         quads0, records0, passed0 = link.read_many([PVR_QUADS, PVR_RECORDS, PVR_PASSED])
         link.write(PVR_CTRL, 3 if frame == 0 else 1)
         deadline = time.monotonic() + 10.0
@@ -837,11 +867,16 @@ def cmd_fb(link, args):
     elif args.action == "on":
         link.fb_show(args.base)
     elif args.action == "fill":
-        from PIL import Image
         colour = ((args.colour >> 16) & 0xFF, (args.colour >> 8) & 0xFF, args.colour & 0xFF)
-        seconds = link.fb_load(Image.new("RGB", (width, height), colour), args.base)
+        started = time.perf_counter()
+        by = "the renderer"
+        if (width, height) != (SCREEN_W, SCREEN_H) or link.fb_stride() != 1024 or not pvr_fill(
+                link, args.base, (colour[0] >> 3) << 11 | (colour[1] >> 2) << 5 | colour[2] >> 3):
+            from PIL import Image
+            link.fb_load(Image.new("RGB", (width, height), colour), args.base)
+            by = "the link"
         link.fb_show(args.base)
-        print(f"{width}x{height} filled in {seconds:.2f} s")
+        print(f"{width}x{height} filled by {by} in {time.perf_counter() - started:.2f} s")
     elif args.action in ("pattern", "image"):
         if args.action == "pattern":
             image = test_image(width, height)

@@ -85,7 +85,7 @@ compute.**
 | 2 | Tile lists in block RAM, packed by a counting binner (count, prefix sum, fill) | no list traffic, no row change per entry in Pass 1, no fixed 512 entries a tile | about 11 block RAMs for 16,000 entries at 12 bits; more at 14 bits and 10k | proposed |
 | 3 | Shading records fetched ahead: a scanner over the tags runs in front of the shading point | hides the stall of 40 words plus a row change per miss | a scanner, a deeper record cache | built 2026-12-21 with 7: the tags are read 64 pixels ahead, 16 keys and 32 places for records |
 | 3b | Mode word first in the shading record; S, T, Q skipped for untextured triangles | fewer words for flat and Gouraud triangles | format change, model first | proposed |
-| 4 | Pass 2A of the next tile overlaps Pass 2B of this one | a tile costs the longer of the two passes, not the sum | a second set of depth and tag memories (8 small block RAMs); pays only once 2A is off the SDRAM | proposed |
+| 4 | Pass 2A of the next tile overlaps Pass 2B of this one | a tile costs the longer of the two passes, not the sum | a second set of depth and tag memories (8 small block RAMs); pays only once 2A is off the SDRAM | built 2026-12-21: two sets of depth and tag memories, and Pass 2B's own copy of positions and triangles (24 block RAMs more) |
 | 5 | Prefetch pipelines and a record cache for the scattered reads (user) | hides stalls | **removes no words**: a record is fetched only about 1.4 times a frame, so a cache recovers little | useful with 3, not sufficient alone |
 | 6 | Vertices in block RAM, triangle set-up on the board | geometry off the SDRAM at 10k: 3 vertices of x, y, depth are about 132 bits, 10k in about 74 block RAMs; also more than halves what the serial line carries | set-up logic (edges: subtractions and two multiplies; the depth plane: one reciprocal), fed ahead of the walk; its arithmetic defined in the reference model first. The plan's open item "vertices sent and set up in the FPGA" | proposed, the big one |
 | 7 | Shading records from vertex attributes, set up on the board | about 21 words instead of 40 | shares 6's reciprocal; 12 more multiplies | built 2026-12-21 (`tile_attr`): no shading words in the SDRAM at all, the attributes are in block RAM; 24 multipliers and a reciprocal of its own |
@@ -180,6 +180,7 @@ Replaces "Proposed order" below while the cap of 4,095 triangles (12-bit tags, `
    Done 2026-12-21, in simulation and on the board
    (`hist/2026-12-21-shading-set-up-on-the-board.md`).
 4. Pass 2A and 2B overlapped (4).
+   Done 2026-12-21 (`hist/2026-12-21-passes-overlapped.md`).
 5. Then the walk (10): with the SDRAM out of Pass 2A, quads are what is left of its time.
 
 Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a second memory
@@ -322,3 +323,20 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
   triangles (17) is worth 20% in `mesh` and a third in `fine`, 6% in `town`. For step 4:
   positions and triangles are read by one pass at a time now, and the passes will need a
   copy each (22 block RAMs) or turns.
+- 2026-12-21: Step 4 is in the hardware, in simulation and on the board: Pass 2A a tile
+  ahead of Pass 2B (4), with a second set of depth and tag memories and Pass 2B's own copy
+  of positions and triangles (the user: a second memory for now, not turns). On the board
+  with the display on: `town` 777,201 clocks (107.2 frames a second; 73.3 before), `mesh`
+  592,130 (140.7; 88.3), `fine` 840,484 (99.1). What limits a frame now: Pass 2B in most
+  scenes (2A waits for it for 270,000 clocks in `town`); Pass 2A's quads in `random` and
+  `large` (2B waits; step 5); and under all of it the flush, 1,280 clocks a tile: a frame
+  without a triangle is 383,860 clocks alone and 484,753 with the display. So at this
+  resolution 217 frames a second is the ceiling whatever the triangles, and the next gains
+  are in Pass 2B: the set-up unit (17: 183,000 clocks of `mesh`, 317,000 of `fine`) and
+  the texture cache's waits in `town`. Cost: 138 block RAMs of 208, and timing without
+  margin: 1 of 8 seeds meets 83.33 MHz (84.92), every slow path a wide frame memory's
+  word on its way to the first register. To try: what the vgafpga session measured for
+  such memories (`../vgafpga/docs/timing-notes.md`), or narrower copies.
+- 2026-12-21: User asked for a fill by the hardware as the sibling has one. Here it is a
+  frame without triangles (305 words, `BACKGROUND` the colour): 4.6 ms, no unit of its own.
+  `hostlink.py` uses it for its marker colour and for `fb fill`.

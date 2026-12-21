@@ -21,10 +21,10 @@ flowchart TB
             fbregs["fb_regs<br/>on/off, address<br/>of the image"]
 
             subgraph render["tile_render - 300 tiles of 32x32 pixels"]
-                rregs["registers<br/>and the tile loop"]
+                rregs["registers; the tiles' order:<br/>2A a tile ahead of 2B,<br/>2B a tile ahead of 2C"]
                 binner["tile_load<br/>vertices, triangles, materials<br/>and lists into block RAM"]
                 setup["tile_setup<br/>edges and depth plane<br/>from three vertices"]
-                hsr["Pass 2A: tile_hsr<br/>which triangle is visible<br/>at each pixel, 4 a clock"]
+                hsr["Pass 2A: tile_hsr<br/>which triangle is visible<br/>at each pixel, 4 a clock;<br/>two sets of memories"]
                 attr["tile_attr<br/>colour and texture planes,<br/>MIP word from three vertices"]
                 shade["Pass 2B: tile_shade<br/>looks ahead through the tags;<br/>the pixel's values from the planes"]
                 pipe["shade_pipe<br/>perspective, texture,<br/>fog, dither: the colour"]

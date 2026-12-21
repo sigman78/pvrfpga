@@ -40,9 +40,14 @@ module tile_load #(
 
     // The memories. Positions and triangles are read by one pass at a time.
     input  logic [11:0]          pos_raddr,
-    output logic [47:0]          pos_q,      // [13:0] x, [27:14] y, [43:28] depth, [47:44] e
+    output logic [43:0]          pos_q,      // [13:0] x, [27:14] y, [43:28] depth
     input  logic [11:0]          att_raddr,
     output logic [95:0]          att_q,      // the attributes' six words, the first lowest
+    // Pass 2B's own copies, so that it reads while Pass 2A does: a vertex's
+    // place and exponent beside its attributes, and the triangles.
+    output logic [31:0]          att_pos_q,  // [13:0] x, [27:14] y, [31:28] e
+    input  logic [11:0]          tri2_raddr,
+    output logic [43:0]          tri2_q,
     input  logic [11:0]          tri_raddr,
     output logic [43:0]          tri_q,      // [11:0], [23:12], [35:24] its vertices, [43:36] its material
     input  logic [7:0]           mat_raddr,
@@ -109,15 +114,16 @@ module tile_load #(
     assign off_we  = (state == L_RUN) && rsp_valid && part == P_OFF;
     assign list_we = (state == L_RUN) && rsp_valid && part == P_ENT;
 
-    logic [47:0] pos_m;
+    logic [43:0] pos_m;
     logic [95:0] att_m;
-    logic [43:0] tri_m;
+    logic [43:0] tri_m, tri2_m;
+    logic [31:0] att_pos_m;
     logic [3:0]  mat_m;
     logic [63:0] look_m;
     logic [12:0] list_m;
 
-    ram_sync #(.WIDTH(48), .DEPTH(4096)) u_pos (
-        .clk, .wr_en(pos_we), .wr_addr(item[11:0]), .wr_data({rsp_rdata, w1, w0}),
+    ram_sync #(.WIDTH(44), .DEPTH(4096)) u_pos (
+        .clk, .wr_en(pos_we), .wr_addr(item[11:0]), .wr_data({rsp_rdata[11:0], w1, w0}),
         .rd_en(1'b1), .rd_addr(pos_raddr), .rd_data(pos_m)
     );
     ram_sync #(.WIDTH(96), .DEPTH(4096)) u_att (
@@ -128,6 +134,15 @@ module tile_load #(
         .clk, .wr_en(tri_we), .wr_addr(item[11:0]),
         .wr_data({w1[15:12], w0[15:12], rsp_rdata[11:0], w1[11:0], w0[11:0]}),
         .rd_en(1'b1), .rd_addr(tri_raddr), .rd_data(tri_m)
+    );
+    ram_sync #(.WIDTH(32), .DEPTH(4096)) u_pos2 (
+        .clk, .wr_en(pos_we), .wr_addr(item[11:0]), .wr_data({rsp_rdata[15:12], w1[11:0], w0}),
+        .rd_en(1'b1), .rd_addr(att_raddr), .rd_data(att_pos_m)
+    );
+    ram_sync #(.WIDTH(44), .DEPTH(4096)) u_tri2 (
+        .clk, .wr_en(tri_we), .wr_addr(item[11:0]),
+        .wr_data({w1[15:12], w0[15:12], rsp_rdata[11:0], w1[11:0], w0[11:0]}),
+        .rd_en(1'b1), .rd_addr(tri2_raddr), .rd_data(tri2_m)
     );
     ram_sync #(.WIDTH(4), .DEPTH(256)) u_mat (
         .clk, .wr_en(mat_we), .wr_addr(item[7:0]), .wr_data({rsp_rdata[11:10], rsp_rdata[7:6]}),
@@ -149,6 +164,8 @@ module tile_load #(
     always_ff @(posedge clk) begin
         pos_q  <= pos_m;
         att_q  <= att_m;
+        att_pos_q <= att_pos_m;
+        tri2_q <= tri2_m;
         look_q <= look_m;
         tri_q  <= tri_m;
         mat_q  <= mat_m;

@@ -15,14 +15,16 @@ SDRAM, fog, dithering. That is reached and checked on the board (table below).
 
 | Pass | Module | What it does | Speed | Where the data is |
 | --- | --- | --- | --- | --- |
-| load | `tile_load` | copies the frame's vertices, triangles, materials and tile lists into block RAM (the PC has sorted the triangles into the tiles) | a word a clock, 40,000 to 50,000 clocks for a full frame | the frame in SDRAM, its copy in block RAM |
+| load | `tile_load` | copies the frame's vertices, triangles, materials and tile lists into block RAM (the PC has sorted the triangles into the tiles) | a word a clock, 40,000 to 50,000 clocks for a full frame | the frame in SDRAM, its copy in block RAM (positions and triangles twice: a copy for each of the passes 2A and 2B) |
 | set-up | `tile_setup` | for each entry of a tile's list: culling, bounding box, edge functions and depth plane from the triangle's three vertices | 41 clocks a triangle, one reciprocal | block RAM |
-| 2A, hidden surfaces | `tile_hsr` | for one tile: clears depth and tag, walks the list in 2x2 quads, keeps for each pixel the nearest depth and its triangle's tag | 4 pixels a clock, adders only | depth and tag in block RAM, four memories by {x[0], y[0]} |
+| 2A, hidden surfaces | `tile_hsr` | for one tile: clears depth and tag, walks the list in 2x2 quads, keeps for each pixel the nearest depth and its triangle's tag. It is at the tile after the one 2B shades | 4 pixels a clock, adders only | depth and tag in block RAM, four memories by {x[0], y[0]}, two sets of them: one is filled while 2B reads the other |
 | shading set-up | `tile_attr` | for each triangle with a visible pixel: the planes of red, green, blue, S, T, Q from its three vertices, and the MIP word | 44 clocks a triangle without a texture, 70 with; one reciprocal | block RAM |
 | 2B, shading | `tile_shade`, `shade_pipe` | reads the tags up to 64 pixels ahead so that a triangle is set up before its first pixel is due; colours each of the 1,024 pixels from its triangle's planes: perspective, texture, Gouraud, fog, dither | 1 pixel a clock | colour in block RAM; textures through a cache from SDRAM |
-| 2C, flush | `tile_render` | writes the finished tile to the framebuffer, 32 runs of 32 words, while the next tile is in 2A | 1 word a clock | SDRAM |
+| 2C, flush | `tile_render` | writes the finished tile to the framebuffer, 32 runs of 32 words, while the next tile is in 2B | 1 word a clock | SDRAM |
 
-300 tiles a frame. The PC does transform, clipping and the sorting into tiles, and writes a
+300 tiles a frame, three of them under way at a time: one in 2A, the one before it in 2B,
+the one before that in 2C, so a tile costs the longest of its passes and not their sum.
+The PC does transform, clipping and the sorting into tiles, and writes a
 frame of shared vertices, triangles that name them, materials and tile lists, up to 4,095
 triangles and 4,096 vertices (`sim/ref_model/indexed.hpp`). The board sets every triangle
 up from it, geometry and shading, and of the SDRAM the passes read only textures. What a

@@ -78,7 +78,7 @@ module tile_shade #(
     output logic [11:0]          tri_raddr,
     input  logic [43:0]          tri_q,
     output logic [11:0]          vtx_raddr,
-    input  logic [47:0]          pos_q,
+    input  logic [31:0]          pos_q,
     input  logic [95:0]          att_q,
     output logic [7:0]           look_raddr,
     input  logic [63:0]          look_q,

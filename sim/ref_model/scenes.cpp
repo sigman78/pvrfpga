@@ -67,6 +67,33 @@ std::vector<Record> scene_mesh(unsigned seed, World&) { return mesh_over(seed, 4
 // The same mesh on 150 x 150 pixels: a triangle is a pixel or two across, and a row of pixels meets a new one
 // at almost every step.
 std::vector<Record> scene_fine(unsigned seed, World&) { return mesh_over(seed, 245, 165, 150, 150, 0.6, 0.6); }
+uint16_t brick_texel(int x, int y);
+
+// 48 squares of one texture that overlap their neighbours, each with a material of its own: the MIP level's
+// bias goes up from square to square, every second one is in fog, every third is drawn without depth test
+// and every fourth without depth write. (A triangle's material is a number of 8 bits; the other scenes have
+// fewer than 16.)
+std::vector<Record> scene_looks(unsigned, World& world) {
+    Material base;
+    base.texture = base.filter = base.mip = base.trilinear = true;
+    base.tex = add_texture(world, 6, 6, true, brick_texel);
+    std::vector<Record> pb;
+    for (int i = 0; i < 48; i++) {
+        Material m = base;
+        m.mip_bias = -1 + i / 16.0;
+        m.fog = i & 1;
+        m.depth_test = i % 3 != 2;
+        m.depth_write = i % 4 != 3;
+        double x = 80.0 * (i % 8) - 10, y = 80.0 * (i / 8) - 10, z = 0.2 + 0.01 * ((i * 7) % 48), size = 100, far = 278;
+        Vertex a{x, y, z, 255, 255, 255, 0, 0}, b{x + size, y, z, 255, 230, 200, far, 0};
+        Vertex c{x + size, y + size, z, 200, 230, 255, far, far}, d{x, y + size, z, 255, 255, 255, 0, far};
+        submit(pb, a, b, c, false, m);
+        submit(pb, a, c, d, false, m);
+    }
+    return pb;
+}
+// No triangle at all: the background everywhere. (How the PC fills the screen: sw/host/hostlink.py, pvr_fill.)
+std::vector<Record> scene_empty(unsigned, World&) { return {}; }
 std::vector<Record> scene_small(unsigned seed, World&) { return random_triangles(seed, 4000, 12); }
 std::vector<Record> scene_large(unsigned seed, World&) { return random_triangles(seed, 300, 300); }
 
@@ -584,6 +611,8 @@ const std::vector<Scene>& scenes() {
         {"mesh", "4,050 triangles of one surface that share 2,116 vertices, a colour at each", scene_mesh},
         {"fine", "the mesh on 150 x 150 pixels: triangles a pixel or two across", scene_fine},
         {"large", "300 triangles up to 600 pixels across", scene_large},
+        {"looks", "48 textured squares, a material each", scene_looks},
+        {"empty", "no triangle: the background everywhere", scene_empty},
         {"plain", "two triangles of one flat colour over the whole screen", scene_plain},
         {"sheet", "one layer of triangles over the whole screen, every pixel once", scene_sheet},
         {"layers", "four such layers through each other", scene_layers},

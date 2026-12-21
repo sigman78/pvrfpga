@@ -403,7 +403,7 @@ void test_passes() {
             World world;
             world.background = 0x0841;
             auto pb = scene.make(seed, world);
-            CHECK(!pb.empty() && pb.size() <= size_t(MAX_TRIANGLES), "%s: %zu triangles", scene.name.c_str(), pb.size());
+            CHECK((!pb.empty() || scene.name == "empty") && pb.size() <= size_t(MAX_TRIANGLES), "%s: %zu triangles", scene.name.c_str(), pb.size());
             Stats s;
             Frame a = render(pb, world, &s), b = immediate(pb, world);
             long differ = 0;

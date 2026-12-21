@@ -40,8 +40,8 @@ SDRAM_READ_DELAY ?= 6
 # reaches varies by several percent with the seed of that randomness. If a
 # build misses the clock frequency by a little, another seed may well meet it:
 #   make bit SEED=1
-# (8: with the shading set-up in, seeds 2, 4, 6 and 8 of the first eight meet 83.33 MHz; 8 has 85.86.)
-SEED ?= 8
+# (5: with the passes overlapped, the one of the first eight that meets 83.33 MHz, with 84.92.)
+SEED ?= 5
 
 # How many lint runs, test files and formal jobs to run side by side.
 JOBS ?= $(shell nproc)
@@ -115,7 +115,7 @@ sim:
 
 # The tile renderer's hardware against the reference model, whole frames
 # (sim/verilator/tb_render.cpp). RENDER_SCENES are the frames `make sim` draws.
-RENDER_SCENES ?= plain:1 plain:2 small:1 town:1 random:2 demo:100 switches:1 live:30 mesh:1 fine:1 large:1 odd:3
+RENDER_SCENES ?= empty:1 plain:1 plain:2 small:1 town:1 random:2 demo:100 switches:1 live:30 mesh:1 fine:1 large:1 looks:1 odd:3
 # and these once more with another reader taking three quarters of the memory's time.
 RENDER_LOADED ?= plain:1 demo:100 town:1 live:7 mesh:2
 RENDER_SRC := sim/verilator/tb_render.sv $(RTL) sim/models/sdram_model.sv sim/verilator/tb_render.cpp \

@@ -422,7 +422,7 @@ async def renderer_draws_a_frame(dut):
     assert await pc.read(PVR_PASSED) == 0
     assert await pc.read(PVR_TRIANGLES) == 2 * len(boxes)
     clocks = await pc.read(PVR_CLOCKS)
-    assert 400_000 < clocks < 2_000_000, clocks
+    assert 300_000 < clocks < 2_000_000, clocks
     dut._log.info(f"a frame of two rectangles with the display on: {clocks} clocks")
     assert not await pc.read(FB_STATUS) & 1, "a display line arrived too late while the frame was drawn"
     no_model_errors(dut)

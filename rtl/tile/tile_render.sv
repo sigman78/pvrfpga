@@ -14,6 +14,11 @@
 //   Pass 2C  (here)        that memory to the framebuffer, a row of 32 words
 //                          at a time
 //
+// The three passes are at three tiles at once: Pass 2A at the tile after the
+// one Pass 2B shades (two sets of depth and tag memories, and Pass 2B's own
+// copy of positions and triangles), Pass 2C at the one before (two memories
+// of colours).
+//
 // What is drawn is sim/ref_model/ (`pvr_ref`); sim/verilator/tb_render.cpp
 // holds this to it, frame for frame.
 //
@@ -35,7 +40,8 @@
 //   20  FOG_TABLE   write only: [13:8] an entry, [7:0] the amount of fog there
 //   24  CLOCKS      read only, of the last frame: clocks it took,
 //   28  LOAD_CLOCKS   of them the load,
-//   2C  TILE_CLOCKS   and the longest tile
+//   2C  TILE_CLOCKS   and the longest tile (from the tile before leaving
+//                     Pass 2B to its own leaving)
 //   30  PASSED      read only, since reset: list entries passed over because
 //                   they name no triangle of the frame
 //   34  QUADS       read only, since reset: quads visited by Pass 2A,
@@ -166,12 +172,21 @@ module tile_render #(
     end
 
     // ---- the frame ------------------------------------------------------------------
-    typedef enum logic [3:0] {S_IDLE, S_LOAD, S_COUNT, S_HERE, S_STOP, S_LIST, S_HSR, S_HSR_WAIT, S_SHADE, S_SHADE_WAIT, S_FLUSH, S_NEXT, S_LAST} state_t;
+    typedef enum logic [1:0] {S_IDLE, S_LOAD, S_TILES} state_t;
     state_t state;
+    // Pass 2A's tiles, one after the other: where the tile's list is, the
+    // pass, and then the wait until Pass 2B takes the tile.
+    typedef enum logic [2:0] {A_IDLE, A_COUNT, A_HERE, A_STOP, A_LIST, A_HSR, A_WAIT, A_READY} a_state_t;
+    a_state_t a_state;
+    // Pass 2B's: the wait for a tile from Pass 2A, the pass, its colours to Pass 2C.
+    typedef enum logic [2:0] {B_IDLE, B_TAKE, B_WAIT, B_FLUSH, B_NEXT, B_LAST} b_state_t;
+    b_state_t b_state;
 
-    logic [4:0] tx;
-    logic [3:0] ty;
+    logic [4:0] tx, b_tx;          // Pass 2A's tile, and Pass 2B's
+    logic [3:0] ty, b_ty;
     logic [8:0] tile;
+    logic       set;               // the set of depth and tag memories Pass 2A fills
+    logic       b_last;            // Pass 2B's tile is the frame's last
 
     logic load_start, load_busy;
     logic hsr_start, hsr_busy;
@@ -210,16 +225,17 @@ module tile_render #(
     logic [12:0]        list_q;
     logic [11:0]        tri_raddr, pos_raddr;
     logic [43:0]        tri_q;
-    logic [47:0]        pos_q;
+    logic [43:0]        pos_q;
     logic [95:0]        att_q;
     logic [7:0]         mat_raddr, look_raddr;
     logic [3:0]         mat_q;
     logic [63:0]        look_q;
-    // Triangles and positions are read by Pass 2A's set-up or by Pass 2B's, whichever pass it is.
-    logic [11:0]        hsr_tri_raddr, hsr_pos_raddr, sh_tri_raddr, sh_vtx_raddr;
+    // Pass 2B's own copies of the triangles and of a vertex's place.
+    logic [11:0]        sh_tri_raddr, sh_vtx_raddr;
+    logic [43:0]        sh_tri_q;
+    logic [31:0]        sh_pos_q;
 
     wire in_load  = (state == S_LOAD);
-    wire in_shade = (state == S_SHADE || state == S_SHADE_WAIT);
 
     tile_load #(.AW(AW), .LIST_AW(LIST_AW)) u_load (
         .clk, .rst,
@@ -227,7 +243,8 @@ module tile_render #(
         .busy      (load_busy),
         .frame_base(frame_base),
         .triangles (triangles),
-        .pos_raddr, .pos_q, .att_raddr(sh_vtx_raddr), .att_q, .tri_raddr, .tri_q, .mat_raddr, .mat_q,
+        .pos_raddr, .pos_q, .att_raddr(sh_vtx_raddr), .att_q, .att_pos_q(sh_pos_q),
+        .tri_raddr, .tri_q, .tri2_raddr(sh_tri_raddr), .tri2_q(sh_tri_q), .mat_raddr, .mat_q,
         .look_raddr, .look_q, .off_raddr, .off_q, .list_raddr, .list_q,
         .req_valid (load_req_valid),
         .req_ready (mux_ready && in_load),
@@ -238,7 +255,7 @@ module tile_render #(
 
     // A tile's list is from its offset to the next tile's; neither is taken
     // beyond the entries there are, nor the end before the start.
-    assign off_raddr = (state == S_HERE) ? tile + 9'd1 : tile;
+    assign off_raddr = (a_state == A_HERE) ? tile + 9'd1 : tile;
     // (The memory's word goes into a register before anything is done with it.)
     logic [15:0]     off_r;
     wire [LIST_AW:0] off_c = (off_r > 16'd1 << LIST_AW) ? (LIST_AW + 1)'(1) << LIST_AW : off_r[LIST_AW:0];
@@ -252,21 +269,15 @@ module tile_render #(
         .clk, .rst,
         .start    (hsr_start),
         .busy     (hsr_busy),
-        .tx, .ty,
+        .tx, .ty, .set,
         .first, .stop,
         .triangles(triangles),
         .rd_x, .rd_y, .rd_tag, .rd_depth,
         .quads    (quads),
         .passed   (passed),
-        .list_raddr, .list_q, .tri_raddr(hsr_tri_raddr), .tri_q, .pos_raddr(hsr_pos_raddr), .pos_q(pos_q[43:0]),
+        .list_raddr, .list_q, .tri_raddr, .tri_q, .pos_raddr, .pos_q,
         .mat_raddr, .mat_q
     );
-
-    // (Which pass it is, in a register of its own next to the choice.)
-    logic shading;
-    always_ff @(posedge clk) shading <= in_shade && !rst;
-    assign tri_raddr = shading ? sh_tri_raddr : hsr_tri_raddr;
-    assign pos_raddr = shading ? sh_vtx_raddr : hsr_pos_raddr;
 
     // ---- Pass 2B --------------------------------------------------------------------
     logic               px_valid, px_ready;
@@ -284,12 +295,12 @@ module tile_render #(
         .clk, .rst,
         .start     (sh_start),
         .busy      (sh_busy),
-        .tx, .ty,
+        .tx(b_tx), .ty(b_ty),
         .background(background),
         .forget    (go),
         .fetches   (records),
         .rd_x, .rd_y, .rd_tag, .rd_depth,
-        .tri_raddr(sh_tri_raddr), .tri_q, .vtx_raddr(sh_vtx_raddr), .pos_q, .att_q, .look_raddr, .look_q,
+        .tri_raddr(sh_tri_raddr), .tri_q(sh_tri_q), .vtx_raddr(sh_vtx_raddr), .pos_q(sh_pos_q), .att_q, .look_raddr, .look_q,
         .px_valid, .px_ready, .px_id, .px_x, .px_y, .px_depth, .px_rgb, .px_s, .px_t, .px_q, .px_lod,
         .px_texture, .px_filter, .px_mip, .px_trilinear, .px_fog, .px_dither, .px_tex_base, .px_tex_nu, .px_tex_nv,
         .px_tex_levels
@@ -375,7 +386,7 @@ module tile_render #(
     logic [15:0] colour_q;
     logic [15:0] colour_1;
     logic        fill_half;        // the half Pass 2B fills
-    logic        fl_start;         // one clock: flush the half just filled, the tile at tx, ty
+    logic        fl_start;         // one clock: flush the half just filled, the tile at b_tx, b_ty
     logic        fl_run, fl_half;
     // The last tile across and down: of the screen, or of the render target.
     // (In registers: they change only between frames.)
@@ -431,8 +442,8 @@ module tile_render #(
         if (fl_start) begin
             fl_run  <= 1'b1;
             fl_half <= fill_half;
-            fl_tx   <= tx;
-            fl_ty   <= ty;
+            fl_tx   <= b_tx;
+            fl_ty   <= b_ty;
             fl_next <= 11'd0;
         end
         if (rst) begin
@@ -478,6 +489,11 @@ module tile_render #(
     end
 
     // ---- the sequence -----------------------------------------------------------------
+    // Pass 2A has a tile ready and Pass 2B is done with the one before: the
+    // tile changes hands, and so do the two sets of memories.
+    wire hand_over = (a_state == A_READY) && (b_state == B_TAKE);
+    wire a_at_last = (tx == last_tx) && (ty == last_ty);
+
     always_ff @(posedge clk) begin
         load_start <= 1'b0;
         hsr_start  <= 1'b0;
@@ -501,78 +517,104 @@ module tile_render #(
             S_LOAD: begin
                 if (!load_start && !load_busy) begin
                     load_clocks <= frame_timer;
+                    tile_timer  <= 32'd0;
                     tx         <= 5'd0;
                     ty         <= 4'd0;
                     tile       <= 9'd0;
-                    state      <= S_COUNT;
+                    a_state    <= A_COUNT;
+                    b_state    <= B_TAKE;
+                    state      <= S_TILES;
                 end
             end
-            S_COUNT: begin                 // where the tile's list starts is asked for
-                tile_timer <= 32'd0;
-                state      <= S_HERE;
+            default: ;
+        endcase
+
+        unique case (a_state)
+            A_IDLE:  ;
+            A_COUNT: a_state <= A_HERE;    // where the tile's list starts is asked for
+            A_HERE: begin                  // here it is; and where the next tile's starts
+                off_r   <= off_q;
+                a_state <= A_STOP;
             end
-            S_HERE: begin                  // here it is; and where the next tile's starts
-                off_r <= off_q;
-                state <= S_STOP;
+            A_STOP: begin
+                off_r   <= off_q;
+                first   <= off_c;
+                a_state <= A_LIST;
             end
-            S_STOP: begin
-                off_r <= off_q;
-                first <= off_c;
-                state <= S_LIST;
+            A_LIST: begin
+                stop    <= (off_c < first) ? first : off_c;
+                a_state <= A_HSR;
             end
-            S_LIST: begin
-                stop  <= (off_c < first) ? first : off_c;
-                state <= S_HSR;
-            end
-            S_HSR: begin
+            A_HSR: begin
                 hsr_start <= 1'b1;
-                state     <= S_HSR_WAIT;
+                a_state   <= A_WAIT;
             end
-            S_HSR_WAIT: begin
-                if (!hsr_start && !hsr_busy) state <= S_SHADE;
+            A_WAIT: begin
+                if (!hsr_start && !hsr_busy) a_state <= A_READY;
             end
-            S_SHADE: begin
-                sh_start <= 1'b1;
-                written  <= 11'd0;
-                state    <= S_SHADE_WAIT;
+            A_READY: begin
+                if (hand_over) begin
+                    set <= !set;
+                    if (tx != last_tx) begin
+                        tx      <= tx + 5'd1;
+                        tile    <= tile + 9'd1;
+                        a_state <= A_COUNT;
+                    end else if (ty != last_ty) begin
+                        tx      <= 5'd0;
+                        tile    <= tile + 9'd20 - 9'(last_tx);   // the lists are 20 tiles a row, whatever is drawn
+                        ty      <= ty + 4'd1;
+                        a_state <= A_COUNT;
+                    end else begin
+                        a_state <= A_IDLE;
+                    end
+                end
             end
-            S_SHADE_WAIT: begin
-                if (!sh_start && !sh_busy && !pipe_busy && written[10]) state <= S_FLUSH;
+            default: a_state <= A_IDLE;
+        endcase
+
+        unique case (b_state)
+            B_IDLE: ;
+            B_TAKE: begin
+                if (hand_over) begin
+                    sh_start <= 1'b1;
+                    written  <= 11'd0;
+                    b_tx     <= tx;
+                    b_ty     <= ty;
+                    b_last   <= a_at_last;
+                    b_state  <= B_WAIT;
+                end
             end
-            S_FLUSH: begin                 // the tile before has been written: this one's turn
+            B_WAIT: begin
+                if (!sh_start && !sh_busy && !pipe_busy && written[10]) b_state <= B_FLUSH;
+            end
+            B_FLUSH: begin                 // the tile before has been written: this one's turn
                 if (!flushing) begin
                     fl_start <= 1'b1;
-                    state    <= S_NEXT;
+                    b_state  <= B_NEXT;
                 end
             end
-            S_NEXT: begin
-                fill_half <= !fill_half;
+            B_NEXT: begin
+                fill_half  <= !fill_half;
+                tile_timer <= 32'd0;
                 if (tile_timer > tile_clocks)    tile_clocks <= tile_timer;
                 if (tile_timer > 32'(BUDGET))    over <= over + 32'd1;
-                if (tx != last_tx) begin
-                    tx    <= tx + 5'd1;
-                    tile  <= tile + 9'd1;
-                    state <= S_COUNT;
-                end else if (ty != last_ty) begin
-                    tx    <= 5'd0;
-                    tile  <= tile + 9'd20 - 9'(last_tx);   // the lists are 20 tiles a row, whatever is drawn
-                    ty    <= ty + 4'd1;
-                    state <= S_COUNT;
-                end else begin
-                    state  <= S_LAST;
-                end
+                b_state <= b_last ? B_LAST : B_TAKE;
             end
-            S_LAST: begin                  // the last tile's colours on their way
+            B_LAST: begin                  // the last tile's colours on their way
                 if (!flushing) begin
-                    clocks <= frame_timer;
-                    state  <= S_IDLE;
+                    clocks  <= frame_timer;
+                    b_state <= B_IDLE;
+                    state   <= S_IDLE;
                 end
             end
-            default: state <= S_IDLE;
+            default: b_state <= B_IDLE;
         endcase
 
         if (rst) begin
             state   <= S_IDLE;
+            a_state <= A_IDLE;
+            b_state <= B_IDLE;
+            set     <= 1'b0;
             fill_half <= 1'b0;
             clocks  <= 32'd0;
             written <= 11'd0;
@@ -583,6 +625,10 @@ module tile_render #(
     always_ff @(posedge clk) begin
         if (!rst) assert (!(state == S_IDLE && (req_valid || flushing)))
             else $error("tile_render: done, with a word still to be written");
+        // Pass 2B reads tags only out of a set that Pass 2A is not filling: it
+        // takes a tile only when it is done with the one before.
+        if (!rst) assert (!(hand_over && (sh_busy || hsr_busy)))
+            else $error("tile_render: a tile changes hands while a pass is at work");
     end
 `endif
 endmodule

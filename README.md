@@ -11,7 +11,9 @@ render to texture. Its frames equal the C++ reference model's in every pixel, in
 simulation and on the board; the sibling's demo plays at 640x480, 59.5 frames a second.
 Since 2026-12-21 a frame arrives as vertices, triangles and tile lists, and the board sets
 every triangle up itself (`docs/submission.md`): geometry, checked in simulation and on the
-board, and shading, both checked in simulation and on the board. The board
+board, and shading, both checked in simulation and on the board; the hidden-surface pass
+works a tile ahead of the shading. A scene of 2,053 textured triangles draws at 107 frames
+a second with the display on, one of 4,050 small ones at 141. The board
 frame (host link, SDRAM, DVI) and the per-pixel arithmetic come from the sibling project
 [fpga3d](https://github.com/sigman78/fpga3d), which the docs call `../vgafpga`. Not there
 yet: translucent triangles, 100 MHz.
@@ -44,6 +46,7 @@ python sw/host/hostlink.py test          # exercise the link
 python sw/host/hostlink.py bist          # in-FPGA self-test of all 32 MB
 python sw/host/hostlink.py fb pattern    # test image in the 640x480 framebuffer
 python sw/host/hostlink.py fb image cat.png
+python sw/host/hostlink.py fb fill --colour 0x204080   # one colour, drawn by the renderer
 python sw/host/hostlink.py fb off        # back to the built-in test pattern
 
 build/ref/pvr_ref export town -o build/town.scene    # a scene from the reference model (make ref)

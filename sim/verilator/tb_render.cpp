@@ -73,8 +73,8 @@ struct Bench {
     // the way is held to `records`, word for word: an image can be right by a step that is wrong in its last bit.
     long setups = 0, wrong_setups = 0, shade_setups = 0, wrong_shade_setups = 0;
     // Where the clocks go: in Pass 2A, in Pass 2B, and of those with a pixel waiting for its triangle's set-up.
-    // (The numbers are tile_render's states S_HSR .. S_SHADE_WAIT.)
-    long hsr_clocks = 0, shade_clocks = 0, waiting_clocks = 0;
+    // (The numbers are tile_render's states A_HSR, A_WAIT, A_READY; B_WAIT, B_TAKE.)
+    long hsr_clocks = 0, shade_clocks = 0, waiting_clocks = 0, a_idle_clocks = 0, b_idle_clocks = 0;
     void draw(uint64_t limit, const std::vector<Record>& records) {
         auto* r = dut->rootp;
         tick();
@@ -93,9 +93,11 @@ struct Bench {
                     std::printf("\n");
                 }
             }
-            unsigned state = r->tb_render__DOT__u_render__DOT__state;
-            hsr_clocks += state == 6 || state == 7;
-            shade_clocks += state == 8 || state == 9;
+            unsigned a_state = r->tb_render__DOT__u_render__DOT__a_state, b_state = r->tb_render__DOT__u_render__DOT__b_state;
+            hsr_clocks += a_state == 5 || a_state == 6;
+            shade_clocks += b_state == 2;
+            a_idle_clocks += a_state == 7;
+            b_idle_clocks += b_state == 1;
             waiting_clocks += r->tb_render__DOT__u_render__DOT__u_shade__DOT__w_valid && !r->tb_render__DOT__u_render__DOT__u_shade__DOT__w_ok;
             if (r->tb_render__DOT__u_render__DOT__u_shade__DOT__su_done) {
                 size_t n = r->tb_render__DOT__u_render__DOT__u_shade__DOT__su_triangle;
@@ -241,13 +243,14 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     b.write(0x00, 3);   // draw, and forget the textures of the scene before
     long setups0 = b.setups, wrong0 = b.wrong_setups, shade0 = b.shade_setups;
     long hsr0 = b.hsr_clocks, shading0 = b.shade_clocks, waiting0 = b.waiting_clocks;
+    long a_idle0 = b.a_idle_clocks, b_idle0 = b.b_idle_clocks;
     b.draw(b.clock + 8'000'000, pb);
     if (b.dut->busy) {
         std::printf("%s: the frame did not finish\n", name.c_str());
         auto* r = b.dut->rootp;
         #define RN(x) unsigned(r->tb_render__DOT__u_render__DOT__##x)
         std::printf("  state %u tile %u; written %u; feeder: a %u t %u w %u ok %u r %u m %u s %u px %u ready %u fill %u todo %u span %u; pipe on the way %u; "
-                    "cache busy %u, asks %u; hsr busy %u\n", RN(state), RN(tile), RN(written), RN(u_shade__DOT__a_valid),
+                    "cache busy %u, asks %u; hsr busy %u\n", RN(a_state) * 10 + RN(b_state), RN(tile), RN(written), RN(u_shade__DOT__a_valid),
                     RN(u_shade__DOT__t_valid), RN(u_shade__DOT__w_valid), RN(u_shade__DOT__w_ok), RN(u_shade__DOT__r_valid),
                     RN(u_shade__DOT__m_valid), RN(u_shade__DOT__s_valid), RN(px_valid), RN(px_ready), RN(u_shade__DOT__fill),
                     RN(u_shade__DOT__todo), RN(u_shade__DOT__span), RN(u_pipe__DOT__on_the_way),
@@ -309,8 +312,9 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
                 (unsigned long long)stats.hsr.quads, fetched, (unsigned long long)stats.shade.hw_fetches, blocks, dropped, passed_over);
     std::printf("  triangles set up %ld for Pass 2A, %ld for Pass 2B; %ld not as the model has them\n", b.setups - setups0,
                 b.shade_setups - shade0, b.wrong_setups - wrong0);
-    std::printf("  Pass 2A %ld clocks, Pass 2B %ld, of them %ld with a pixel waiting for a set-up\n", b.hsr_clocks - hsr0,
-                b.shade_clocks - shading0, b.waiting_clocks - waiting0);
+    std::printf("  Pass 2A %ld clocks and %ld waiting for Pass 2B to take its tile; Pass 2B %ld, of them %ld with a pixel waiting "
+                "for a set-up, and %ld waiting for a tile\n", b.hsr_clocks - hsr0, b.a_idle_clocks - a_idle0,
+                b.shade_clocks - shading0, b.waiting_clocks - waiting0, b.b_idle_clocks - b_idle0);
     std::fflush(stdout);
     if (!world.before.empty())
         std::printf("  before it %zu passes into textures: %llu clocks; %s\n", world.before.size(), (unsigned long long)pass_clocks,
