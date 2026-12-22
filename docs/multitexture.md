@@ -218,8 +218,15 @@ registers, but nobody needs it yet: the placement carries the cache and the addr
 - **The notes are simpler, not doubled.** Of a set's two blocks the one goes that was not *filled* last, one bit a set, in place of the one not *used* last. 2 to 3% more blocks in `halls` and `street`,
   none in the other scenes; 0.24% more clocks in `halls`.
 - Checks: 46 frames and 8 of `halls` the model's images and blocks (with the second lookup idle); proof; the unit test with eight words, also at the design's size; 11 of 11 deliberate faults stopped, one only after the test ran at that size.
-- **Not shown:** a second filter (Fable's estimate for all of the first step was 3,500 LUT4, of which 465 are here), and any gain in clocks. The estimates in the table above were made with the
-  second visit for every trilinear pixel, before half of them went (`hist/2026-12-22-second-level.md`): what is left to gain for trilinear alone is less than it says.
+- **Not shown:** a second filter (Fable's estimate for all of the first step was 3,500 LUT4, of which 465 are here), and any gain in clocks.
+
+What there would be to gain, `halls`, clocks. "Now" is measured on 338bfa1, the rest is Fable's estimate, made before the cache had two lookups:
+
+| | now | both MIP levels in one clock | both textures in one clock as well |
+| --- | --- | --- | --- |
+| trilinear, no light maps | 586,844 | about 459,000 (-22%) | the same |
+| trilinear, light maps | 916,470, second pass | about 753,000 (-18%), both at each pixel | about 637,000 (-30%) |
+| bilinear, light maps | 764,056, second pass | the same | about 473,000 (-38%) |
 
 ## What is proposed
 
