@@ -188,9 +188,9 @@ std::vector<Record> scene_decals(unsigned seed, World&) {
     return pb;
 }
 
-// What decides a pixel's MIP level: 24 strips that go away from the eye, from texels larger than a pixel to texels far
+// What decides a pixel's MIP level: 36 strips that go away from the eye, from texels larger than a pixel to texels far
 // smaller. Across: square textures, wide ones and tall ones, each with MIP levels and without. Down: the nearest level or two of them, with
-// the material's MIP switch on and off. (A texture without levels may have the switch on: it is drawn from what it has.)
+// the material's MIP switch on and off; then a level named, 0 to 5 from left to right, which is the one from the near end to the far end. (A texture without levels may have the switch on: it is drawn from what it has.)
 std::vector<Record> scene_levels(unsigned, World& world) {
     auto paint = [](int u, int v) {
         bool check = ((u >> 2) ^ (v >> 2)) & 1;
@@ -200,11 +200,12 @@ std::vector<Record> scene_levels(unsigned, World& world) {
     for (bool levels : {true, false})
         for (auto [nu, nv] : {std::pair{6, 6}, std::pair{6, 3}, std::pair{3, 6}}) kinds.push_back(add_texture(world, nu, nv, levels, paint));
     std::vector<Record> pb;
-    for (int row = 0; row < 4; row++) {
+    for (int row = 0; row < 6; row++) {
         for (int k = 0; k < 6; k++) {
             Material m;
-            m.texture = true, m.tex = kinds[size_t(k)], m.mip = row < 2, m.trilinear = row & 1, m.filter = true;
-            double x = 6 + 106 * k, y = 6 + 119 * row, w = 98, h = 111, far = 12;
+            m.texture = true, m.tex = kinds[size_t(k)], m.mip = row < 2 || row > 3, m.trilinear = row & 1, m.filter = true;
+            if (row > 3) m.level = k, m.tex = kinds[size_t(row == 4 ? 0 : k % 3)];
+            double x = 6 + 106 * k, y = 5 + 79 * row, w = 98, h = 74, far = 12;
             auto at = [&](double cx, double cy, double z, double u, double v, double away) {
                 return Vertex{x + cx * w, y + cy * h, z, 255, 255, 255, u, v, away};
             };

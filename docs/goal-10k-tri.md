@@ -466,3 +466,4 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
 - 2026-12-22: User: note the MIP defects and what could be faster. From Codex's review of dual texturing: 19 to 21 above, and the named level with perspective (TEX-13 of `gpu-spec.md`).
   19 is the largest saving known for trilinear frames, with or without a second texture. Fable's review, the same day, found 19 as well, and 22 and 23.
 - 2026-12-22: Idea 19 is built (`hist/2026-12-22-second-level.md`): the second MIP level only where it counts. Trilinear `halls` 14 to 19% fewer clocks, `demo` 25%, `town` 15%.
+- 2026-12-22: A named MIP level was two levels too small in every indexed frame; put right (`hist/2026-12-22-named-level.md`). `live` draws the right levels now, in the same time.

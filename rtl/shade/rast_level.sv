@@ -11,7 +11,7 @@
 //
 //   clock 1       n
 //   clock 2       the 5 bits below Q's first 1
-//   clock 3       32 * n less those
+//   clock 3       32 * n less those; or 0, if the material names the level and the distance has no say
 //   clock 4       plus `lod_base`; behind that register the whole levels of it, but at least 0 and at most `last_level`
 //
 // `frac` is how far the pixel is from its own level towards the next, the
@@ -28,6 +28,7 @@ module rast_level (
 
     input  logic [31:0] q,          // not signed; 0 is taken as 1
     input  logic [15:0] lod_base,   // signed, sixteenths of a level: the level where Q is 2**31
+    input  logic        named,      // `lod_base` is the level, sixteen times, whatever Q is
     input  logic [3:0]  last_level, // the last level there is; 0: there are no further MIP levels
     input  logic        trilinear,  // the pixel wants a blend of two levels
 
@@ -50,18 +51,20 @@ module rast_level (
     logic [15:0] base_1, base_2, base_3;
     logic [3:0]  last_1, last_2, last_3, last_4;
     logic        tri_1, tri_2, tri_3, tri_4;
+    logic        named_1, named_2;
 
     always_ff @(posedge clk) begin
         n_1     <= zeros;
         q_1     <= q;
         n_2     <= n_1;
         below_2 <= q_shifted[30:26];
-        far_3   <= $signed({1'b0, n_2, 5'd0}) - $signed({6'd0, below_2});
+        far_3   <= named_2 ? 11'sd0 : $signed({1'b0, n_2, 5'd0}) - $signed({6'd0, below_2});
         lod_4   <= $signed({base_3[15], base_3}) + 17'(far_3);
 
         {base_3, base_2, base_1}         <= {base_2, base_1, lod_base};
         {last_4, last_3, last_2, last_1} <= {last_3, last_2, last_1, last_level};
         {tri_4, tri_3, tri_2, tri_1}     <= {tri_3, tri_2, tri_1, trilinear};
+        {named_2, named_1}               <= {named_1, named};
     end
 
     wire below0 = lod_4[16];
@@ -82,7 +85,7 @@ module rast_level (
     /* verilator lint_off UNUSEDSIGNAL */
     wire [31:0]        f_up  = q << f_n;
     /* verilator lint_on UNUSEDSIGNAL */
-    wire signed [17:0] f_lod = 18'($signed(lod_base)) + 18'(32 * int'(f_n)) - 18'(f_up[30:26]);
+    wire signed [17:0] f_lod = 18'($signed(lod_base)) + (named ? 18'd0 : 18'(32 * int'(f_n)) - 18'(f_up[30:26]));
     wire signed [17:0] f_whole = f_lod >>> 4;
 
     logic [3:0] f_level [4], f_frac [4], f_last [4];
@@ -106,6 +109,8 @@ module rast_level (
             assert (level == f_level[3] && frac == f_frac[3] && two == f_two[3]);
             assert (level <= f_last[3] && (!two || level < f_last[3]));
             cover (two && level == 4'd7);
+            if ($past(named, 4) && !$past(lod_base[15], 4) && $past(lod_base[15:4], 4) < 12'(f_last[3]))
+                assert (level == $past(lod_base[7:4], 4));
             cover (!two && tri_4 && level == 4'd3 && last_4 == 4'd8);
         end
     end

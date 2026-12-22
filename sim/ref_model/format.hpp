@@ -85,6 +85,7 @@
 //          [24:23], [26:25] beyond the texture's sides, across and down
 //               (0 it repeats, 1 its edge goes on, 2 it is mirrored)
 //          [28:27] what a texel's word is: 0 RGB565, 1 ARGB1555, 2 ARGB4444
+//          [29] the MIP level is named: [15:0] is it, times 16, whatever the distance
 //   19     [23:0] the texture's address  [27:24], [31:28] logarithms of its
 //          width and height
 //   20     for a triangle in a translucent list: [1:0] how it goes over what is there
@@ -177,6 +178,7 @@ struct Record {
 
     static constexpr int PLANES = 6;   // of the shading record: red, green, blue, S, T, Q
     uint16_t lod_base() const { return uint16_t(shade[18]); }
+    bool named_level() const { return shade[18] >> 29 & 1; }
     bool textured() const { return shade[18] >> 16 & 1; }
     bool filtered() const { return shade[18] >> 17 & 1; }
     bool mip() const { return shade[18] >> 18 & 1; }

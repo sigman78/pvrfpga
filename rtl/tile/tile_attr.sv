@@ -468,7 +468,7 @@ module tile_attr (
     // The record as Pass 2B reads it (sim/ref_model/format.hpp, fields 0 to 20).
     always_comb begin
         for (int i = 0; i < 6; i++) record[96 * i +: 96] = plane[i];
-        record[32 * 18 +: 32] = textured ? {3'd0, look[69:64], look[8], look[5], look[4], look[3], look[2], look[1], 1'b1, lod}
+        record[32 * 18 +: 32] = textured ? {2'd0, named, look[69:64], look[8], look[5], look[4], look[3], look[2], look[1], 1'b1, lod}
                                          : {10'd0, look[5], look[4], 20'd0};
         record[32 * 19 +: 32] = textured ? look[63:32] : 32'd0;
         record[32 * 20 +: 24] = {look[87:72], 2'd0, look[88], look[7], look[12], look[6], look[71:70]};

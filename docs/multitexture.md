@@ -174,7 +174,7 @@ unless they say otherwise. Nothing here is decided.
 
 - **A second pass can light a pixel twice.** Where two surfaces meet at equal depth, EQUAL lets the light maps of both through, and both multiply. 0 to 99 pixels a view of `halls` (Codex; not checked). It is what
   EQUAL says, so a limit of the second pass and not a fault of the hardware; both at each pixel does not have it.
-- A material's named MIP level is not kept with perspective (TEX-13 of `gpu-spec.md`; seen in the code). Light maps have no levels, so they are not touched.
+- A material's named MIP level was not kept (TEX-13 of `gpu-spec.md`). Put right in the design as it is (`hist/2026-12-22-named-level.md`), not in the prototype. Light maps have no levels, so they were not touched.
 - The prototype and the design work out a MIP word for a first texture without levels (idea 20 of `goal-10k-tri.md`).
 
 **What could be faster**

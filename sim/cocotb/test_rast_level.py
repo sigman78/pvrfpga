@@ -39,14 +39,15 @@ async def levels(dut):
         return (16 * level - rm.mip_lod(q, 0) + rng.choice([-1, 0, 0, 1, rng.randint(-20, 20)])) & 0xFFFF, last
 
     qs = [0, 1, 2, 3, M32, 1 << 31, (1 << 31) - 1, rm.Q_ONE, 0xFC000000, 0x83FFFFFF, 0x84000000] * 30
-    qs += [rng.getrandbits(rng.randint(1, 32)) for _ in range(30000)]
+    qs += [rng.getrandbits(rng.randint(1, 32)) for _ in range(40000)]
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     on_the_way = deque()
     seen, fractions, twos, on_a_level = set(), set(), 0, 0
     for q in qs + [0] * LATENCY:
         await FallingEdge(dut.clk)
         if len(on_the_way) == LATENCY:
-            q_was, base, last, trilinear = on_the_way.popleft()
+            q_was, base, last, trilinear, named = on_the_way.popleft()
+            q_was = 1 << 31 if named else q_was        # the level is `base` alone
             own, after, frac = rm.mip_levels(q_was, base, last)
             got = int(dut.level.value), int(dut.frac.value), int(dut.two.value)
             assert own == rm.mip_level(q_was, base, last)
@@ -59,7 +60,8 @@ async def levels(dut):
         base, last = near_a_border(q)
         dut.q.value, dut.lod_base.value, dut.last_level.value = q, base, last
         dut.trilinear.value = trilinear = rng.getrandbits(1)
-        on_the_way.append((q, base, last, trilinear))
+        dut.named.value = named = int(rng.random() < 0.2)
+        on_the_way.append((q, base, last, trilinear, named))
     assert seen >= set(range(11)) | {15} and fractions == set(range(16)) and twos > 3000 and on_a_level > 1000
 
 

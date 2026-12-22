@@ -101,6 +101,10 @@ Draw each frame in a run of its own, or the frames before it shift the counts.
 **15. Count in the model before building.** The two-way cache, the walk by blocks (five forms of it) and both textures at each pixel were counted first. It said beforehand
 where there is nothing to gain: a depth per block does nothing for `mesh`, and one visit for two textures needs the second way first.
 
+**16. Say once what the picture means.** Hardware held to a model finds every difference, and no mistake that both make. One small test of the meaning does: a texture whose levels
+have a colour each, and the question which colour comes out. It took twenty lines and showed that a named MIP level had been two levels off
+in every frame since the PC's format changed, on the board too (`hist/2026-12-22-named-level.md`).
+
 ## What looked good and was not
 
 - **Judging by one seed, or by the count that pass.** Edits that change no logic move the slow path. 16 seeds, and the row of the register that was changed.

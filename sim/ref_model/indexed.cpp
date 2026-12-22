@@ -300,7 +300,7 @@ std::optional<Record> board_setup(const IndexedFrame& frame, size_t n, IndexedSt
         }
         mode |= uint32_t(base) & 0xFFFF;
         mode |= 1u << 16 | uint32_t(m.filter) << 17 | uint32_t(m.mip) << 18 | uint32_t(m.trilinear) << 19 |
-                uint32_t(m.tex_levels) << 22 | uint32_t(m.wrap_u) << 23 | uint32_t(m.wrap_v) << 25 | uint32_t(m.tex_format) << 27;
+                uint32_t(m.tex_levels) << 22 | uint32_t(m.wrap_u) << 23 | uint32_t(m.wrap_v) << 25 | uint32_t(m.tex_format) << 27 | uint32_t(m.named_level) << 29;
         r.shade[19] = (m.tex_base & 0xFFFFFF) | uint32_t(m.tex_nu) << 24 | uint32_t(m.tex_nv) << 28;
     }
     r.shade[18] = mode;

@@ -760,6 +760,36 @@ void test_modes() {
     std::printf("modes: %ld places beyond a texture's sides by OpenGL's definitions, 3000 biased triangles, the panels and posters\n", looked);
 }
 
+// A material that names a MIP level gets that level's texels at every distance, with perspective and without, trilinear or not.
+void test_named_level() {
+    World world;
+    Texture tex = add_texture(world, 6, 6, true, [](int, int) { return uint16_t(0); });
+    for (int level = 0; level <= 6; level++)       // each level one colour of its own
+        for (int v = 0; v < 64; v++)
+            for (int u = 0; u < 64; u++) world.mem[texels_around(tex, false, u << 4, v << 4, level).addr[0]] = uint16_t(level << 11);
+    int looked = 0;
+    for (double away : {1.0, 1.5, 4.0, 30.0}) {
+        for (int level = 0; level <= 6; level++) {
+            for (bool trilinear : {false, true}) {
+                Material m;
+                m.texture = true, m.tex = tex, m.level = level, m.trilinear = trilinear, m.dither = false;
+                std::vector<Record> pb;
+                submit(pb, Vertex{0, 0, 0.5, 255, 255, 255, 0, 0, 1}, Vertex{200, 0, 0.5, 255, 255, 255, 40, 0, 1},
+                       Vertex{0, 200, 0.5, 255, 255, 255, 0, 900, away}, false, m);
+                const Record& r = pb.at(0);
+                for (int y = 2; y < 190; y += 17) {
+                    uint32_t value[Record::PLANES];
+                    for (int i = 0; i < Record::PLANES; i++) value[i] = r.shade[3 * i] + r.shade[3 * i + 1] * 4 + r.shade[3 * i + 2] * uint32_t(y);
+                    int got = to565(shade_colour(r, value, 0, false, world), 0, 0, false) >> 11;
+                    CHECK(got == level, "level %d named, %g times as far at the end, line %d: drawn from level %d", level, away, y, got);
+                    looked++;
+                }
+            }
+        }
+    }
+    std::printf("named level: %d pixels, each from the level its material names\n", looked);
+}
+
 // Translucent triangles: the blender against its formulas in floating point, the order things are drawn in, and that
 // each part of a material's word 6 is needed for the image of "glass".
 void test_glass() {
@@ -1153,6 +1183,7 @@ int run_tests(const std::string& golden) {
     test_passes();
     test_indexed();
     test_modes();
+    test_named_level();
     test_glass();
     test_texture_alpha();
     test_alpha_test();

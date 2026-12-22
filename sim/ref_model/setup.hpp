@@ -28,7 +28,7 @@ struct Material {
     bool trilinear = true;    // a blend of two of them
     double mip_bias = 0;      // 1: a level smaller (smoother), -1: a level larger (sharper)
     int level = -1;           // 0 and up: this level and no other, whatever the size on the screen
-                              // (for triangles without perspective: all three vertices at one distance)
+                              // and the distance
     int wrap_u = WRAP_REPEAT, wrap_v = WRAP_REPEAT;   // beyond the texture's sides
     bool fog = false;
     bool dither = true;
