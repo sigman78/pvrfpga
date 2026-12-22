@@ -2,7 +2,7 @@
 
 2026-12-21. The user: "i think you can made more features while i wire up". The first part of
 alpha, the largest functional gap in the specification: triangles that go over what is there,
-with one alpha a material. In the model and in the RTL; **not run on the board**.
+with one alpha a material. In the model, in the RTL and run on the board.
 
 ## What there is
 
@@ -89,7 +89,29 @@ The clock, 83.33 MHz needed, over seeds 1 to 8:
 Cutting the three paths did not by itself raise the worst seed: other paths took their place,
 and which one is worst is mostly the placement's luck.
 
+## On the board
+
+The placement of seed 7 (90.46 MHz), into SRAM. Link test and memory self-test pass; the
+renderer's `ID` reads 0x50560002. Each scene drawn three times and the last frame read back: the model's image at
+every pixel, with the model's quads and shading set-ups, no list entry passed over. First frame of each:
+
+| scene | clocks | a second |
+|---|---|---|
+| `glass`, seed 1 | 951,398 | 87.6 |
+| `glass`, seed 2 | 954,484 | 87.3 |
+| `decals` | 651,021 | 128.0 |
+| `wraps` | 543,001 | 153.5 |
+| `town` | 770,188 | 108.2 |
+| `looks` | 670,890 | 124.2 |
+| `switches` | 748,652 | 111.3 |
+| `large` | 662,974 | 125.7 |
+
+`demo`, 600 frames there and back: 59.5 a second with the display, 7.0 ms of drawing a frame, no
+frame with other counts than the model's, first and last frame the model's image.
+
+Not run there: `odd`, so the passing over of an opaque entry behind a translucent one is checked
+in simulation only.
+
 ## Left
 
-- The run on the board; until then the specification's rows are `PLAN`.
 - Alpha in textures, the alpha test, alpha at the vertices.
