@@ -66,7 +66,7 @@ coverage -> depth test -> [visible triangle per pixel] -> colour and S,T,Q plane
 | LIM-15 | Texture units | 1 | `OK` |
 | LIM-16 | Sub-pixel bits | 4 | `OK` |
 | LIM-17 | Depth bits | 16 | `OK` |
-| LIM-18 | Texture cache | 512 blocks of 64 texels | `OK` |
+| LIM-18 | Texture cache | 512 blocks of 64 texels: 256 sets of two, by the lowest 8 bits of the block's number. Of a set's two the one not used last is pushed out | `OK` in simulation; on the board one block in each of 512 sets |
 | LIM-19 | System clock | 83.33 MHz; 8 of 8 placements meet it (87 to 94 MHz) | `OK` |
 | LIM-20 | 100 MHz | worst placement is 87 MHz | `?` |
 

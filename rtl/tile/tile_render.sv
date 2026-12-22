@@ -71,7 +71,7 @@ module tile_render #(
     parameter int unsigned AW          = 24,
     parameter int unsigned LIST_AW     = 14,     // the tiles' lists have 2**LIST_AW entries in all
     parameter int unsigned STRIDE_BITS = 10,     // the image's lines are 2**STRIDE_BITS words apart
-    parameter int unsigned CACHE_SETS  = 9,      // the texture cache keeps 2**CACHE_SETS blocks of 64 words
+    parameter int unsigned CACHE_SETS  = 8,      // the texture cache keeps 2**CACHE_SETS times two blocks of 64 words
     parameter int unsigned BUDGET      = 5600    // clocks a tile at 60 frames a second
 ) (
     input  logic          clk,

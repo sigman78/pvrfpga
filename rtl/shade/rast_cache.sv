@@ -15,13 +15,22 @@
 // lookup asks each of the four for one word, and each of those may be in a
 // different block.
 //
-// Which blocks are there. The cache keeps 2**SETS blocks. A block can be in
-// one set only: the one numbered by the lowest SETS bits of its number.
-// What is kept with each set is the rest of the number of the block that
-// is in it (the "tag") and whether there is one at all. A lookup reads that
-// for each of its four words and compares. This is the simplest kind of
-// cache ("direct mapped"): two blocks whose numbers end in the same bits
-// cannot be kept at the same time, and each pushes the other out.
+// Which blocks are there. A block can be in one set only: the one numbered by
+// the lowest SETS bits of its number. A set has room for two blocks, its two
+// "ways", so two blocks whose numbers end in the same bits can both be kept; a third
+// pushes one of them out. What is kept with each way of a set is the rest of
+// the number of the block that is in it (the "tag") and whether there is
+// one at all. A lookup reads both ways' tags for each of its four words and
+// compares, and reads both ways' words, of which it then takes one.
+//
+// Which of the two goes: the one not used last. A lookup's four words can be
+// in four sets, so every quarter keeps notes of its own, a bit for each set:
+// the way in which its own last word from that set was. Only a lookup with
+// all it needs (lk_hit) counts as use. When a block is fetched, the notes of the
+// first quarter that misses it say where it goes, the other way, and all four
+// then note that way. An empty cache fills way 0 first.
+// (sim/ref_model/pipeline.hpp, TexCache, is the same rule in C++; the bench holds
+// every fetch to it.)
 //
 // A lookup takes three clocks, and one can start in every clock:
 //
@@ -29,8 +38,9 @@
 //       its block's number and its offset in the block. The tags and the
 //       words are read at the same time (rtl/shade/rast_texram.sv)
 //   1   the tags are there
-//   2   compared: are all the blocks that are needed in the cache?
-//   3   lk_hit, with the four words; or lk_miss.
+//   2   compared: are all the blocks that are needed in the cache, and in
+//       which way?
+//   3   lk_hit, with the four words, each from its way; or lk_miss.
 //
 // A miss: lk_miss is high for one clock, and `busy` from that clock on. The
 // lookup that missed, those started after it and the one offered in that
@@ -46,14 +56,14 @@
 // No lookups while `busy`. So nothing is ever read while it is written, and
 // a block that is half fetched is never seen.
 //
-// `flush`, one clock while not busy, empties the cache: every set is
+// `flush`, one clock while not busy and with no lookup on its way, empties the cache: every set is
 // marked as having no block, one per clock (`busy` meanwhile). The same
 // happens after reset. Whoever writes to a part of the memory that may be
 // in the cache has to do this, or the old words stay.
 module rast_cache #(
     parameter int unsigned AW    = 24,
     parameter int unsigned BLOCK = 6,     // a block is 2**BLOCK words; at least 3
-    parameter int unsigned SETS  = 9,     // 2**SETS blocks are kept; at least 2
+    parameter int unsigned SETS  = 8,     // 2**SETS sets of two blocks; at least 2
 
     localparam int unsigned BKW = AW - BLOCK,     // bits of a block's number
     localparam int unsigned WW  = BLOCK - 2       // bits of a word's offset in its quarter of a block
@@ -61,7 +71,7 @@ module rast_cache #(
     input  logic                clk,
     input  logic                rst,        // synchronous, active high
 
-    input  logic                flush,      // one clock, not while busy
+    input  logic                flush,      // one clock, not while busy, nor with a lookup on its way
     output logic                busy,
     output logic [31:0]         fetches,    // blocks fetched since the last flush
     output logic                fetched,    // one clock for each block that is fetched
@@ -90,10 +100,10 @@ module rast_cache #(
     // ---- what is written -------------------------------------------------------
     // Through registers: these come from one place and go to block RAMs all
     // over the chip.
-    logic            tag_we;
+    logic [1:0]      tag_we;        // for each way
     logic [SETS-1:0] tag_at;
     logic [TAGW:0]   tag_new;       // {there is a block, the rest of its number}
-    logic            word_we;
+    logic [1:0]      word_we;
     logic [1:0]      word_quarter;
     logic [DW-1:0]   word_at;
     logic [15:0]     word_new;
@@ -102,33 +112,43 @@ module rast_cache #(
     logic                v1, v2;
     logic [3:0]          need1, need2;
     logic [3:0][BKW-1:0] block1, block2;
-    logic [TAGW:0]       tag_ram [4];       // from the tag memories, late in the clock
-    logic [TAGW:0]       tag_q [4];         // and a clock later
-    logic [3:0]          there;             // for each quarter: its block is in the cache
+    logic [TAGW:0]       tag_ram [4][2];    // for each quarter and way: from the tag memories, late in the clock
+    logic [TAGW:0]       tag_q [4][2];      // and a clock later
+    logic [3:0][1:0]     found;             // for each quarter: the way its block is in
+    logic [3:0]          there;             // it is in one
+    logic [3:0]          way3;              // a clock later, with the words: it is the second
+    logic [15:0]         words [4][2];
 
     for (genvar b = 0; b < 4; b++) begin : g_quarter
-        ram_dual_clock #(.WIDTH(TAGW + 1), .DEPTH(2**SETS)) u_tags (
-            .wr_clk (clk),
-            .wr_en  (tag_we),
-            .wr_addr(tag_at),
-            .wr_data(tag_new),
-            .rd_clk (clk),
-            .rd_addr(lk_block[b][SETS-1:0]),
-            .rd_data(tag_ram[b])
-        );
+        for (genvar w = 0; w < 2; w++) begin : g_way
+            ram_dual_clock #(.WIDTH(TAGW + 1), .DEPTH(2**SETS)) u_tags (
+                .wr_clk (clk),
+                .wr_en  (tag_we[w]),
+                .wr_addr(tag_at),
+                .wr_data(tag_new),
+                .rd_clk (clk),
+                .rd_addr(lk_block[b][SETS-1:0]),
+                .rd_data(tag_ram[b][w])
+            );
 
-        rast_texram #(.WORDS(2**DW), .AW(DW)) u_words (
-            .clk    (clk),
-            .wr_en  (word_we && word_quarter == 2'(b)),
-            .wr_addr(word_at),
-            .wr_data(word_new),
-            .rd_addr({lk_block[b][SETS-1:0], lk_word[b]}),
-            .rd_data(lk_data[b])
-        );
+            rast_texram #(.WORDS(2**DW), .AW(DW)) u_words (
+                .clk    (clk),
+                .wr_en  (word_we[w] && word_quarter == 2'(b)),
+                .wr_addr(word_at),
+                .wr_data(word_new),
+                .rd_addr({lk_block[b][SETS-1:0], lk_word[b]}),
+                .rd_data(words[b][w])
+            );
 
-        always_ff @(posedge clk) tag_q[b] <= tag_ram[b];
+            always_ff @(posedge clk) tag_q[b][w] <= tag_ram[b][w];
 
-        assign there[b] = (tag_q[b] == {1'b1, block2[b][BKW-1:SETS]});
+            assign found[b][w] = (tag_q[b][w] == {1'b1, block2[b][BKW-1:SETS]});
+        end
+
+        always_ff @(posedge clk) way3[b] <= found[b][1];
+
+        assign there[b]   = (found[b] != 2'b00);
+        assign lk_data[b] = words[b][way3[b]];
     end
 
     wire [3:0] missing  = need2 & ~there;
@@ -136,9 +156,16 @@ module rast_cache #(
 
     // The first quarter whose block is missing.
     logic [BKW-1:0] wanted;
+    logic [1:0]     asker;
     always_comb begin
         wanted = block2[3];
-        for (int b = 2; b >= 0; b--) if (missing[b]) wanted = block2[b];
+        asker  = 2'd3;
+        for (int b = 2; b >= 0; b--) begin
+            if (missing[b]) begin
+                wanted = block2[b];
+                asker  = 2'(b);
+            end
+        end
     end
 
     // The fetch starts from lk_miss, the miss a clock later, and from the
@@ -146,9 +173,11 @@ module rast_cache #(
     // went from the tags through the comparison and the choice of a block
     // to everything a fetch sets, and was the slowest of some placements.
     logic [BKW-1:0] wanted_q;
+    logic [1:0]     asker_q;
 
     always_ff @(posedge clk) begin
         wanted_q <= wanted;
+        asker_q  <= asker;
         v1      <= lk_valid && !miss_now && !lk_miss && !rst;
         v2      <= v1 && !miss_now && !rst;
         lk_hit  <= v2 && !miss_now && !rst;
@@ -165,6 +194,7 @@ module rast_cache #(
 
     logic [SETS-1:0]  forget_at;   // forgetting: the set that is next
     logic [BKW-1:0]   fetching;    // the block being fetched
+    logic [1:0]       asking;      // the quarter that wants it
     logic [BLOCK:0]   to_ask;      // reads still to ask for
     logic [BLOCK-1:0] word;        // the offset in the block of the next answer
 
@@ -178,21 +208,57 @@ module rast_cache #(
 
     assign busy = (state != C_IDLE) || lk_miss;
 
+    // ---- which way ------------------------------------------------------------------
+    // The notes are written through registers: by a hit two clocks after it was
+    // found, and by a tag. The last hit before a miss was found a clock before the miss at the
+    // latest, and `fetching` is there two clocks after the miss: by then the hit is noted. `way` is a clock
+    // behind that, as is the first answer's place in `got` at the soonest, and nothing
+    // is noted again until the tag is written.
+    logic [3:0]           need3;
+    logic [3:0][SETS-1:0] set3;
+    logic [3:0]           used_last;            // each quarter's note of the set being filled
+    logic                 way;                  // the way being filled
+
+    for (genvar b = 0; b < 4; b++) begin : g_notes
+        logic            last [2**SETS];
+        logic            note, note_way;
+        logic [SETS-1:0] note_at;
+
+        always_ff @(posedge clk) begin
+            need3[b] <= need2[b];
+            set3[b]  <= block2[b][SETS-1:0];
+            if (tag_we != 2'b00) begin          // (never in the clock of a hit: the cache is busy)
+                note     <= 1'b1;
+                note_at  <= tag_at;
+                note_way <= tag_we[1];
+            end else begin
+                note     <= lk_hit && need3[b];
+                note_at  <= set3[b];
+                note_way <= way3[b];
+            end
+            if (note) last[note_at] <= note_way;
+        end
+
+        assign used_last[b] = last[fetching[SETS-1:0]];
+    end
+
+    always_ff @(posedge clk) way <= !used_last[asking];
+
     // What the user promises (rtl/common/promise.sv; not in the hardware): no
     // lookup while busy, but for the one that is offered in the very clock
     // the miss is said, which is dropped; and `flush` only while not busy,
-    // or it would be lost. Since words and tags are written only while busy
+    // or it would be lost, and with no lookup on its way, which would get no answer. Since words and tags are written only while busy
     // (and a clock longer: C_SETTLE), nothing is read while it is written.
     promise no_lookup_while_busy (.clk, .rst, .kept(!(lk_valid && busy && !lk_miss)));
-    promise flush_while_not_busy (.clk, .rst, .kept(!(flush && busy)));
+    promise flush_while_not_busy (.clk, .rst, .kept(!(flush && (busy || lk_valid || v1 || v2))));
 
     always_ff @(posedge clk) begin
-        tag_we  <= 1'b0;
-        word_we <= 1'b0;
+        tag_we  <= 2'b00;
+        word_we <= 2'b00;
         fetched <= 1'b0;
         unique case (state)
             C_FORGET: begin
-                tag_we    <= 1'b1;
+                tag_we    <= 2'b11;             // noted as the second way: the first is filled first
                 tag_at    <= forget_at;
                 tag_new   <= '0;
                 forget_at <= forget_at + SETS'(1);
@@ -205,6 +271,7 @@ module rast_cache #(
                     state     <= C_FORGET;
                 end else if (lk_miss) begin
                     fetching  <= wanted_q;
+                    asking    <= asker_q;
                     req_valid <= 1'b1;
                     req_addr  <= {wanted_q, BLOCK'(0)};
                     to_ask    <= (BLOCK + 1)'(2**BLOCK);
@@ -221,7 +288,7 @@ module rast_cache #(
                     if (to_ask == (BLOCK + 1)'(1)) req_valid <= 1'b0;
                 end
                 if (got) begin
-                    word_we      <= 1'b1;
+                    word_we      <= {way, !way};
                     word_quarter <= word[1:0];
                     word_at      <= {fetching[SETS-1:0], word[BLOCK-1:2]};
                     word_new     <= got_data;
@@ -230,7 +297,7 @@ module rast_cache #(
                 end
             end
             C_TAG: begin
-                tag_we  <= 1'b1;
+                tag_we  <= {way, !way};
                 tag_at  <= fetching[SETS-1:0];
                 tag_new <= {1'b1, fetching[BKW-1:SETS]};
                 state   <= C_SETTLE;
@@ -249,4 +316,91 @@ module rast_cache #(
             req_valid <= 1'b0;
         end
     end
+
+`ifdef FORMAL
+    // What is proved, for all time, whatever is asked and however fast or slow the memory is
+    // (an answer can be there in the clock after its request):
+    //
+    //   1. The way that is filled is not the one that the quarter that misses used last. What it used
+    //      last is kept here at once, with a hit or a tag, and not through registers as above: so
+    //      a note is always there in time.
+    //   2. Every lookup is answered three clocks later, by a hit or a miss, unless it is dropped.
+    //   3. A fetch asks for all the words of its block and for no more, and is over when all have come.
+    //
+    // Not here: that the words of a hit are the memory's. sim/cocotb/test_rast_cache.py looks at that.
+    /* verilator lint_off PROCASSINIT */
+    logic f_past_valid = 1'b0;
+    /* verilator lint_on PROCASSINIT */
+    always_ff @(posedge clk) f_past_valid <= 1'b1;
+    always_comb if (!f_past_valid) assume (rst);
+
+    // The memory: as many answers as were asked for.
+    logic [BLOCK:0] f_open;                         // asked for and not answered
+    always_ff @(posedge clk) begin
+        if (rst) f_open <= '0;
+        else     f_open <= f_open + (BLOCK + 1)'(req_valid && req_ready) - (BLOCK + 1)'(rsp_valid);
+    end
+    always_comb if (f_open == '0) assume (!rsp_valid);
+
+    logic f_v3;
+    logic f_second;                                 // not the first clock of a fetch
+    always_ff @(posedge clk) begin
+        f_v3     <= v2 && !rst;
+        f_second <= state == C_FETCH;
+        if (f_past_valid && !rst) begin
+            assert ((lk_hit || lk_miss) == f_v3 && !(lk_hit && lk_miss));                                   // 2
+            // A miss leaves no lookup behind it, and nothing is under way while the cache is busy.
+            if (lk_miss) assert (state == C_IDLE && !v1 && !v2);
+            if (state != C_IDLE) assert (!v1 && !v2 && !lk_hit && !lk_miss);
+            if (state == C_IDLE || state == C_FETCH) assert (tag_we == 2'b00);
+            // 3: what is still to ask for, what is open, what is in `got` and what is written make a block.
+            if (state == C_FETCH) begin
+                assert (32'(to_ask) + 32'(f_open) + 32'(got) + 32'(word) == 2**BLOCK);
+                assert (req_valid == (to_ask != '0));
+                assert (req_addr[AW-1:BLOCK] == fetching || to_ask == '0);
+                assert (to_ask == '0 || 32'(req_addr[BLOCK-1:0]) + 32'(to_ask) == 2**BLOCK);
+                if (!f_second) assert (!got);
+            end else begin
+                assert (f_open == '0 && !got && !req_valid);
+            end
+        end
+    end
+
+    // 1, for each quarter and any set (f_set keeps what it starts with, so what holds for it holds for all).
+    logic [SETS-1:0] f_set;
+    always_ff @(posedge clk) f_set <= f_set;
+
+    for (genvar b = 0; b < 4; b++) begin : g_f_notes
+        logic f_used, f_known;                      // the way of f_set used last, and whether any was
+        always_ff @(posedge clk) begin
+            if (rst) f_known <= 1'b0;
+            else if (tag_we != 2'b00 && tag_at == f_set) begin
+                f_used  <= tag_we[1];
+                f_known <= 1'b1;
+            end else if (lk_hit && need3[b] && set3[b] == f_set) begin
+                f_used  <= way3[b];
+                f_known <= 1'b1;
+            end
+        end
+
+        always_ff @(posedge clk) begin
+            if (f_past_valid && !rst && f_known) begin
+                assert (f_used == ((g_notes[b].note && g_notes[b].note_at == f_set) ? g_notes[b].note_way : g_notes[b].last[f_set]));
+                if (state == C_FETCH) assert (!g_notes[b].note);
+                if (fetching[SETS-1:0] == f_set && asking == 2'(b)) begin
+                    if (state == C_FETCH && f_second) assert (way == !f_used);
+                    if (state == C_FETCH && got)      assert (way == !f_used);                              // 1: a word's way
+                    if (state == C_TAG)               assert (way == !f_used);                              // 1: the tag's
+                end
+            end
+        end
+    end
+
+    // Reachable: an answer as early as it can be.
+    always_ff @(posedge clk) begin
+        if (f_past_valid && !rst) begin
+            cover (state == C_FETCH && got && word == '0 && $past(!f_second, 2));
+        end
+    end
+`endif
 endmodule

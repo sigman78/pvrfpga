@@ -616,7 +616,17 @@ uint16_t band_texel(int u, int v) {
     return on ? rgb565(250, 220, 90) : rgb565(70, 60, 110);
 }
 
-std::vector<Record> boxes(unsigned seed, World& world, bool textured) {
+// A wall of its own for each of twelve: `k` turns the bricks' colour.
+template <int k> uint16_t wall_texel(int u, int v) {
+    uint16_t c = brick_texel(u + 3 * k, v);
+    Rgb p = expand565(c);
+    return k % 3 == 0 ? rgb565(p.r - 8 * (k / 3), p.g, p.b) : k % 3 == 1 ? rgb565(p.g, p.r - 8 * (k / 3), p.b) : rgb565(p.b, p.g, p.r - 8 * (k / 3));
+}
+uint16_t (*const wall_texels[12])(int, int) = {wall_texel<0>, wall_texel<1>, wall_texel<2>, wall_texel<3>, wall_texel<4>, wall_texel<5>,
+                                               wall_texel<6>, wall_texel<7>, wall_texel<8>, wall_texel<9>, wall_texel<10>, wall_texel<11>};
+
+// With `walls`, twelve textures of 2^walls texels a side in place of the bricks and the band: more than the texture cache holds.
+std::vector<Record> boxes(unsigned seed, World& world, bool textured, int walls = 0) {
     Rng rng(seed);
     Material floor_look, wall_look, band_look, plain;
     if (textured) {
@@ -630,6 +640,11 @@ std::vector<Record> boxes(unsigned seed, World& world, bool textured) {
         world.fog_colour = world.background = rgb565(150, 170, 200);
         for (Material* m : {&floor_look, &wall_look, &band_look, &plain}) m->fog = true;
         floor_look.mip_bias = -1;   // sharper: a floor is seen at a grazing angle
+    }
+    std::vector<Material> own;
+    for (int i = 0; walls && i < 12; i++) {
+        own.push_back(wall_look);
+        own.back().tex = add_texture(world, walls, walls, true, wall_texels[i]);
     }
     std::vector<Record> pb;
     struct V {
@@ -689,7 +704,7 @@ std::vector<Record> boxes(unsigned seed, World& world, bool textured) {
         int r = 80 + rng() % 176, g = 80 + rng() % 176, b = 80 + rng() % 176;
         // Walls show bricks, 16 texels to a unit of length; every fourth box
         // has the band round it instead; tops are plain.
-        const Material& wall = !textured ? plain : n % 4 == 0 ? band_look : wall_look;
+        const Material& wall = !textured ? plain : walls ? own[size_t(n % 12)] : n % 4 == 0 ? band_look : wall_look;
         auto lit = [&](double f, V a, V bb, V c, V dd, bool top = false) {
             double across = std::hypot(bb.x - a.x, bb.z - a.z) * 16, down = (a.y - dd.y) * 16;
             if (textured && !top) quad(a, bb, c, dd, int(155 + 100 * f), int(155 + 100 * f), int(155 + 100 * f), wall, 0, 0, across, down);
@@ -754,6 +769,7 @@ std::vector<Record> scene_switches(unsigned seed, World& world) {
 
 std::vector<Record> scene_boxes(unsigned seed, World& world) { return boxes(seed, world, false); }
 std::vector<Record> scene_town(unsigned seed, World& world) { return boxes(seed, world, true); }
+std::vector<Record> scene_street(unsigned seed, World& world) { return boxes(seed, world, true, seed & 1 ? 6 : 7); }
 
 // The Voodoo-class project's demo (its sw/host/raster.py, demo()), at twice
 // its size: three lit, textured meshes turning through each other over a
@@ -1105,6 +1121,7 @@ const std::vector<Scene>& scenes() {
     static const std::vector<Scene> all = {
         {"boxes", "220 boxes on a floor in perspective, far sides left out", scene_boxes},
         {"town", "the same with textures in perspective, filtered, from their MIP levels; fog; dithering", scene_town},
+        {"street", "the town with twelve wall textures, more than the texture cache holds: 64 x 64, with an even seed 128 x 128", scene_street},
         {"random", "1,500 triangles up to 120 pixels across, anywhere", scene_random},
         {"small", "4,000 triangles up to 24 pixels across", scene_small},
         {"mesh", "4,050 triangles of one surface that share 2,116 vertices, a colour at each", scene_mesh},

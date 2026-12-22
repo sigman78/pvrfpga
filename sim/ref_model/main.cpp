@@ -100,7 +100,7 @@ int run(const Scene& scene, unsigned seed, const std::string& out) {
     if (s.shade.textured_pixels) {
         std::printf("  textured pixels %llu; texture cache, words fetched a frame (blocks):", (unsigned long long)s.shade.textured_pixels);
         for (const TexCache& c : s.shade.caches)
-            std::printf(" %d x %d words: %llu (%llu)%s", c.sets, c.block, (unsigned long long)(c.fetched * uint64_t(c.block)),
+            std::printf(" %d x %d words%s: %llu (%llu)%s", c.sets * c.ways, c.block, c.ways == 2 ? " in two ways" : "", (unsigned long long)(c.fetched * uint64_t(c.block)),
                         (unsigned long long)c.fetched, &c == &s.shade.caches.back() ? "\n" : ",");
         std::printf("  texels looked up %llu, %.2f a textured pixel\n", (unsigned long long)s.shade.caches[0].looked,
                     double(s.shade.caches[0].looked) / s.shade.textured_pixels);

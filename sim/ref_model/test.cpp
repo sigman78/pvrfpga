@@ -1102,6 +1102,45 @@ void test_alpha_test() {
                 (unsigned long long)skipped[2], f.materials.size());
 }
 
+// The texture cache's rule. As long as all words are of one quarter it is the plain one: of a set's two blocks the one used
+// longer ago goes. What the quarters' own notes change is said by hand.
+void test_cache() {
+    std::mt19937 rng(5);
+    long fetched = 0, uses = 0;
+    for (int round = 0; round < 40; round++) {
+        const uint32_t sets = 8, quarter = uint32_t(round & 3);
+        TexCache cache(64, int(sets), 2);
+        std::vector<std::vector<uint32_t>> plain(sets);      // used last at the end
+        for (int i = 0; i < 2000; i++) {
+            uint32_t b = uint32_t(rng() % 5) * sets + uint32_t(rng() % sets), word = uint32_t(rng() % 16);
+            auto& set = plain[b % sets];
+            auto at = std::find(set.begin(), set.end(), b);
+            bool there = at != set.end();
+            if (there) set.erase(at);
+            else if (set.size() == 2) set.erase(set.begin());
+            set.push_back(b);
+            uint64_t before = cache.fetched;
+            cache.use(b * 64 + word * 4 + quarter);
+            CHECK(cache.fetched - before == uint64_t(!there), "round %d, use %d: block %u", round, i, b);
+            fetched += !there, uses++;
+        }
+    }
+    auto count = [](std::initializer_list<std::pair<int, int>> list) {      // block (all of one set), quarter
+        TexCache cache(64, 4, 2);
+        for (auto [block, quarter] : list) cache.use(uint32_t(block) * 4 * 64 + uint32_t(quarter));
+        return int(cache.fetched);
+    };
+    CHECK(count({{1, 0}, {2, 0}, {1, 0}, {2, 0}}) == 2, "two blocks do not both stay");
+    CHECK(count({{1, 0}, {2, 0}, {1, 0}, {3, 0}, {1, 0}}) == 3, "the one used last went");
+    CHECK(count({{1, 0}, {2, 0}, {1, 0}, {3, 1}, {1, 0}}) == 4, "quarter 1 went by quarter 0's use");
+    CHECK(count({{1, 0}, {2, 0}, {1, 1}, {3, 1}, {1, 0}}) == 3, "quarter 1 did not go by its own use");
+    CHECK(count({{1, 0}, {2, 0}, {3, 0}, {4, 1}, {3, 0}}) == 4, "a block just fetched for quarter 0 went for quarter 1");
+    TexCache one(64, 4);
+    for (int i = 0; i < 6; i++) one.use(uint32_t(i & 1) * 4 * 64);
+    CHECK(one.fetched == 6, "one block in a set: %d fetched", int(one.fetched));
+    std::printf("texture cache: %ld uses, %ld blocks fetched, the one used longer ago goes\n", uses, fetched);
+}
+
 }  // namespace
 
 int run_tests(const std::string& golden) {
@@ -1117,6 +1156,7 @@ int run_tests(const std::string& golden) {
     test_glass();
     test_texture_alpha();
     test_alpha_test();
+    test_cache();
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

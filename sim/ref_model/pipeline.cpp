@@ -205,9 +205,9 @@ uint16_t shade_pixel(const Record& r, const uint32_t value[Record::PLANES], int 
 }
 
 Shade::Shade() {
-    // Blocks of 64 words (the sibling's) and of 16 (the handoff's), each
-    // with 32 and 64 KiB of memory.
-    caches = {TexCache(64, 256), TexCache(64, 512), TexCache(16, 1024), TexCache(16, 2048)};
+    // The RTL's: 512 blocks of 64 words, two in a set. To compare: one in a set, and blocks of 16 (the
+    // handoff's), each with 32 and 64 KiB of memory.
+    caches = {TexCache(64, 256, 2), TexCache(64, 256), TexCache(64, 512), TexCache(16, 1024), TexCache(16, 2048)};
 }
 
 int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, const std::vector<Fragment>& over_it, int tx, int ty,

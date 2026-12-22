@@ -9,8 +9,11 @@ A memory answers the cache's reads, with random pauses, from a table in
 which every word is different. Every word that a lookup returns must be the
 memory's word at that address.
 
-The cache under test keeps 8 blocks of 64 words, so that blocks push each
-other out all the time.
+Which block is pushed out no word shows. `Kept` is the rule in the head of
+rast_cache.sv, written down a second time, and says of every lookup how often it has to miss.
+
+The cache under test keeps 8 blocks of 64 words, two in each of 4 sets, so that
+blocks push each other out all the time.
 """
 
 import random
@@ -24,9 +27,36 @@ from cocotb_tools.runner import get_runner
 
 ROOT = Path(__file__).resolve().parents[2]
 
-AW, BLOCK, SETS = 24, 6, 3
+AW, BLOCK, SETS = 24, 6, 2
 BKW, WW = AW - BLOCK, BLOCK - 2
 LATENCY = 3
+
+
+class Kept:
+    """The blocks that the cache holds, and which of a set's two goes."""
+
+    def __init__(self):
+        self.blocks = [[None, None] for _ in range(1 << SETS)]
+        self.last = [[1] * (1 << SETS) for _quarter in range(4)]
+
+    def misses(self, need, blocks):
+        """Do a lookup until it has all it needs: how often it misses."""
+        count = 0
+        needed = [quarter for quarter in range(4) if need >> quarter & 1]
+        while True:
+            missing = [quarter for quarter in needed if blocks[quarter] not in self.blocks[blocks[quarter] % (1 << SETS)]]
+            if not missing:
+                break
+            at = blocks[missing[0]] % (1 << SETS)
+            way = 1 - self.last[missing[0]][at]
+            self.blocks[at][way] = blocks[missing[0]]
+            for notes in self.last:
+                notes[at] = way
+            count += 1
+        for quarter in needed:
+            at = blocks[quarter] % (1 << SETS)
+            self.last[quarter][at] = self.blocks[at].index(blocks[quarter])
+        return count
 
 
 def word_at(addr):
@@ -169,6 +199,8 @@ async def every_word_is_the_memorys(dut):
     got, misses, _clocks = await look_up(dut, lookups, rng, gaps=0.2)
     check(lookups, got)
     assert max(misses) <= 4 and sum(misses) > 100
+    kept = Kept()
+    assert misses == [kept.misses(need, blocks) for need, blocks, _words in lookups]
     assert all(not misses[i] for i, (need, _b, _w) in enumerate(lookups) if need == 0)   # nothing needed: nothing fetched
     fetches = int(dut.fetches.value)
     assert fetches == sum(misses) and len(memory.reads) == 64 * fetches
@@ -183,7 +215,7 @@ async def what_is_there_costs_nothing(dut):
     everything is fetched again."""
     memory = await start(dut, stall=0.0)
     rng = random.Random(3)
-    lookups = some_lookups(rng, 400, [0x1230, 0x1234], need=15)     # 8 blocks, one for each set
+    lookups = some_lookups(rng, 400, [0x1230, 0x1234], need=15)     # 8 blocks, two for each set
     got, misses, _clocks = await look_up(dut, lookups)
     check(lookups, got)
     blocks = {block for _need, four, _words in lookups for block in four}
@@ -216,15 +248,58 @@ async def what_is_there_costs_nothing(dut):
 
 @cocotb.test()
 async def blocks_push_each_other_out(dut):
-    """Two blocks whose numbers end in the same bits, in turn: each lookup
-    fetches its block again, and gets its own block's words. The lookup
-    right behind a fetch always finds the block."""
+    """Two blocks whose numbers end in the same bits are both kept. Three in
+    turn are not: each lookup fetches its block again, as the one it needs is
+    always the one not used last. The lookup right behind a fetch always finds the block."""
     await start(dut, stall=0.1)
-    one, other = 0x0105, 0x0105 + (1 << SETS) * 37
-    lookups = [(1 << (i % 4), [(one, other)[i // 3 % 2]] * 4, [i % 16] * 4) for i in range(60)]
+    three = [0x0105, 0x0105 + (1 << SETS) * 37, 0x0105 + (1 << SETS) * 90]
+    lookups = [(1 << (i % 4), [three[i // 3 % 3]] * 4, [i % 16] * 4) for i in range(60)]
     got, misses, _clocks = await look_up(dut, lookups)
     check(lookups, got)
-    assert misses == [1 if i % 3 == 0 else 0 for i in range(60)]
+    kept = Kept()
+    assert misses == [kept.misses(need, blocks) for need, blocks, _words in lookups] and sum(misses) > 15
+    await start(dut, stall=0.1)
+    lookups = [(15, [three[i // 3 % 2]] * 4, [i % 16] * 4) for i in range(60)]
+    got, misses, _clocks = await look_up(dut, lookups)
+    check(lookups, got)
+    assert [i for i, count in enumerate(misses) if count] == [0, 3] and max(misses) == 1
+
+
+@cocotb.test()
+async def the_one_not_used_last_goes(dut):
+    """The use right before a miss counts, with no clock between them and a
+    memory that answers at once; each quarter goes by its own uses; and a lookup that was
+    dropped behind a miss is no use."""
+    one, two, three, four = (0x0106 + (1 << SETS) * k for k in (0, 5, 9, 30))
+    elsewhere = 0x0207
+    cases = [
+        [(15, one), (15, two), (15, one), (15, three), (15, one), (15, two)],                 # two goes, then three
+        [(15, one), (15, two), (15, three), (15, two), (15, one)],                           # one goes
+        [(15, one), (15, two), (1, one), (2, three), (1, one), (1, two)],                     # quarter 1 has not used one since
+        [(15, one), (15, two), (1, one), (1, three), (2, one), (2, two)],                     # quarter 0 has
+        [(15, one), (15, two), (15, elsewhere), (15, one), (15, three), (15, four), (15, three), (15, one)],
+        [(15, one), (15, two), (15, three), (0, one), (15, four), (15, three), (15, two)],     # nothing needed: no use
+    ]
+    rng = random.Random(9)
+    for _ in range(40):
+        cases.append([(rng.choice([15, 15, 1, 2, 4, 8, 3, 12]), rng.choice([one, two, three])) for _ in range(30)])
+    for stall in (0.0, 0.5):
+        for case in cases:
+            dut.flush.value = 0
+            if case is cases[0]:
+                await start(dut, stall=stall)
+            else:
+                dut.flush.value = 1
+                await FallingEdge(dut.clk)
+                dut.flush.value = 0
+                await FallingEdge(dut.clk)
+                while int(dut.busy.value):
+                    await FallingEdge(dut.clk)
+            lookups = [(need, [block] * 4, [i % 16] * 4) for i, (need, block) in enumerate(case)]
+            got, misses, _clocks = await look_up(dut, lookups)
+            check(lookups, got)
+            kept = Kept()
+            assert misses == [kept.misses(need, blocks) for need, blocks, _words in lookups], f"{case}: {misses}"
 
 
 @cocotb.test()

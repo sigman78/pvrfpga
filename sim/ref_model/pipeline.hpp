@@ -42,20 +42,34 @@ struct World {
     uint16_t read(uint32_t addr) const { return addr < mem.size() ? mem[addr] : 0; }
 };
 
-// The texture cache, counted only: `sets` blocks of `block` words, a
-// block's set is its number's lowest bits (as the sibling's rast_cache).
+// The texture cache, counted only: sets of one or two blocks of `block` words, a block's set is its number's
+// lowest bits. With two, a block that is fetched takes the place of the one not used last. An address's lowest two bits
+// are its quarter; each quarter notes for itself which of a set's two it used last, the quarter that misses decides, and
+// then all four note the new one. This is the rule of rtl/shade/rast_cache.sv, and the bench holds the RTL's fetches to it.
 struct TexCache {
-    int block, sets;
-    std::vector<uint32_t> kept;      // block number + 1, or 0
+    int block, sets, ways;
+    std::vector<uint32_t> kept;                    // block number + 1, or 0; a set's blocks side by side
+    std::array<std::vector<uint8_t>, 4> last;      // for each quarter and set: the way used last
     uint64_t looked = 0, fetched = 0;
-    TexCache(int block_words, int n) : block(block_words), sets(n), kept(size_t(n)) {}
+    TexCache(int block_words, int n, int in_a_set = 1) : block(block_words), sets(n), ways(in_a_set) { clear(); }
+    void clear() {
+        kept.assign(size_t(sets * ways), 0);
+        for (auto& notes : last) notes.assign(size_t(sets), 1);      // the first way is filled first
+        looked = fetched = 0;
+    }
     void use(uint32_t addr) {
-        uint32_t b = addr / uint32_t(block);
+        uint32_t b = addr / uint32_t(block), set = b % uint32_t(sets), quarter = addr & 3;
         looked++;
-        if (kept[b % uint32_t(sets)] != b + 1) {
-            kept[b % uint32_t(sets)] = b + 1;
-            fetched++;
+        for (int w = 0; w < ways; w++) {
+            if (kept[set * uint32_t(ways) + uint32_t(w)] == b + 1) {
+                last[quarter][set] = uint8_t(w);
+                return;
+            }
         }
+        uint32_t way = ways == 2 ? !last[quarter][set] : 0;
+        kept[set * uint32_t(ways) + way] = b + 1;
+        fetched++;
+        for (auto& notes : last) notes[set] = uint8_t(way);
     }
 };
 

@@ -88,6 +88,25 @@ struct Bench {
         for (int k = 0; k < 4; k++)
             if ((mask | out) >> k & 1) tile.push_back(out >> k & 1);
     }
+    // The texture cache: every lookup that finds all it needs is done by the model's cache too (TexCache, two ways of 256 sets), and by then both
+    // must have fetched as many blocks. An image does not show a block that is pushed out too soon.
+    TexCache cache{64, 256, 2};
+    long lookups = 0, wrong_fetches = 0;
+    template <class R> void see_cache(R* r) {
+        if (r->tb_render__DOT__u_render__DOT__u_cache__DOT__state == 0) cache.clear();      // C_FORGET
+        if (!r->tb_render__DOT__u_render__DOT__u_cache__DOT__v2 || r->tb_render__DOT__u_render__DOT__u_cache__DOT__missing) return;
+        lookups++;
+        for (unsigned quarter = 0; quarter < 4; quarter++) {
+            if (!(r->tb_render__DOT__u_render__DOT__u_cache__DOT__need2 >> quarter & 1)) continue;
+            uint32_t block = 0;
+            for (unsigned i = 0; i < 18; i++)
+                block |= (r->tb_render__DOT__u_render__DOT__u_cache__DOT__block2[(18 * quarter + i) / 32] >> (18 * quarter + i) % 32 & 1) << i;
+            cache.use(block << 6 | quarter);
+        }
+        if (cache.fetched != r->tb_render__DOT__u_render__DOT__u_cache__DOT__fetches && wrong_fetches++ < 3)
+            std::printf("    texture lookup %ld: %u blocks fetched, the model %llu\n", lookups, unsigned(r->tb_render__DOT__u_render__DOT__u_cache__DOT__fetches),
+                        (unsigned long long)cache.fetched);
+    }
     long hsr_clocks = 0, shade_clocks = 0, waiting_clocks = 0, a_idle_clocks = 0, b_idle_clocks = 0;
     template <class R> static bool dut_fr(R* r) { return r->tb_render__DOT__u_render__DOT__fr_valid && r->tb_render__DOT__u_render__DOT__fr_ready; }
     template <class R> static bool dut_not_drawn(R* r) {
@@ -120,6 +139,7 @@ struct Bench {
             fragments += dut_fr(r);
             not_drawn += dut_not_drawn(r);
             see_look(r);
+            see_cache(r);
             waiting_clocks += r->tb_render__DOT__u_render__DOT__u_shade__DOT__w_valid && !r->tb_render__DOT__u_render__DOT__u_shade__DOT__w_ok;
             if (r->tb_render__DOT__u_render__DOT__u_shade__DOT__su_done) {
                 size_t n = r->tb_render__DOT__u_render__DOT__u_shade__DOT__su_triangle;
@@ -297,6 +317,7 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     long setups0 = b.setups, wrong0 = b.wrong_setups, shade0 = b.shade_setups;
     long hsr0 = b.hsr_clocks, shading0 = b.shade_clocks, waiting0 = b.waiting_clocks;
     long a_idle0 = b.a_idle_clocks, b_idle0 = b.b_idle_clocks;
+    const long wrong_fetches0 = b.wrong_fetches;
     b.draw(b.clock + 8'000'000, pb);
     if (b.dut->busy) {
         std::printf("%s: the frame did not finish\n", name.c_str());
@@ -373,8 +394,8 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     }
     std::printf("\n  clocks %u (%.1f frames a second at 83.3 MHz, %.1f at 100): the load %u, a tile %.0f on average, %u the longest, %u of 300 over 5,600\n",
                 clocks, 5e8 / 6 / clocks, 1e8 / clocks, bin, (clocks - bin) / 300.0, worst, over);
-    std::printf("  quads %u (the model %llu), shading set-ups %u (the model %llu), texture blocks %u, list entries passed over %u (should be %u)\n", quads,
-                (unsigned long long)stats.hsr.quads, fetched, (unsigned long long)stats.shade.hw_fetches, blocks, dropped, passed_over);
+    std::printf("  quads %u (the model %llu), shading set-ups %u (the model %llu), texture blocks %u (the model %llu), list entries passed over %u (should be %u)\n", quads,
+                (unsigned long long)stats.hsr.quads, fetched, (unsigned long long)stats.shade.hw_fetches, blocks, (unsigned long long)b.cache.fetched, dropped, passed_over);
     if (behind || skipped)
         std::printf("  translucent pixels %llu, left out before shading %u (the model %llu), at most %llu could be; of those left out %llu would have been drawn\n",
                     (unsigned long long)all, skipped, (unsigned long long)stats.shade.fragments_skipped, (unsigned long long)behind, (unsigned long long)stats.shade.skipped_wrong);
@@ -394,7 +415,7 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     if (!world.before.empty())
         std::printf("  before it %zu passes into textures: %llu clocks; %s\n", world.before.size(), (unsigned long long)pass_clocks,
                     passes_ok ? "the textures are the model's" : "NOT the model's");
-    bool ok = !differ && passes_ok && quads == stats.hsr.quads && fetched == stats.shade.hw_fetches && dropped == passed_over && b.wrong_setups == wrong0 &&
+    bool ok = !differ && passes_ok && quads == stats.hsr.quads && fetched == stats.shade.hw_fetches && dropped == passed_over && b.wrong_setups == wrong0 && b.wrong_fetches == wrong_fetches0 && blocks == b.cache.fetched &&
               look_ok && shaded == long(stats.shade.fragments) && not_drawn == clear;
     if (b.dut->model_errors) {
         std::printf("  the SDRAM model counted %u broken rules\n", b.dut->model_errors);

@@ -5,7 +5,7 @@
 module tb_shade #(
     parameter int unsigned AW   = 24,
     parameter int unsigned IW   = 12,
-    parameter int unsigned SETS = 6
+    parameter int unsigned SETS = 5
 ) (
     input  logic            clk,
     input  logic            rst,

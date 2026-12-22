@@ -451,3 +451,5 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
   one pass is slower (3% on the corridor). What is saved is set-ups and Pass 2A, not pixels: each texture is a clock a pixel either way.
   The two-way cache alone is placed: 16 of 16 seeds, 86.04 to 92.73 MHz, 4 block RAMs more.
   The whole prototype is placed: 13 of 16 seeds, 79.15 to 92.43 MHz, middle 89.40, after one path in `tile_shade` (0 of 8 before).
+- 2026-12-22: The two-way texture cache is built (`hist/2026-12-22-two-way-cache.md`; simulation). The town with 12 wall textures (`street`): 4 to 9% fewer
+  clocks, 17 to 32% fewer blocks; nothing in the scenes there were before. 14 of 16 seeds; the hidden-surface unit's `qd_valid` is now the slow path.
