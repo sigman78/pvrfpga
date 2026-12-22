@@ -457,3 +457,4 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
   simulation of the prototype). Two ways take 4 to 6% off a light map as a second pass. Both at each pixel, 19 to 23% slower than that with one way, is 1 to 3% faster with two:
   with few hundred triangles there are few set-ups to save.
   On the board two ways take 6 to 8% off the second pass, 6 to 11% without light maps.
+  Both at each pixel on the board (the prototype): with one way 25 to 28% slower than the second pass, with two 1 to 3% faster.

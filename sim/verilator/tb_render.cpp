@@ -94,13 +94,13 @@ struct Bench {
     long lookups = 0, wrong_fetches = 0;
     template <class R> void see_cache(R* r) {
         if (r->tb_render__DOT__u_render__DOT__u_cache__DOT__state == 0) cache.clear();      // C_FORGET
-        if (!r->tb_render__DOT__u_render__DOT__u_cache__DOT__v2 || r->tb_render__DOT__u_render__DOT__u_cache__DOT__missing) return;
+        if (!r->tb_render__DOT__u_render__DOT__u_cache__DOT__v3 || r->tb_render__DOT__u_render__DOT__u_cache__DOT__ok3 != 15) return;
         lookups++;
         for (unsigned quarter = 0; quarter < 4; quarter++) {
-            if (!(r->tb_render__DOT__u_render__DOT__u_cache__DOT__need2 >> quarter & 1)) continue;
+            if (!(r->tb_render__DOT__u_render__DOT__u_cache__DOT__need3 >> quarter & 1)) continue;
             uint32_t block = 0;
             for (unsigned i = 0; i < 18; i++)
-                block |= (r->tb_render__DOT__u_render__DOT__u_cache__DOT__block2[(18 * quarter + i) / 32] >> (18 * quarter + i) % 32 & 1) << i;
+                block |= (r->tb_render__DOT__u_render__DOT__u_cache__DOT__block3[(18 * quarter + i) / 32] >> (18 * quarter + i) % 32 & 1) << i;
             cache.use(block << 6 | quarter);
         }
         if (cache.fetched != r->tb_render__DOT__u_render__DOT__u_cache__DOT__fetches && wrong_fetches++ < 3)

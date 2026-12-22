@@ -138,6 +138,18 @@ blocks as in simulation. Clocks of the fifth frame, the mean of the eight views;
 | trilinear, no light map | 820,723 | 730,711 | -11.0% |
 | bilinear, no light map | 564,462 | 532,192 | -5.7% |
 
+The prototype on the board, the same day, with either cache (one way seed 8, 91.32 MHz; two ways seed 7, 91.44; vertices of 12 words in all columns): 16 frames in each of
+four ways, all 64 the model's image, blocks as in simulation. Clocks of the fifth frame, the mean of the eight views:
+
+| | cache | light map as a second pass | both at each pixel | |
+| --- | --- | --- | --- | --- |
+| trilinear | one way | 1,196,406 | 1,534,120 | +28.2% |
+| | two ways | 1,099,727 | 1,083,934 | -1.4% |
+| bilinear | one way | 832,474 | 1,040,016 | +24.9% |
+| | two ways | 782,793 | 760,488 | -2.8% |
+
+With two ways both at each pixel is faster in all 16 frames, by 0.4 to 5.0%; with one way slower in 15 of 16, more than twice the clocks at the worst.
+
 ## What is proposed
 
 Both textures at each pixel, with the two-way cache first: the cache meets the clock. For the limits, the link and the fog
@@ -192,7 +204,8 @@ changes nothing (within a step).
 | `tile_hsr`, `tile_quads` | nothing |
 
 **Clock.** The worst of 16 seeds had 2.9 MHz to spare after step 1 and the blender's memories (86.26 MHz; the middle 92.12). After step 2 one of 16 misses (80.74, the middle
-88.95), in the cache's tag comparison; with the cells packed a little differently it was two, in the hidden-surface unit (`qd_valid`) and the blender (`stuck`). Nothing is left to spare for the second visit until the tag comparison is faster. The sibling lost about 2 MHz to its second visit. So place and route
+88.95), in the cache's tag comparison; with the cells packed a little differently it was two, in the hidden-surface unit (`qd_valid`) and the blender (`stuck`). With the comparison
+in two clocks' work (`hist/2026-12-22-tag-comparison.md`) all 16 meet it again: 86.40 the worst, the middle 91.02, 3.1 MHz to spare. The sibling lost about 2 MHz to its second visit. So place and route
 comes right after each of the steps 2, 4 and 5.
 
 ## The prototype
@@ -207,7 +220,7 @@ In the RTL, the model and the scenes on the branch `multitexture`, to measure wi
   (79.15, 79.28, 82.00) do so on three different paths, each fast in most other placements: the perspective division's `n_1`, the multipliers of
   `tile_shade` and those of `tile_attr`. At first it was 0 of 8, 72.07 to 76.13: `tile_shade` worked out whether a pixel goes a second time in the clock
   that moves the queue in front; now a register says it. No frame's clocks changed.
-- Not on the board. No bitstream from this branch should go there.
+- On the board once, 2026-12-22, for the table under "A level with light maps", with placements that meet the clock. The PC's tool must be this branch's (form 5).
 
 ## Steps
 
@@ -216,7 +229,7 @@ In the RTL, the model and the scenes on the branch `multitexture`, to measure wi
    memories (`hist/2026-12-22-blender-memory.md`): 16 of 16 seeds.
 2. **The cache in two ways.** The model's count, RTL, its proof and tests, the town with 12 textures as a scene (`street`), 16 seeds. **Built**
    (`hist/2026-12-22-two-way-cache.md`): 4 to 9% fewer clocks in `street`, the other scenes as before; 3 to 11% on the board; 15 of 16 seeds, 80.74 to 94.98 MHz, the
-   miss in the cache's tag comparison. **Here it is decided** whether both at each pixel goes on.
+   miss in the cache's tag comparison, since made faster (`hist/2026-12-22-tag-comparison.md`): 16 of 16. **Here it is decided** whether both at each pixel goes on.
 3. **Specification and model** of the rest: vertices, the second material, vertex alpha. The corridor in one pass, held to the
    corridor in two (without fog the images must be equal).
 4. **RTL: vertices and vertex alpha.** Old scenes the same.

@@ -46,8 +46,8 @@ SDRAM_READ_DELAY ?= 6
 # reaches varies by several percent with the seed of that randomness. If a
 # build misses the clock frequency by a little, another seed may well meet it:
 #   make bit SEED=1
-# (With the two-way texture cache 15 of the first 16 meet 83.33 MHz, 80.7 to 95.0: 6 is the best of
-# them, 7 the one that misses. docs/hist/2026-12-22-two-way-cache.md.)
+# (All of the first 16 meet 83.33 MHz, 86.4 to 94.9; 6 gives 91.1.
+# docs/hist/2026-12-22-tag-comparison.md.)
 SEED ?= 6
 
 # Delay on the FT232H link's inputs, in steps of about 25 ps, 0 to 127 (boards/ulx3s/ft245_pads.sv).
