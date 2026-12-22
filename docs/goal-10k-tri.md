@@ -412,3 +412,7 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
 - 2026-12-22: Alpha test in the RTL (`hist/2026-12-22-alpha-test.md`; run on the board). Frames without one cost what
   they did, clock for clock. `forest`: 400 leaves 2.07 million clocks, 100 larger ones 1.25, 900 small ones 1.12 (bilinear,
   nearest first); in the first 88% of the pixels shaded are thrown away at the end. 8 of 8 seeds, 86.25 to 92.88 MHz.
+- 2026-12-22: Hidden pixels are left out before shading (`hist/2026-12-22-look-before-shading.md`, not on the board yet). 400 leaves, bilinear,
+  nearest first: 2.07 to 1.18 million clocks (70 a second), at random 1.39; farthest first nothing. The estimate was 1.04. More than 96% of what could
+  be left out is, so what is left is the holes, the ground and Pass 2A's walk.
+  16 of 16 seeds, 86.45 to 93.41 MHz, after a shorter path in `tile_attr` and a place for its multipliers.

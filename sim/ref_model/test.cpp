@@ -948,7 +948,7 @@ void test_alpha_test() {
     world.background = 0x0841;
     const Texture holes = add_texture(world, 3, 3, false, [](int u, int v) { return uint16_t((u * 5 + v * 3) % 7 * 2 << 12 | 0xFFF); }, TEX_4444);
     std::mt19937 rng(11);
-    uint64_t shaded = 0, clear = 0, hidden = 0, blocks_hidden = 0;
+    uint64_t shaded = 0, clear = 0, hidden = 0, blocks_hidden = 0, behind = 0, skipped[4] = {};
     long plain_hidden = 0, tiles = 0;
     for (int round = 0; round < 40; round++) {
         std::vector<Record> pb;
@@ -979,6 +979,28 @@ void test_alpha_test() {
         for (size_t i = 0; i < a.size(); i++)
             if (a[i] != b[i] && !differ++) first = long(i);
         CHECK(differ == 0, "round %d: %ld pixels are not immediate mode's, the first at %ld, %ld", round, differ, first % SCREEN_W, first / SCREEN_W);
+        // The look before shading: each pixel in its turn, a number of pixels before it, and any number from one pixel to
+        // the next (the hardware's is not the same twice). No image may change, and what is left out may only
+        // be what would not have been drawn.
+        for (int way = 0; way < 4; way++) {
+            Stats l;
+            std::mt19937 when(unsigned(round * 4 + way));
+            l.shade.look = [&](int, size_t) { return way < 3 ? std::array{0, 40, 150}[size_t(way)] : when() % 4 ? int(when() % 300) : Shade::LOOK_NO; };
+            Frame c = render(pb, world, &l);
+            const Shade &x = l.shade, &y = s.shade;
+            long other = 0;
+            for (size_t i = 0; i < c.size(); i++) other += c[i] != b[i];
+            CHECK(other == 0 && x.skipped_wrong == 0, "round %d, look %d: %ld pixels are not immediate mode's, %llu left out wrongly", round, way, other,
+                  (unsigned long long)x.skipped_wrong);
+            CHECK(x.fragments + x.fragments_skipped == y.fragments &&
+                      x.fragments_clear + x.fragments_hidden + x.fragments_skipped == y.fragments_clear + y.fragments_hidden && x.fragments_behind == y.fragments_behind,
+                  "round %d, look %d: the pixels do not add up", round, way);
+            CHECK(way ? x.fragments_skipped <= y.fragments_behind : x.fragments_skipped == y.fragments_behind, "round %d, look %d: %llu left out of %llu", round, way,
+                  (unsigned long long)x.fragments_skipped, (unsigned long long)y.fragments_behind);
+            skipped[way] += x.fragments_skipped;
+        }
+        behind += s.shade.fragments_behind;
+        if (!any_cut_out) CHECK(s.shade.fragments_behind == 0, "round %d: %llu pixels could be left out, without a cut-out", round, (unsigned long long)s.shade.fragments_behind);
         if (!any_cut_out) plain_hidden += long(s.shade.fragments_hidden + s.shade.fragments_clear);
         shaded += s.shade.fragments, clear += s.shade.fragments_clear, hidden += s.shade.fragments_hidden, blocks_hidden += s.hsr.blocks_hidden;
         tiles += TILES;
@@ -986,6 +1008,9 @@ void test_alpha_test() {
     CHECK(plain_hidden == 0, "without a cut-out %ld pixels fail at the end", plain_hidden);
     CHECK(clear > 100000 && hidden > 100000 && blocks_hidden > 1000, "%llu not there, %llu hidden, %llu blocks left out: too few to say anything",
           (unsigned long long)clear, (unsigned long long)hidden, (unsigned long long)blocks_hidden);
+
+    CHECK(behind > 100000 && skipped[1] > 50000 && skipped[2] > 20000 && skipped[3] > 20000 && skipped[1] > skipped[2], "left out %llu, %llu, %llu, %llu of %llu",
+          (unsigned long long)skipped[0], (unsigned long long)skipped[1], (unsigned long long)skipped[2], (unsigned long long)skipped[3], (unsigned long long)behind);
 
     // 2. The reference, to the unit: a pixel of alpha a is there if a >= ref, and leaves nothing, not even a depth, if not.
     for (int ref : {0, 1, 2, 127, 128, 254, 255})
@@ -1046,8 +1071,9 @@ void test_alpha_test() {
                 bool want = ref >= 0 && ref < 256 && !(ref && write && func == DEPTH_ALWAYS);
                 CHECK(g.fits() == want, "function %d, depth write %d, reference %d: fits() is %d", func, write, ref, g.fits());
             }
-    std::printf("alpha test: %ld tiles as immediate mode has them; of %llu pixels shaded %llu not there, %llu hidden by a cut-out; leaves: %zu materials\n", tiles,
-                (unsigned long long)shaded, (unsigned long long)clear, (unsigned long long)hidden, f.materials.size());
+    std::printf("alpha test: %ld tiles as immediate mode has them; of %llu pixels shaded %llu not there, %llu hidden by a cut-out; left out by looking first %llu, 40 pixels late %llu, 150 late %llu; leaves: %zu materials\n", tiles,
+                (unsigned long long)shaded, (unsigned long long)clear, (unsigned long long)hidden, (unsigned long long)skipped[0], (unsigned long long)skipped[1],
+                (unsigned long long)skipped[2], f.materials.size());
 }
 
 }  // namespace

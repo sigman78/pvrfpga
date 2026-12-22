@@ -11,6 +11,7 @@
 // image, pixel for pixel.
 #pragma once
 #include <array>
+#include <functional>
 #include <cstdint>
 #include <vector>
 
@@ -159,6 +160,15 @@ struct Shade {
     uint64_t fragments = 0;                   // translucent pixels shaded
     uint64_t fragments_clear = 0;             // of those, not drawn: the alpha test says no
     uint64_t fragments_hidden = 0;            // not drawn: there, but behind a pixel of a cut-out
+    // The look before shading (docs/alpha-test.md, step 4): the hardware leaves out a pixel that is behind what
+    // has been written at its place by then. How much has been written by then is a matter of clocks, so it is asked for:
+    // how many pixels before its own turn the n-th translucent pixel of the tile is looked at.
+    // LOOK_NO: it is not looked at. LOOK_SKIP: it is left out, whatever is there (what the RTL did).
+    static constexpr int LOOK_NO = -1, LOOK_SKIP = -2;
+    std::function<int(int tile, size_t n)> look;   // none: no pixel is looked at
+    uint64_t fragments_behind = 0;            // could be left out if every pixel were looked at in its turn: none more ever can
+    uint64_t fragments_skipped = 0;           // left out; not among `fragments`
+    uint64_t skipped_wrong = 0;               // left out, and would have been drawn: has to be 0
 
     Shade();
     // Then come the translucent `fragments`, one after the other, over the
@@ -184,7 +194,7 @@ struct Stats {
     WalkStudy walk;                            // a study of other walks (walk.hpp); filled if `study` is set
     bool study = false;
     bool old_walk = false;                     // Pass 2A visits every quad of the box, as it did before the blocks
-    Shade shade;
+    Shade shade;                               // counters, but for `look`, which is taken from here
     uint64_t pixels_background = 0;
     uint64_t visible_entries = 0;              // list entries with a visible pixel: what Pass 2B fetches
     // Row changes of the SDRAM (a row is 512 words) while Pass 2A fetches a

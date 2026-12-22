@@ -1,7 +1,8 @@
 # The alpha test
 
-Planning document, 2026-12-21. **Decided (the user, 2026-12-21); built and run on
-the board but for step 4: `hist/2026-12-22-alpha-test.md`.** Closes DEP-10 of `gpu-spec.md`. Numbers called estimates are estimates; the rest is counted or measured.
+Planning document, 2026-12-21. **Decided (the user, 2026-12-21); steps 1 to 3
+are built and run on the board (`hist/2026-12-22-alpha-test.md`), step 4 is built and in simulation
+(`hist/2026-12-22-look-before-shading.md`).** Closes DEP-10 of `gpu-spec.md`. Numbers called estimates are estimates; the rest is counted or measured.
 
 ## Why
 
@@ -84,6 +85,10 @@ So these are requirements:
 - A cut-out never writes Pass 2A's depths **nor lowers a block's farthest depth**
   (`tile_hsr.sv`, `word`), or the blocks behind its holes are left out. The one-pixel trial
   does not cover this; the model's test has to.
+- As built: a pixel is left out if it is farther than the depth that has landed at its place, whatever its
+  function, but for ALWAYS. One comparison does for all; LESS would lose at the same depth too, and is shaded for nothing there.
+- Nothing is left out until a translucent pixel of the tile has landed: before that the depths of the tile before
+  may still be there, as the look reads ahead of the tile's own opaque pixels.
 - The look before shading needs a guard: once a triangle with ALWAYS and depth write has been sent in a tile,
   nothing more of that tile is dropped before shading.
 
@@ -92,7 +97,7 @@ So these are requirements:
 Leaves (64 x 32 texels, ARGB1555) all over the lower half of the screen, over an opaque
 ground. The first two columns are **today's RTL in simulation**, with the leaves as translucent
 triangles without depth write: the same pixels are shaded as with the test at the end. The
-last two are an **estimate** by a count clock by clock; for the first two columns that count comes
+last two were an **estimate** by a count clock by clock (what came of it: below); for the first two columns that count comes
 out 2 to 17% below the RTL. 60 frames a second is 1.389 million clocks.
 
 | Leaves | Test at the end, bilinear | Trilinear | With the look before shading, nearest first: bilinear | Trilinear |
@@ -106,7 +111,9 @@ out 2 to 17% below the RTL. 60 frames a second is 1.389 million clocks.
 - The look before shading leaves about a half to a quarter of the pixels to shade if leaves come nearest first, 49 to
   71% in random order, and saves nothing farthest first.
 - A trilinear pixel takes two clocks. Leaves should be bilinear.
-- Frames without cut-outs must cost the same clocks as now; the old scenes check that.
+- **As built**, in simulation: 1.18, 0.85 and 0.86 M bilinear, 1.50, 1.16 and 1.08 M trilinear, for 400, 100 and 900 leaves nearest first.
+- Frames without cut-outs must cost the same clocks as now; the old scenes check that. (With step 4: to the clock
+  without translucent triangles, within 0.04% with them.)
 
 ## What it costs in hardware (estimates, but for what is said to be built)
 
@@ -135,8 +142,8 @@ blender and the wider queue are the risk, so place and route comes before the lo
    `tile_quads`, `tile_shade`, `tile_blend`. **Then 8 seeds at once**, before going on.
 3. **Checks (done).** Old scenes the same image and the same clocks; `leaves` against the model;
    deliberate faults, one for each line under "What must stay exact"; all tests; the board.
-4. **Looking before shading.** Only after 3 is on the board, with its own measurement: it is
-   what makes many leaves affordable, but changes no image.
+4. **Looking before shading (built, in simulation).** With its own measurement: it is
+   what makes many leaves affordable, but changes no image. In `tile_quads`, a quad a clock: `hist/2026-12-22-look-before-shading.md`.
 
 ## Decided
 

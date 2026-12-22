@@ -152,6 +152,10 @@ struct Record {
         }
     }
     bool no_write() const { return (geom[1] >> 29) & 1; }
+    // The look before shading: a pixel at depth d cannot be drawn any more once `landed` has been written there, as
+    // long as depths only come nearer. (LESS would lose at the same depth too; one comparison does for all.)
+    bool hidden_behind(uint16_t d, uint16_t landed) const { return !always() && d > landed; }
+    bool sends_farther() const { return always() && !no_write(); }   // but this one's need not come nearer
     // Its pixels may turn out not to be there. Only for a triangle taken from a translucent list, which is not
     // always what translucent() says: a record the board has set up does not know its list.
     bool cut_out() const { return geom[1] >> 27 & 1; }

@@ -65,6 +65,8 @@
 //                   others above). Only the tiles it covers are drawn.
 //   48  ID          read only: [31:16] 0x5056 ("PV"), [15:0] which form of
 //                   the frame this renderer reads (indexed.hpp, FRAME_FORMAT)
+//   4C  SKIPPED     read only: translucent pixels left out before shading, as
+//                   they were hidden by then (rtl/tile/tile_quads.sv), since reset
 module tile_render #(
     parameter int unsigned AW          = 24,
     parameter int unsigned LIST_AW     = 14,     // the tiles' lists have 2**LIST_AW entries in all
@@ -123,6 +125,7 @@ module tile_render #(
     logic [31:0]   frame_timer, tile_timer;
     logic [15:0]   passed;
     logic [31:0]   quads, records, tex_blocks;
+    logic [31:0]   skipped;        // translucent pixels not shaded, as they are hidden by then
 
     // What a write sets off goes through a register first: the bus's address
     // decode is late in its clock.
@@ -158,6 +161,7 @@ module tile_render #(
             8'h40:   bus_rdata = over;
             8'h44:   bus_rdata = 32'({target_on, target_nv, target_nu});
             8'h48:   bus_rdata = {16'h5056, FRAME_FORMAT};
+            8'h4C:   bus_rdata = skipped;
             default: bus_rdata = 32'd0;
         endcase
     end
@@ -281,6 +285,10 @@ module tile_render #(
     logic               qd_valid, qd_room, qd_empty;
     logic               b_over;         // Pass 2A may still find some of the tile Pass 2B is at
     logic [3:0]         qd_mask, qd_won;
+    logic               qd_always, qd_farther;
+    logic               land;           // the blender writes a depth
+    logic [9:0]         land_id;
+    logic [16:0]        land_depth;
     logic [7:0]         qd_addr;
     logic [11:0]        qd_tag, fr_tag;
     logic [3:0][15:0]   qd_depth;
@@ -290,7 +298,8 @@ module tile_render #(
 
     tile_quads u_quads (
         .clk, .rst,
-        .in_valid(qd_valid), .in_mask(qd_mask), .in_won(qd_won), .in_addr(qd_addr), .in_tag(qd_tag), .in_depth(qd_depth), .room(qd_room),
+        .in_valid(qd_valid), .in_mask(qd_mask), .in_won(qd_won), .in_always(qd_always), .in_farther(qd_farther), .in_addr(qd_addr), .in_tag(qd_tag), .in_depth(qd_depth), .room(qd_room),
+        .tile_start(sh_start), .land, .land_id, .land_depth, .skipped,
         .out_valid(fr_valid), .out_ready(fr_ready), .out_id(fr_id), .out_won(fr_won), .out_tag(fr_tag), .out_depth(fr_depth),
         .empty   (qd_empty)
     );
@@ -305,7 +314,7 @@ module tile_render #(
         .first, .stop,
         .triangles(triangles),
         .rd_x, .rd_y, .rd_tag, .rd_depth,
-        .qd_valid, .qd_mask, .qd_won, .qd_addr, .qd_tag, .qd_depth, .qd_room,
+        .qd_valid, .qd_mask, .qd_won, .qd_always, .qd_farther, .qd_addr, .qd_tag, .qd_depth, .qd_room,
         .quads    (quads),
         .passed   (passed),
         .list_raddr, .list_q, .tri_raddr, .tri_q, .pos_raddr, .pos_q,
@@ -469,6 +478,7 @@ module tile_render #(
         .in_alpha (out_alpha),
         .in_dither(out_id.dither),
         .in_rgb   (out_rgb),
+        .land, .land_id, .land_depth,
         .half     (fill_half),
         .rd_en    (fl_go),
         .rd_id    (fl_next[9:0]),

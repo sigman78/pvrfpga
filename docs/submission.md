@@ -215,7 +215,7 @@ Register addresses are module constants named as in the tables above: `PVR_CTRL`
 
 | Class | File | Holds |
 | --- | --- | --- |
-| `SceneFile(path)` | `pvr_ref export SCENE -o FILE` | one frame: `textures`, `frame` (lists of words), `triangles`, `background`, `fog_colour`, `fog`, the render-to-texture `passes`, and the reference model's `image` and counters to compare with |
+| `SceneFile(path)` | `pvr_ref export SCENE -o FILE` | one frame: `textures`, `frame` (lists of words), `triangles`, `background`, `fog_colour`, `fog`, the render-to-texture `passes`, and the reference model's `image` and counters to compare with (`behind`: how many pixels may be left out before shading; if any are, fewer triangles may be set up for it) |
 | `FramesFile(path)` | `pvr_ref frames SCENE FIRST COUNT -o FILE` | a moving scene: `textures`, and `frames` as (triangles, quads, set-ups for shading, the frame's words) |
 
 The byte layouts are in the comments above `export_scene` and `export_frames` in

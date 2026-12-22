@@ -246,6 +246,10 @@ module tile_attr (
     logic [3:0] quarter_any, quarter_any_c;
     logic [4:0] quarter_at [4], quarter_at_c [4];
     logic [6:0] first_c;
+    // And the four bits below it: the quarter's part of the bits with the first, those of that part with the second. (All
+    // of the way in one clock, 72 bits by up to 67, was the longest path of most placements.)
+    logic [4:0]  at, at_c;
+    logic [19:0] near, near_c;
     always_comb begin
         for (int c = 0; c < 4; c++) begin
             quarter_any_c[c] = |most[17 * c +: 17];
@@ -254,11 +258,17 @@ module tile_attr (
                 if (most[17 * c + i]) quarter_at_c[c] = 5'(i);
         end
         first_c = 7'd0;
+        at_c    = 5'd0;
+        near_c  = {most[15:0], 4'd0};
         for (int c = 0; c < 4; c++)
-            if (quarter_any[c]) first_c = 7'(17 * c) + 7'(quarter_at[c]);
+            if (quarter_any[c]) begin
+                first_c = 7'(17 * c) + 7'(quarter_at[c]);
+                at_c    = quarter_at[c];
+                near_c  = 20'({most, 4'd0} >> (17 * c));
+            end
     end
     /* verilator lint_off UNUSEDSIGNAL */
-    wire [71:0] under = {most, 4'd0} >> first;
+    wire [19:0] under = near >> at;
     /* verilator lint_on UNUSEDSIGNAL */
 
     // 16 log2(1 + (i + 1/2) / 16), rounded.
@@ -421,7 +431,11 @@ module tile_attr (
                 quarter_any <= quarter_any_c;
                 quarter_at  <= quarter_at_c;
             end
-            7'd66: first <= first_c;
+            7'd66: begin
+                first <= first_c;
+                at    <= at_c;
+                near  <= near_c;
+            end
             7'd67: begin
                 below    <= under[3:0];
                 sum_part <= 18'({first, 4'd0}) - 18'sd819 + 18'($signed(lod));

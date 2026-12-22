@@ -78,6 +78,7 @@ PVR_RECORDS = 0x0438
 PVR_TEX_BLOCKS = 0x043C
 PVR_OVER = 0x0440
 PVR_ID = 0x0448            # read only: [31:16] 0x5056, [15:0] the form of the frame it reads (PVR_FRAME_FORMAT)
+PVR_SKIPPED = 0x044C       # translucent pixels not shaded, as they were hidden by then, since reset
 PVR_FRAME_FORMAT = 4       # sim/ref_model/indexed.hpp, FRAME_FORMAT: 4 since there is an alpha test
 PVR_TARGET = 0x0444        # [8] draw into a texture at FB_BASE, 2^[3:0] wide, 2^[7:4] high
 # Where a scene goes in the memory (as in sim/verilator/tb_render.cpp):
@@ -518,10 +519,10 @@ class SceneFile:
 
     def __init__(self, path):
         data = open(path, "rb").read()
-        if data[:4] != b"PVRS" or struct.unpack_from("<I", data, 4)[0] != 5:
-            raise HostLinkError(f"{path} is no scene file of version 5 (pvr_ref export writes one)")
-        (self.background, self.fog_colour, self.quads, self.records, texture_words, passes) = struct.unpack_from("<6I", data, 8)
-        at = 32
+        if data[:4] != b"PVRS" or struct.unpack_from("<I", data, 4)[0] != 6:
+            raise HostLinkError(f"{path} is no scene file of version 6 (pvr_ref export writes one)")
+        (self.background, self.fog_colour, self.quads, self.records, self.behind, texture_words, passes) = struct.unpack_from("<7I", data, 8)
+        at = 36
         self.fog = list(data[at : at + 64])
         at += 64
 
@@ -535,17 +536,23 @@ class SceneFile:
         (self.triangles, self.frame), at = take_frame(data, at)
         self.image = words(SCREEN_W * SCREEN_H)
         # The render-to-texture passes before the frame:
-        # (address, log2 width, log2 height, quads, set-ups for shading, triangles, the frame's words)
+        # (address, log2 width, log2 height, quads, set-ups for shading, pixels that may be skipped, triangles, the frame's words)
         self.passes = []
         for _ in range(passes):
-            head = struct.unpack_from("<5I", data, at)
-            frame, at = take_frame(data, at + 20)
+            head = struct.unpack_from("<6I", data, at)
+            frame, at = take_frame(data, at + 24)
             self.passes.append(head + frame)
         self.textures_after = words(texture_words)
         if at != len(data):
             raise HostLinkError(f"{path}: {len(data) - at} bytes too many")
         if texture_words > SCENE_FB:
             raise HostLinkError(f"{path}: the textures do not fit below the framebuffer")
+
+
+def set_ups_right(records, skipped, want, behind):
+    """The triangles set up for shading are the model's, if no pixel of the frame can be hidden by one that has an alpha
+    test. If some can, how many are not shaded for it is a matter of clocks, and some triangles are not needed at all."""
+    return skipped <= behind and (records == want or skipped > 0)
 
 
 def save_image(path, words):
@@ -618,19 +625,20 @@ def cmd_render(link, args):
             print("this bitstream's renderer cannot draw into a texture")
             return 1
         pass_clocks = 0
-        for n, (base, nu, nv, quads, records, triangles, frame_words) in enumerate(scene.passes):
+        for n, (base, nu, nv, quads, records, behind, triangles, frame_words) in enumerate(scene.passes):
             link.mem_write(SCENE_FRAME, frame_words)
-            quads0, records0, passed0 = link.read_many([PVR_QUADS, PVR_RECORDS, PVR_PASSED])
+            quads0, records0, passed0, skipped0 = link.read_many([PVR_QUADS, PVR_RECORDS, PVR_PASSED, PVR_SKIPPED])
             link.write_many([(PVR_FB_BASE, base), (PVR_TARGET, 0x100 | nv << 4 | nu), (PVR_CTRL, 3)])
             deadline = time.monotonic() + 5.0
             while link.read(PVR_CTRL) & 1:
                 if time.monotonic() > deadline:
                     print(f"pass {n} did not finish in 5 s")
                     return 1
-            clocks, got_quads, got_records, passed, loaded = link.read_many(
-                [PVR_CLOCKS, PVR_QUADS, PVR_RECORDS, PVR_PASSED, PVR_TRIANGLES])
+            clocks, got_quads, got_records, passed, loaded, skipped = link.read_many(
+                [PVR_CLOCKS, PVR_QUADS, PVR_RECORDS, PVR_PASSED, PVR_TRIANGLES, PVR_SKIPPED])
             pass_clocks += clocks
-            if ((got_quads - quads0) & 0xFFFFFFFF != quads or (got_records - records0) & 0xFFFFFFFF != records
+            if ((got_quads - quads0) & 0xFFFFFFFF != quads
+                    or not set_ups_right((got_records - records0) & 0xFFFFFFFF, (skipped - skipped0) & 0xFFFFFFFF, records, behind)
                     or passed != passed0 or loaded != triangles):
                 print(f"pass {n}: the counters are not the model's")
                 failed = True
@@ -659,16 +667,17 @@ def cmd_render(link, args):
     link.write(FB_STATUS, 1)
 
     for frame in range(args.frames):
-        quads0, records0, passed0 = link.read_many([PVR_QUADS, PVR_RECORDS, PVR_PASSED])
+        quads0, records0, passed0, skipped0 = link.read_many([PVR_QUADS, PVR_RECORDS, PVR_PASSED, PVR_SKIPPED])
         link.write(PVR_CTRL, 3 if frame == 0 else 1)
         deadline = time.monotonic() + 10.0
         while link.read(PVR_CTRL) & 1:
             if time.monotonic() > deadline:
                 print("the frame did not finish in 10 s")
                 return 1
-        clocks, bin_clocks, tile_clocks, passed, quads, records, blocks, over, loaded = link.read_many(
+        clocks, bin_clocks, tile_clocks, passed, quads, records, blocks, over, loaded, skipped = link.read_many(
             [PVR_CLOCKS, PVR_LOAD_CLOCKS, PVR_TILE_CLOCKS, PVR_PASSED, PVR_QUADS, PVR_RECORDS, PVR_TEX_BLOCKS, PVR_OVER,
-             PVR_TRIANGLES])
+             PVR_TRIANGLES, PVR_SKIPPED])
+        skipped = (skipped - skipped0) & 0xFFFFFFFF
         quads, records = (quads - quads0) & 0xFFFFFFFF, (records - records0) & 0xFFFFFFFF
         dropped = (passed - passed0) & 0xFFFF or loaded != scene.triangles
         if frame == 0 or frame == args.frames - 1:
@@ -676,8 +685,11 @@ def cmd_render(link, args):
             print(f"frame {frame}: {clocks} clocks ({hz / clocks:.1f} frames a second at {args.clock:.2f} MHz): the load {bin_clocks}, "
                   f"a tile {(clocks - bin_clocks) / 300:.0f} on average, {tile_clocks} the longest, {over} of 300 over the budget")
             print(f"  quads {quads} (the model {scene.quads}), triangles set up for shading {records}"
-                  f"{f' (the model {scene.records})' if frame == 0 else ''}, texture blocks {blocks}, triangles loaded {loaded}, list entries passed over {(passed - passed0) & 0xFFFF}")
-        if quads != scene.quads or dropped or (frame == 0 and records != scene.records):
+                  f"{f' (the model {scene.records})' if frame == 0 and not scene.behind else ''}, texture blocks {blocks}, triangles loaded {loaded}, list entries passed over {(passed - passed0) & 0xFFFF}")
+            if scene.behind or skipped:
+                print(f"  translucent pixels not shaded, as they were hidden by then: {skipped} (at most {scene.behind} can be); "
+                      f"with all of them shaded {scene.records} triangles would have been set up")
+        if quads != scene.quads or dropped or skipped > scene.behind or (frame == 0 and not set_ups_right(records, skipped, scene.records, scene.behind)):
             print(f"frame {frame}: the counters are not the model's")
             failed = True
 

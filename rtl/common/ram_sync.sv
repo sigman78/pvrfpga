@@ -1,7 +1,8 @@
 // A memory with one clock, one port that writes and one that reads; the
 // read takes a clock and, with `rd_en` low, keeps the word it had. In the
 // FPGA this is block RAM. Reading an address in the clock in which it is
-// written gives the old word or the new one: do not.
+// written may give the old word, the new one or neither: do not use it.
+// (The simulation gives the old one with every bit turned over.)
 module ram_sync #(
     parameter int unsigned WIDTH = 16,
     parameter int unsigned DEPTH = 1024,
@@ -22,6 +23,10 @@ module ram_sync #(
 
     always_ff @(posedge clk) begin
         if (wr_en) mem[wr_addr] <= wr_data;
+`ifdef VERILATOR
+        if (rd_en) rd_data <= (wr_en && wr_addr == rd_addr) ? ~mem[rd_addr] : mem[rd_addr];
+`else
         if (rd_en) rd_data <= mem[rd_addr];
+`endif
     end
 endmodule

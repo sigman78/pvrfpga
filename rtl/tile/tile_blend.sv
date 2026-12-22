@@ -66,6 +66,11 @@ module tile_blend #(
     input  logic        in_dither,
     input  logic [23:0] in_rgb,
 
+    // The depth memory's writes, for those who look before shading (rtl/tile/tile_quads.sv).
+    output logic        land,
+    output logic [9:0]  land_id,
+    output logic [16:0] land_depth,             // on top: by a translucent pixel; if not, there is none yet
+
     input  logic        half,                   // the tile being drawn; changes only while not busy
 
     // The other tile, to the framebuffer: a colour is there three clocks
@@ -276,6 +281,10 @@ module tile_blend #(
         );
     end
     assign there_2 = q[half];
+
+    assign land       = depth_we_6;
+    assign land_id    = id_6;
+    assign land_depth = depth_6;
 
     // The depths, of the tile being drawn only.
     ram_sync #(.WIDTH(17), .DEPTH(1024)) u_depth (

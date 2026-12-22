@@ -272,8 +272,32 @@ int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, const std::vector
     }
     std::array<int, TILE * TILE> written;     // the depth last written by a translucent pixel; -1: none has
     written.fill(-1);
-    for (const Fragment& f : over_it) {
+    struct Write {
+        size_t n;       // the pixel's place in the order
+        uint16_t depth;
+    };
+    std::array<std::vector<Write>, TILE * TILE> landed;     // the same, all of them
+    bool farther = false;                     // a triangle that may write a farther depth has been: no more is left out
+    for (size_t n = 0; n < over_it.size(); n++) {
+        const Fragment& f = over_it[n];
         const Record& r = pb[f.number];
+        const auto& writes = landed[size_t(f.y * TILE + f.x)];
+        farther |= r.sends_farther();
+        fragments_behind += !farther && !writes.empty() && r.hidden_behind(f.depth, writes.back().depth);
+        int before = look ? look(ty * TILES_X + tx, n) : LOOK_NO;
+        bool skip = before == LOOK_SKIP;
+        if (before >= 0 && !farther)
+            for (size_t i = writes.size(); i-- > 0;)
+                if (writes[i].n + size_t(before) < n) {
+                    skip = r.hidden_behind(f.depth, writes[i].depth);
+                    break;
+                }
+        if (skip) {
+            int last = written[size_t(f.y * TILE + f.x)];
+            fragments_skipped++;
+            skipped_wrong += last < 0 ? f.won : r.wins(f.depth, uint16_t(last));
+            continue;
+        }
         Kept& c = kept[size_t(f.y * TILE + f.x)];
         fetch(f.number);
         fragments++;
@@ -285,7 +309,7 @@ int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, const std::vector
             fragments_hidden++;
         } else {
             c = {over(r.blend(), s.a, s, c.c), r.dither()};
-            if (!r.no_write()) last = f.depth;
+            if (!r.no_write()) last = f.depth, landed[size_t(f.y * TILE + f.x)].push_back({n, f.depth});
         }
     }
     for (int y = 0; y < TILE; y++)
@@ -319,6 +343,7 @@ Frame render_tiles(const std::vector<Record>& pb, const World& world, Stats* sta
     Shade shade;
     Stats local;
     Stats& s = stats ? *stats : local;
+    shade.look = s.shade.look;
     s.triangles = int(pb.size());
 
     for (int ty = 0; ty < tiles_y; ty++) {

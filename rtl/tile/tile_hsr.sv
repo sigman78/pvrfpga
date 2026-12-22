@@ -85,6 +85,8 @@ module tile_hsr #(
     output logic                 qd_valid,
     output logic [3:0]           qd_mask,
     output logic [3:0]           qd_won,     // of those: they win against the depths here
+    output logic                 qd_always,  // the triangle's depth function is ALWAYS
+    output logic                 qd_farther, // and it writes depth: it may put a farther one there
     output logic [7:0]           qd_addr,
     output logic [11:0]          qd_tag,
     output logic [3:0][15:0]     qd_depth,
@@ -471,6 +473,8 @@ module tile_hsr #(
         qd_valid   <= over && |sent && !rst;
         qd_mask    <= sent;
         qd_won     <= won;
+        qd_always  <= (b_func == ALWAYS);
+        qd_farther <= (b_func == ALWAYS) && !b_no_write;
         qd_addr    <= b_addr;
         qd_tag     <= b_tag;
         for (int k = 0; k < 4; k++) qd_depth[k] <= b_depth[k];
@@ -703,4 +707,10 @@ module tile_hsr #(
             quads    <= 32'd0;
         end
     end
+`ifndef SYNTHESIS
+    // Two quads in two clocks are one triangle's: what goes along with a quad may come from the stage in front of it.
+    always_ff @(posedge clk) begin
+        if (!rst) assert (!(a_valid && b_valid && a_tag != b_tag)) else $error("tile_hsr: two triangles' quads without a clock between");
+    end
+`endif
 endmodule

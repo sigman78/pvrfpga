@@ -188,7 +188,7 @@ Mode word:
 | DEP-9 | Stencil | none | `NO?` |
 | DEP-10 | Alpha test | material word 7, bits 7:0: the reference, for translucent entries only. A fragment is drawn if its alpha (OUT-16) is at least the reference; if not it changes neither colour nor depth. 0: every fragment is drawn. Works with every blend function (`replace` gives solid leaves). The image is that of alpha test, depth test and write for each triangle in turn, in list order. The only function: at least | `OK` (`hist/2026-12-22-alpha-test.md`) |
 | DEP-14 | Limit of the alpha test | a reference above 0 together with ALWAYS and depth write is not allowed; the host refuses it (`fits()`), the result on the device is not specified. ALWAYS without depth write is allowed | `OK` (`hist/2026-12-22-alpha-test.md`) |
-| DEP-15 | Order for the host (advice, not a rule) | the device draws a tile's opaque triangles first, whatever the host does. Among the translucent entries: first those with an alpha test, nearest first, then the blended ones, farthest first. Give what has no holes as opaque. The image is right in any order that is right without an alpha test; the order decides how many fragments are shaded for nothing | `PLAN` (it saves nothing until hidden fragments are dropped before shading: `alpha-test.md`, step 4) |
+| DEP-15 | Order for the host (advice, not a rule) | the device draws a tile's opaque triangles first, whatever the host does. Among the translucent entries: first those with an alpha test, nearest first, then the blended ones, farthest first. Give what has no holes as opaque. The image is right in any order that is right without an alpha test; the order decides how many fragments are shaded for nothing | `PLAN` (fragments hidden by an alpha-tested one are left out before shading, so nearest first saves time: in simulation, not yet run on the board, `hist/2026-12-22-look-before-shading.md`) |
 | DEP-11 | Early rejection of hidden work | shading is deferred: once a pixel for opaque triangles; translucent ones are tested before they are shaded | `OK` |
 | DEP-12 | Block rejection in the visibility pass (8 x 8, by edges and by depth) | `step5-walk.md`; a block's depth is lowered only by a triangle that covers it | `OK` |
 
@@ -278,6 +278,7 @@ Registers at `0x0400` (32 bits):
 | `40` | `OVER` | R | last frame: tiles over the 60 Hz budget |
 | `44` | `TARGET` | RW | [8] render to texture, [3:0] log2 width, [7:4] log2 height |
 | `48` | `ID` | R | CTL-10 |
+| `4C` | `SKIPPED` | R | translucent pixels left out before shading, as they were hidden by then (DEP-15); counter since reset. In simulation, not yet run on the board |
 
 | ID | Item | Status |
 | --- | --- | --- |
@@ -324,7 +325,7 @@ Every `?` above, grouped by what would close it. This list is the input for the 
 planning round; nothing in it is decided.
 
 **A. The rest of alpha.** OUT-18 (alpha at the vertex: a seventh plane). The alpha test
-(DEP-10) is built; what is left of it is to shade less (`alpha-test.md`, step 4).
+(DEP-10) is built; shading less with it is in simulation (`hist/2026-12-22-look-before-shading.md`).
 
 **B. Small independent modes.** Each is a mode bit, a few gates in one module, a scene in
 the model:

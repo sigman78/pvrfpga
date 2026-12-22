@@ -96,7 +96,7 @@ The block diagram is in `README.md` beside this file.
 
 | What | Notes |
 | --- | --- |
-| Leaves that cost less | The alpha test is there (`hist/2026-12-22-alpha-test.md`), but every leaf in front of the ground is shaded, 88% of the pixels for nothing with 400 of them. Next: looking at the depths before shading (`alpha-test.md`, step 4) |
+| Leaves that cost less | Pixels hidden by a leaf that has landed are left out before shading: built, in simulation (`hist/2026-12-22-look-before-shading.md`). Left: the board. A leaf's own holes are still shaded |
 | How 4,095 triangles a frame reach the board | The 3 Mbaud UART carries 5,000 bytes in a 60th of a second: about 100 triangles as vertices and lists, so larger moving scenes are loaded whole and played from the board's memory. Ways out: the ESP32 over SPI, a soft processor |
 | Double buffering: front and back buffer swapped at vsync by the hardware | The PC swaps now |
 | 100 MHz with the renderer in | Decision 1 |

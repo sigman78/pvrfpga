@@ -1,5 +1,5 @@
 # A hook for nextpnr (--pre-place): where the block RAMs of the frame's
-# memories go.
+# memories go, and in which part of the chip some multipliers.
 #
 # The frame's copy in block RAM (rtl/tile/tile_load.sv) is wide memories of
 # 4,096 words: the attributes are 22 block RAMs, positions and triangles 8 to
@@ -14,6 +14,12 @@
 # in it, side by side from the right, each memory's RAMs in the order of their
 # bits; KEEP_FREE sites at the right end of the row are left out. Every RAM
 # not named is left to the placer.
+#
+# The multipliers of the shading's set-up (rtl/tile/tile_attr.sv) are kept in
+# the left half of two rows. That is where the placer has them anyway, but the
+# upper of the two rows is nearly full, and in one placement of four it put one of them at
+# the other end of the chip, 100 tiles from its registers: 63 to 73 MHz
+# (docs/hist/2026-12-22-look-before-shading.md).
 #
 # The RAMs are found by their names in the design. If a memory named here has
 # none, the run is stopped: the names have changed, and a placement without
@@ -31,6 +37,9 @@ PLAN = {
     # Pass 2B's side: what the shading's set-up reads.
     1: [r"u_load\.u_tri2\.mem\.0\.(\d+)$", r"u_load\.u_att\.mem\.0\.(\d+)$", r"u_load\.u_pos2\.mem\.0\.(\d+)$"],
 }
+
+# The multipliers whose names match stay within x0, y0 to x1, y1.
+KEEP = [("attr", r"u_shade\.u_attr\.", (0, 24, 60, 60))]
 
 rows = {}
 for bel in ctx.getBels():
@@ -57,9 +66,18 @@ for row, patterns in PLAN.items():
             cell.setAttr("BEL", rows[ys[row]][at])
             at += 1
             placed += 1
-print(f"ram_floorplan: {placed} block RAMs given their sites")
+kept = 0
+for region, pattern, box in KEEP:
+    found = [name for name, cell in ctx.cells if cell.type == "MULT18X18D" and re.search(pattern, name)]
+    if not found:
+        missing.append(pattern)
+    ctx.createRectangularRegion(region, *box)
+    for name in found:
+        ctx.constrainCellToRegion(name, region)
+        kept += 1
+print(f"ram_floorplan: {placed} block RAMs given their sites, {kept} multipliers a part of the chip")
 if missing:
-    print("ram_floorplan: no block RAMs found by name for " + ", ".join(missing), file=sys.stderr)
+    print("ram_floorplan: nothing found by name for " + ", ".join(missing), file=sys.stderr)
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(1)

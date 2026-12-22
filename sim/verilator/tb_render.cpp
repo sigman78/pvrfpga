@@ -76,6 +76,18 @@ struct Bench {
     // Where the clocks go: in Pass 2A, in Pass 2B, and of those with a pixel waiting for its triangle's set-up.
     // (The numbers are tile_render's states A_HSR, A_WAIT, A_READY; B_WAIT, B_TAKE.)
     long fragments = 0, not_drawn = 0;     // translucent pixels shaded; of those, that the end does not draw
+    // What the look before shading does with each translucent pixel, in their order, by tile: left out, or not.
+    std::array<std::vector<bool>, TILES> left_out;
+    // The register SKIPPED, without a clock for it: a read more would move all frames after it against the refresh, and
+    // the old scenes' clocks are compared from one version to the next. The register itself is read once, at the end.
+    uint32_t skipped() { return dut->rootp->tb_render__DOT__u_render__DOT__skipped; }
+    template <class R> void see_look(R* r) {
+        if (!(r->tb_render__DOT__u_render__DOT__u_quads__DOT__v >> 3 & 1)) return;      // stage 4 of [4:1]
+        unsigned mask = r->tb_render__DOT__u_render__DOT__u_quads__DOT__stay, out = r->tb_render__DOT__u_render__DOT__u_quads__DOT__leave_out;
+        auto& tile = left_out[size_t(r->tb_render__DOT__u_render__DOT__b_ty * TILES_X + r->tb_render__DOT__u_render__DOT__b_tx)];
+        for (int k = 0; k < 4; k++)
+            if ((mask | out) >> k & 1) tile.push_back(out >> k & 1);
+    }
     long hsr_clocks = 0, shade_clocks = 0, waiting_clocks = 0, a_idle_clocks = 0, b_idle_clocks = 0;
     template <class R> static bool dut_fr(R* r) { return r->tb_render__DOT__u_render__DOT__fr_valid && r->tb_render__DOT__u_render__DOT__fr_ready; }
     template <class R> static bool dut_not_drawn(R* r) {
@@ -83,6 +95,7 @@ struct Bench {
     }
     void draw(uint64_t limit, const std::vector<Record>& records) {
         auto* r = dut->rootp;
+        for (auto& t : left_out) t.clear();
         tick();
         while (dut->busy && clock < limit) {
             if (r->tb_render__DOT__u_render__DOT__u_hsr__DOT__su_done && r->tb_render__DOT__u_render__DOT__u_hsr__DOT__su_drawn) {
@@ -106,6 +119,7 @@ struct Bench {
             b_idle_clocks += b_state == 1;
             fragments += dut_fr(r);
             not_drawn += dut_not_drawn(r);
+            see_look(r);
             waiting_clocks += r->tb_render__DOT__u_render__DOT__u_shade__DOT__w_valid && !r->tb_render__DOT__u_render__DOT__u_shade__DOT__w_ok;
             if (r->tb_render__DOT__u_render__DOT__u_shade__DOT__su_done) {
                 size_t n = r->tb_render__DOT__u_render__DOT__u_shade__DOT__su_triangle;
@@ -267,6 +281,7 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
 
     b.write(0x14, FB_BASE);
     uint32_t quads0 = b.read(0x34), records0 = b.read(0x38), passed0 = b.read(0x30);
+    const uint32_t skipped0 = b.skipped();
     b.write(0x00, 3);   // draw, and forget the textures of the scene before
     long fragments0 = b.fragments, not_drawn0 = b.not_drawn;
     long setups0 = b.setups, wrong0 = b.wrong_setups, shade0 = b.shade_setups;
@@ -313,6 +328,18 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     uint32_t entries = indexed.frame.offset[TILES];
     uint32_t quads = b.read(0x34) - quads0, fetched = b.read(0x38) - records0, blocks = b.read(0x3C);   // counted from the forgetting
     uint32_t over = b.read(0x40);
+    // Which translucent pixels are left out before shading is a matter of clocks. The model is told which they were and
+    // goes through the frame again: then its counts are the RTL's, and it says whether one of them should have been drawn.
+    uint32_t skipped = b.skipped() - skipped0;
+    const uint64_t all = stats.shade.fragments, behind = stats.shade.fragments_behind;
+    size_t looked_at = 0;
+    for (const auto& t : b.left_out) looked_at += t.size();
+    if (skipped) {
+        Stats again;
+        again.shade.look = [&](int tile, size_t n) { return n < b.left_out[size_t(tile)].size() && b.left_out[size_t(tile)][n] ? Shade::LOOK_SKIP : Shade::LOOK_NO; };
+        differ += render(pb, drawn, &again, &lists) != want;
+        stats = again;
+    }
     std::printf("%s (seed %u): %zu triangles", name.c_str(), seed, pb.size());
     if (pb.size() != made_triangles) std::printf(" of %zu (the first that fit)", made_triangles);
     std::printf(", %zu vertices, %u list entries, %zu words; %s", indexed.frame.vertices.size(), entries, indexed.frame.words(),
@@ -338,6 +365,12 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
                 clocks, 5e8 / 6 / clocks, 1e8 / clocks, bin, (clocks - bin) / 300.0, worst, over);
     std::printf("  quads %u (the model %llu), shading set-ups %u (the model %llu), texture blocks %u, list entries passed over %u (should be %u)\n", quads,
                 (unsigned long long)stats.hsr.quads, fetched, (unsigned long long)stats.shade.hw_fetches, blocks, dropped, passed_over);
+    if (behind || skipped)
+        std::printf("  translucent pixels %llu, left out before shading %u (the model %llu), at most %llu could be; of those left out %llu would have been drawn\n",
+                    (unsigned long long)all, skipped, (unsigned long long)stats.shade.fragments_skipped, (unsigned long long)behind, (unsigned long long)stats.shade.skipped_wrong);
+    bool look_ok = looked_at == all && skipped == stats.shade.fragments_skipped && skipped <= behind && !stats.shade.skipped_wrong;
+    // (An image does not show a look that finds nothing. Most of what can be left out has to be: 96% and more when this was written.)
+    if (name == "forest" || name == "leaves") look_ok &= skipped * uint64_t(10) >= behind * 9;
     long shaded = b.fragments - fragments0, not_drawn = b.not_drawn - not_drawn0, clear = long(stats.shade.fragments_clear + stats.shade.fragments_hidden);
     if (stats.shade.fragments || shaded)
         std::printf("  translucent pixels shaded %ld (the model %llu), of them not drawn %ld (the model %ld)\n", shaded, (unsigned long long)stats.shade.fragments,
@@ -352,7 +385,7 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
         std::printf("  before it %zu passes into textures: %llu clocks; %s\n", world.before.size(), (unsigned long long)pass_clocks,
                     passes_ok ? "the textures are the model's" : "NOT the model's");
     bool ok = !differ && passes_ok && quads == stats.hsr.quads && fetched == stats.shade.hw_fetches && dropped == passed_over && b.wrong_setups == wrong0 &&
-              shaded == long(stats.shade.fragments) && not_drawn == clear;
+              look_ok && shaded == long(stats.shade.fragments) && not_drawn == clear;
     if (b.dut->model_errors) {
         std::printf("  the SDRAM model counted %u broken rules\n", b.dut->model_errors);
         ok = false;
@@ -383,6 +416,10 @@ int main(int argc, char** argv) {
     if (load) std::printf("another reader on the memory: load %d\n", load);
     bool ok = true;
     for (auto& [name, seed] : todo) ok &= run(b, name, seed, out_dir);
+    if (uint32_t want = b.skipped(), got = b.read(0x4C); got != want) {
+        std::printf("the register SKIPPED reads %u, not %u\n", got, want);
+        ok = false;
+    }
     b.dut->final();
     std::printf("tb_render: %s\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;

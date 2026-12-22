@@ -94,9 +94,9 @@ int run(const Scene& scene, unsigned seed, const std::string& out) {
                         k + 1 < Shade::RECORD_CACHES ? "," : "\n");
     }
     if (s.shade.fragments)
-        std::printf("  translucent pixels shaded %llu (%.2f a screen pixel), of them not there by the alpha test %llu, hidden by a cut-out %llu\n",
+        std::printf("  translucent pixels shaded %llu (%.2f a screen pixel), of them not there by the alpha test %llu, hidden by a cut-out %llu; behind one, whether there or not, %llu\n",
                     (unsigned long long)s.shade.fragments, s.shade.fragments / pixels, (unsigned long long)s.shade.fragments_clear,
-                    (unsigned long long)s.shade.fragments_hidden);
+                    (unsigned long long)s.shade.fragments_hidden, (unsigned long long)s.shade.fragments_behind);
     if (s.shade.textured_pixels) {
         std::printf("  textured pixels %llu; texture cache, words fetched a frame (blocks):", (unsigned long long)s.shade.textured_pixels);
         for (const TexCache& c : s.shade.caches)
@@ -224,15 +224,16 @@ IndexedScene indexed_scene(const Scene& scene, unsigned seed, World& world, std:
 }
 
 // The scene for the board. All numbers little-endian:
-//   "PVRS", u32 version (5)
-//   u32 background, fog colour, quads, triangles set up for shading, texture words,
+//   "PVRS", u32 version (6)
+//   u32 background, fog colour, quads, triangles set up for shading, translucent pixels that can be
+//       left out before shading (if there are any, fewer triangles may be set up), texture words,
 //       passes into textures before the frame
 //   64 bytes: the fog table
 //   u16 x texture words: memory from word 0
 //   the frame (put_frame above)
 //   u16 x 640 x 480: the image
 //   for each pass: u32 the texture's address, log2 of its width, of its height,
-//                  quads, triangles set up for shading; then its frame as above
+//                  quads, triangles set up for shading, pixels that can be left out; then its frame as above
 //   u16 x texture words: the memory from word 0 after the passes
 int export_scene(const Scene& scene, unsigned seed, const std::string& path) {
     World world;
@@ -258,7 +259,7 @@ int export_scene(const Scene& scene, unsigned seed, const std::string& path) {
             Stats ps;
             draw_into(records, drawn, pass.target, &ps, &lists);
             p32(pass.target.base), p32(uint32_t(pass.target.nu)), p32(uint32_t(pass.target.nv));
-            p32(uint32_t(ps.hsr.quads)), p32(uint32_t(ps.shade.hw_fetches));
+            p32(uint32_t(ps.hsr.quads)), p32(uint32_t(ps.shade.hw_fetches)), p32(uint32_t(ps.shade.fragments_behind));
             passes << body.str();
         }
     }
@@ -271,11 +272,12 @@ int export_scene(const Scene& scene, unsigned seed, const std::string& path) {
     Frame frame = render(pb, drawn, &s, &lists);
 
     out << "PVRS";
-    u32(5);
+    u32(6);
     u32(world.background);
     u32(world.fog_colour);
     u32(uint32_t(s.hsr.quads));
     u32(uint32_t(s.shade.hw_fetches));
+    u32(uint32_t(s.shade.fragments_behind));
     u32(uint32_t(world.mem.size()));
     u32(uint32_t(indexed.before.size()));
     for (int i = 0; i < 64; i++) out.put(char(world.fog[i]));
