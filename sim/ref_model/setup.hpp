@@ -37,6 +37,8 @@ struct Material {
     bool depth_write = true;  // without: what is given after it is tested as if it were not there
     int blend = BLEND_REPLACE;   // of a translucent triangle: how it goes over what is there (pixel.hpp, over())
     int alpha = 255;          // of the same: 0 .. 255, with BLEND_ADD and BLEND_ALPHA; times the texel's, if it has one
+    int alpha_ref = 0;        // of the same, with any blend: a pixel whose alpha is below this is not drawn and writes no
+                              // depth (0: every pixel is). Not with DEPTH_ALWAYS and depth write together
     int clip_w = SCREEN_W, clip_h = SCREEN_H;   // the render target, if it is smaller than the screen
 };
 

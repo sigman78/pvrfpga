@@ -26,6 +26,7 @@ void Hsr::clear() {
     for (auto& m : shown) m.fill(DEPTH_FAR);
     for (auto& m : tag) m.fill(TAG_NONE);
     farthest.fill(DEPTH_FAR);
+    cut_outs = false;
 }
 
 int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty, std::vector<Fragment>* fragments) {
@@ -65,6 +66,11 @@ int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty, std::vector<
     uint32_t z_least = uint32_t(zx < 0 ? LAST * zx : 0) + uint32_t(zy < 0 ? LAST * zy : 0);   // to the nearest corner
     uint64_t z_span = uint64_t(LAST) * uint64_t(std::abs(int64_t(zx))) + uint64_t(LAST) * uint64_t(std::abs(int64_t(zy)));
 
+    // What a cut-out hides is not known here: its depths stay out of the memories, and what may be meant for its
+    // pixels goes on. (The triangle's own pixels are all at different places.)
+    bool writes = !r.no_write() && !(fragments && r.cut_out());
+    bool nearer_too = fragments && cut_outs && r.depth_func() == DEPTH_EQUAL;
+
     int visited = 0;
     for (int top = y0 & ~LAST; top <= y1; top += B) {
         for (int left = x0 & ~LAST; left <= x1; left += B) {
@@ -95,7 +101,7 @@ int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty, std::vector<
                 bool hidden = !r.always() && sound && (or_equal ? nearest > word : nearest >= word);
                 // The block's word is never below the depth of any of its 64 pixels. A triangle that wins
                 // only at equal depth changes no depth: where it loses, a farther one may stay.
-                if (!hidden && !r.no_write() && r.depth_func() != DEPTH_EQUAL) {
+                if (!hidden && writes && r.depth_func() != DEPTH_EQUAL) {
                     if (r.always()) word = !sound ? DEPTH_FAR : covered ? far : std::max(word, far);
                     else if (covered && sound) word = std::min(word, far);
                 }
@@ -119,10 +125,11 @@ int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty, std::vector<
                         uint16_t d = uint16_t((z + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
                         // Nearer wins, and of two at the same depth the one that came first,
                         // unless the triangle's depth function says otherwise.
-                        if (r.wins(d, depth[k][index(x, y)])) {
-                            if (!r.no_write()) depth[k][index(x, y)] = d;
+                        bool won = r.wins(d, depth[k][index(x, y)]);
+                        if (won || (nearer_too && d < depth[k][index(x, y)])) {
+                            if (won && writes) depth[k][index(x, y)] = d;
                             if (fragments) {
-                                fragments->push_back({number, x, y, d});
+                                fragments->push_back({number, x, y, d, won});
                             } else {
                                 shown[k][index(x, y)] = d;
                                 tag[k][index(x, y)] = number;
@@ -136,7 +143,7 @@ int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty, std::vector<
         }
     }
     quads += visited;
-    if (fragments) quads_over += visited;
+    if (fragments) quads_over += visited, cut_outs |= r.cut_out();
     return visited;
 }
 
@@ -263,13 +270,23 @@ int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, const std::vector
             }
         }
     }
+    std::array<int, TILE * TILE> written;     // the depth last written by a translucent pixel; -1: none has
+    written.fill(-1);
     for (const Fragment& f : over_it) {
         const Record& r = pb[f.number];
         Kept& c = kept[size_t(f.y * TILE + f.x)];
         fetch(f.number);
         fragments++;
         Rgba s = colour(r, move(r), f.x, f.y, f.depth, true);
-        c = {over(r.blend(), s.a, s, c.c), r.dither()};
+        int& last = written[size_t(f.y * TILE + f.x)];
+        if (r.cut_out() && s.a < r.alpha_ref()) {
+            fragments_clear++;
+        } else if (last < 0 ? !f.won : !r.wins(f.depth, uint16_t(last))) {
+            fragments_hidden++;
+        } else {
+            c = {over(r.blend(), s.a, s, c.c), r.dither()};
+            if (!r.no_write()) last = f.depth;
+        }
     }
     for (int y = 0; y < TILE; y++)
         for (int x = 0; x < TILE; x++) {
@@ -405,12 +422,13 @@ Frame immediate_frame(const std::vector<Record>& pb, const World& world) {
                     if (!inside) continue;
                     uint16_t d = uint16_t((r.z0() + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
                     if (r.wins(d, depth[y * SCREEN_W + x])) {
-                        if (!r.no_write()) depth[y * SCREEN_W + x] = d;
                         uint32_t value[Record::PLANES];
                         for (int i = 0; i < Record::PLANES; i++)
                             value[i] = r.shade[3 * i] + r.shade[3 * i + 1] * uint32_t(x) + r.shade[3 * i + 2] * uint32_t(y);
                         Kept& c = kept[size_t(y * SCREEN_W + x)];
                         Rgba s = shade_colour(r, value, d, translucent, world);
+                        if (translucent && r.cut_out() && s.a < r.alpha_ref()) continue;   // it is not there at all
+                        if (!r.no_write()) depth[y * SCREEN_W + x] = d;
                         c = {translucent ? over(r.blend(), s.a, s, c.c) : s, r.dither()};
                     }
                 }

@@ -45,6 +45,7 @@
 //               [28]: nearer or equal wins. Both: only equal wins
 //          [29] no depth write: a pixel it wins keeps the depth that was there
 //               for the tests of later triangles (its own depth is what fog goes by)
+//          [27] of a triangle in a translucent list: it has an alpha test (field 20)
 //    2     E0 of edge 0 (signed)
 //    3     [15:0] A, [31:16] B of edge 0 (signed 16 bits each)
 //    4, 5  edge 1
@@ -88,7 +89,8 @@
 //          width and height
 //   20     for a triangle in a translucent list: [1:0] how it goes over what is there
 //          (0 in its place, 1 added, 2 blended by the alpha, 3 multiplied), [15:8] the alpha,
-//          which the texel's is multiplied by
+//          which the texel's is multiplied by, [23:16] the reference of the alpha test: a pixel
+//          whose alpha is below it is not there, neither its colour nor its depth (0: no test)
 //   21-31  0
 //
 // Pass 2B reads fields 0 to 20.
@@ -149,6 +151,9 @@ struct Record {
         }
     }
     bool no_write() const { return (geom[1] >> 29) & 1; }
+    // Its pixels may turn out not to be there. Only for a triangle taken from a translucent list, which is not
+    // always what translucent() says: a record the board has set up does not know its list.
+    bool cut_out() const { return geom[1] >> 27 & 1; }
     int32_t e0(int edge) const { return int32_t(geom[2 + 2 * edge]); }
     int16_t a(int edge) const { return int16_t(geom[3 + 2 * edge] & 0xFFFF); }
     int16_t b(int edge) const { return int16_t(geom[3 + 2 * edge] >> 16); }
@@ -181,6 +186,7 @@ struct Record {
     int tex_nv() const { return shade[19] >> 28 & 15; }
     int blend() const { return int(shade[20] & 3); }
     int alpha() const { return int(shade[20] >> 8 & 255); }
+    int alpha_ref() const { return int(shade[20] >> 16 & 255); }
 };
 
 }  // namespace pvr

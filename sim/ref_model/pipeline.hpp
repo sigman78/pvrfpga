@@ -78,11 +78,14 @@ struct Binner {
     Lists run(const std::vector<Record>& pb);
 };
 
-// A pixel of a translucent triangle that has passed the depth test.
+// A pixel of a translucent triangle that Pass 2A has let through. It may still turn out hidden, or not to be
+// there: Shade::tile settles that (docs/alpha-test.md).
 struct Fragment {
     uint16_t number;     // the triangle
     int x, y;            // in the tile
     uint16_t depth;
+    bool won;            // its depth function holds against Pass 2A's depths. Not so: it is only let through
+                         // because a cut-out before it may have a pixel there that it is as near as
 };
 
 struct Hsr {
@@ -96,6 +99,9 @@ struct Hsr {
     // its pixels' `depth` is beyond: a triangle that is not nearer than that
     // anywhere in the block is not walked there.
     std::array<uint16_t, 16> farthest;
+    // The tile has had a triangle with an alpha test. Pass 2A does not know which of its pixels are there, so it
+    // changes no depth and no block's `farthest`.
+    bool cut_outs = false;
     bool by_blocks = true;        // false: the walk as it was, every quad of the box (to compare with)
 
     uint64_t triangles = 0;       // list entries worked through
@@ -111,7 +117,8 @@ struct Hsr {
     void clear();
     // Works one triangle into the tile at (tx, ty); returns the quads visited. A translucent one is tested
     // against `depth` (and changes it, if it writes depth) as any other, but leaves tags and `shown` alone: the
-    // pixels it wins go to the end of `fragments`, in the order of the walk.
+    // pixels it wins go to the end of `fragments`, in the order of the walk; after a cut-out, those of a triangle
+    // that wins at equal depth only also where they are nearer.
     int triangle(const Record& r, uint16_t number, int tx, int ty, std::vector<Fragment>* fragments = nullptr);
 
     uint16_t depth_at(int x, int y) const { return shown[bank(x, y)][index(x, y)]; }
@@ -149,13 +156,17 @@ struct Shade {
     // Returns the number of triangles that are visible.
     std::vector<TexCache> caches;             // the texture caches tried side by side
     uint64_t textured_pixels = 0;
-    uint64_t fragments = 0;                   // translucent pixels drawn
+    uint64_t fragments = 0;                   // translucent pixels shaded
+    uint64_t fragments_clear = 0;             // of those, not drawn: the alpha test says no
+    uint64_t fragments_hidden = 0;            // not drawn: there, but behind a pixel of a cut-out
 
     Shade();
     // Then come the translucent `fragments`, one after the other, over the
     // tile's colours, which have 8 bits a channel until the tile is whole: only
     // then are they dithered (if the triangle that wrote the pixel last asks
-    // for it) and cut to 16 bits.
+    // for it) and cut to 16 bits. A fragment is drawn if its alpha is not below its triangle's reference and its
+    // depth function holds against the depth last written at that pixel by one before it; if none has been,
+    // `won` says so. If it is not drawn it leaves no trace.
     int tile(const std::vector<Record>& pb, const Hsr& hsr, const std::vector<Fragment>& fragments, int tx, int ty,
              const World& world, std::vector<uint16_t>& frame);
 };

@@ -23,7 +23,8 @@
 //   colour = texel * (vertex colour + 1) >> 8; then fog by a table of 64
 //       amounts over the depth; then, with dithering, onto the framebuffer's
 //       scale plus a number from a 4x4 pattern.
-//   alpha = texel's * (material's + 1) >> 8, for translucent triangles.
+//   alpha = texel's * (material's + 1) >> 8, for translucent triangles; it is
+//       what they are blended by, and what an alpha test looks at.
 #pragma once
 #include <array>
 #include <cstdint>

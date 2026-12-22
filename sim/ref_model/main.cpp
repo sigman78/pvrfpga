@@ -93,6 +93,10 @@ int run(const Scene& scene, unsigned seed, const std::string& out) {
                         1024 + double(sh.b_fetches[k] * SHADE_FETCH_CLOCKS) / TILES, double(sh.b_fetches[k]) / TILES,
                         k + 1 < Shade::RECORD_CACHES ? "," : "\n");
     }
+    if (s.shade.fragments)
+        std::printf("  translucent pixels shaded %llu (%.2f a screen pixel), of them not there by the alpha test %llu, hidden by a cut-out %llu\n",
+                    (unsigned long long)s.shade.fragments, s.shade.fragments / pixels, (unsigned long long)s.shade.fragments_clear,
+                    (unsigned long long)s.shade.fragments_hidden);
     if (s.shade.textured_pixels) {
         std::printf("  textured pixels %llu; texture cache, words fetched a frame (blocks):", (unsigned long long)s.shade.textured_pixels);
         for (const TexCache& c : s.shade.caches)

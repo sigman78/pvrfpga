@@ -60,7 +60,7 @@ std::optional<Record> setup(FixedVertex c0, FixedVertex c1, FixedVertex c2, bool
     Record r;
     r.geom[0] = uint32_t(xmin) | uint32_t(xmax) << 16;
     r.geom[1] = uint32_t(ymin) | uint32_t(ymax) << 16 | uint32_t(translucent) << 31 | Record::depth_bits(material.depth_func) |
-             uint32_t(!material.depth_write) << 29;
+             uint32_t(!material.depth_write) << 29 | uint32_t(translucent && material.alpha_ref > 0) << 27;
 
     const FixedVertex c[3] = {c0, c1, c2};
     for (int i = 0; i < 3; i++) {
@@ -144,7 +144,7 @@ std::optional<Record> setup(FixedVertex c0, FixedVertex c1, FixedVertex c2, bool
         r.shade[19] = (material.tex.base & 0xFFFFFF) | uint32_t(material.tex.nu) << 24 | uint32_t(material.tex.nv) << 28;
     }
     r.shade[18] = mode;
-    if (translucent) r.shade[20] = uint32_t(material.blend) | uint32_t(material.alpha) << 8;
+    if (translucent) r.shade[20] = uint32_t(material.blend) | uint32_t(material.alpha) << 8 | uint32_t(material.alpha_ref) << 16;
     return r;
 }
 

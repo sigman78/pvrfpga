@@ -405,3 +405,7 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
 - 2026-12-21: Textures with alpha (`hist/2026-12-21-texture-alpha.md`; run on the board) cost no clock: no stage was added. 8 of 8
   seeds, 86.54 to 93.59 MHz, after the SDRAM controller got a copy of the reset for itself. `first` to
   `sum` is the slowest path of three seeds again.
+- 2026-12-21: Alpha test planned (`alpha-test.md`; nothing built). Tested at the end it shades every
+  leaf in front of the ground, whatever the order: 400 leaves of 96 x 60 pixels take 2.07 million clocks
+  (bilinear) in today's RTL as translucent triangles. Looking at the landed depths before shading would
+  about halve that, nearest first (estimate). Trilinear pixels take two clocks each.

@@ -95,7 +95,7 @@ The block diagram is in `README.md` beside this file.
 
 | What | Notes |
 | --- | --- |
-| Alpha test | Textures have an alpha (`hist/2026-12-21-texture-alpha.md`), but a transparent texel still writes depth: fences and leaves have to be sorted, or drawn without depth write |
+| Alpha test | Textures have an alpha (`hist/2026-12-21-texture-alpha.md`), but a transparent texel still writes depth: fences and leaves have to be sorted, or drawn without depth write. Decided and in the model, not in the hardware: `alpha-test.md` |
 | How 4,095 triangles a frame reach the board | The 3 Mbaud UART carries 5,000 bytes in a 60th of a second: about 100 triangles as vertices and lists, so larger moving scenes are loaded whole and played from the board's memory. Ways out: the ESP32 over SPI, a soft processor |
 | Double buffering: front and back buffer swapped at vsync by the hardware | The PC swaps now |
 | 100 MHz with the renderer in | Decision 1 |

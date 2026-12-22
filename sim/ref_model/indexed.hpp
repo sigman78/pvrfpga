@@ -47,7 +47,10 @@
 //                what is there (0 in its place, 1 added, 2 blended by the
 //                alpha, 3 multiplied), [15:8] the alpha, which a texel's is
 //                multiplied by;
-//                then a word of zeros
+//                then, for the same, [7:0] the reference of the alpha test: a pixel
+//                whose alpha is below it is not drawn and writes no depth (0: no
+//                test). Not together with the depth function "always" and depth
+//                write: fits() says no
 //   301          where each tile's list starts among the entries; the last
 //                is where they end
 //   1 an entry   [11:0] the triangle, [15] it is translucent; a tile's opaque
@@ -146,6 +149,7 @@ struct IndexedMaterial {
     int tex_format = TEX_565;
     int depth_bias = 0;        // 16 bits, signed
     int blend = BLEND_REPLACE, alpha = 0;   // for translucent triangles
+    int alpha_ref = 0;         // for the same
     auto operator<=>(const IndexedMaterial&) const = default;
 };
 

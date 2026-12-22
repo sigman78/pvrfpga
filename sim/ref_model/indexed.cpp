@@ -65,7 +65,8 @@ bool IndexedFrame::fits() const {
             return false;
     for (const IndexedMaterial& m : materials)
         if (m.lod < -32768 || m.lod > 32767 || m.tex_base >= 1u << 24 || m.depth_bias < -32768 || m.depth_bias > 32767 ||
-            m.blend < BLEND_REPLACE || m.blend > BLEND_MULTIPLY || m.alpha < 0 || m.alpha > 255 || m.wrap_u < WRAP_REPEAT || m.wrap_u > WRAP_MIRROR || m.wrap_v < WRAP_REPEAT || m.wrap_v > WRAP_MIRROR || m.tex_format < TEX_565 || m.tex_format > TEX_4444)
+            m.blend < BLEND_REPLACE || m.blend > BLEND_MULTIPLY || m.alpha < 0 || m.alpha > 255 || m.wrap_u < WRAP_REPEAT || m.wrap_u > WRAP_MIRROR || m.wrap_v < WRAP_REPEAT || m.wrap_v > WRAP_MIRROR || m.tex_format < TEX_565 || m.tex_format > TEX_4444 ||
+            m.alpha_ref < 0 || m.alpha_ref > 255 || (m.alpha_ref && m.depth_func == DEPTH_ALWAYS && !m.no_write))
             return false;
     return true;
 }
@@ -107,7 +108,7 @@ std::vector<uint16_t> IndexedFrame::pack() const {
         p.put(uint32_t(m.wrap_u) | uint32_t(m.wrap_v) << 2 | uint32_t(m.tex_format) << 4, 16);
         p.put(uint32_t(m.depth_bias), 16);
         p.put(uint32_t(m.blend) | uint32_t(m.alpha) << 8, 16);
-        p.put(0, 16);
+        p.put(uint32_t(m.alpha_ref), 16);
     }
     for (uint32_t o : offset) p.put(o, 16);
     for (uint16_t e : entries) p.put(e, 16);
@@ -145,7 +146,7 @@ IndexedFrame IndexedFrame::unpack(const std::vector<uint16_t>& words) {
         m.depth_bias = u.get_signed(16);
         w = u.get(16);
         m.blend = int(w & 3), m.alpha = int(w >> 8);
-        u.get(16);
+        m.alpha_ref = int(u.get(16) & 255);
     }
     for (uint32_t& o : f.offset) o = u.get(16);
     for (uint16_t& e : f.entries) e = uint16_t(u.get(16));
@@ -200,7 +201,7 @@ std::optional<Record> board_setup(const IndexedFrame& frame, size_t n, IndexedSt
 
     Record r;
     r.geom[0] = uint32_t(xmin) | uint32_t(xmax) << 16;
-    r.geom[1] = uint32_t(ymin) | uint32_t(ymax) << 16 | Record::depth_bits(m.depth_func) | uint32_t(m.no_write) << 29;
+    r.geom[1] = uint32_t(ymin) | uint32_t(ymax) << 16 | Record::depth_bits(m.depth_func) | uint32_t(m.no_write) << 29 | uint32_t(m.alpha_ref > 0) << 27;
     for (int i = 0; i < 3; i++) {
         const IndexedVertex &p = c[i], &q = c[(i + 1) % 3];
         int a = p.y - q.y, b = q.x - p.x;
@@ -249,7 +250,7 @@ std::optional<Record> board_setup(const IndexedFrame& frame, size_t n, IndexedSt
             stats->depth_errors++;
         }
 
-    r.shade[20] = uint32_t(m.blend) | uint32_t(m.alpha) << 8;
+    r.shade[20] = uint32_t(m.blend) | uint32_t(m.alpha) << 8 | uint32_t(m.alpha_ref) << 16;
     uint32_t mode = uint32_t(m.fog) << 20 | uint32_t(m.dither) << 21;
     if (m.texture) {
         // Q, S and T on one scale: the nearest vertex's.
@@ -344,8 +345,8 @@ IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, 
         IndexedMaterial m;
         m.fog = look.fog, m.dither = look.dither, m.depth_func = look.depth_func, m.depth_bias = look.depth_bias, m.no_write = !look.depth_write;
         if (s->translucent) {
-            m.blend = look.blend;
-            if (m.blend == BLEND_ADD || m.blend == BLEND_ALPHA) m.alpha = look.alpha;   // the others do not use it
+            m.blend = look.blend, m.alpha_ref = look.alpha_ref;
+            if (m.blend == BLEND_ADD || m.blend == BLEND_ALPHA || m.alpha_ref) m.alpha = look.alpha;   // the others do not use it
         }
         if (look.texture) {
             m.texture = true, m.filter = look.filter, m.mip = look.mip, m.trilinear = look.trilinear;

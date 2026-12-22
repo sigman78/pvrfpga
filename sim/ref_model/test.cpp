@@ -10,6 +10,7 @@
 //  5. The passes draw every scene as immediate mode does, and their memories
 //     hold what immediate mode's depth buffer holds.
 //  6. The frame of vertices, triangles and lists: test_indexed.
+//  7. What was added since: material modes, translucent triangles, textures with alpha, the alpha test.
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -938,6 +939,117 @@ void test_texture_alpha() {
     std::printf("texture alpha: 3 x 65536 words, %ld pixels of which the alpha is the red; sprites: %zu materials\n", cases, f.materials.size());
 }
 
+// The alpha test (docs/alpha-test.md, docs/gpu-spec.md DEP-10). Pass 2A lets through what may be seen, the end settles
+// it; immediate mode takes each triangle in turn. They have to agree on every pixel.
+void test_alpha_test() {
+    // 1. Tiles full of triangles at few places and few depths, so that equal ones meet; every depth function, with and
+    //    without depth write, whole tiles covered (whose blocks have a farthest depth) and small ones.
+    World world;
+    world.background = 0x0841;
+    const Texture holes = add_texture(world, 3, 3, false, [](int u, int v) { return uint16_t((u * 5 + v * 3) % 7 * 2 << 12 | 0xFFF); }, TEX_4444);
+    std::mt19937 rng(11);
+    uint64_t shaded = 0, clear = 0, hidden = 0, blocks_hidden = 0;
+    long plain_hidden = 0, tiles = 0;
+    for (int round = 0; round < 40; round++) {
+        std::vector<Record> pb;
+        bool any_cut_out = round % 8 != 0;
+        for (int tile = 0; tile < TILES; tile++) {
+            struct Place { double x, y, w, h, z, slope; } places[3];
+            for (Place& p : places) {
+                bool whole = rng() % 2;
+                p = {whole ? 0.0 : double(rng() % 20), whole ? 0.0 : double(rng() % 20), whole ? 63.0 : 4 + rng() % 30, whole ? 63.0 : 4 + rng() % 30,
+                     0.2 + 0.1 * int(rng() % 4), rng() % 4 ? 0 : 0.1};
+            }
+            for (int n = 4 + int(rng() % 9); n; n--) {
+                const Place& p = places[rng() % 3];
+                Material m;
+                m.texture = rng() % 4, m.tex = holes, m.filter = rng() % 2;
+                m.blend = int(rng() % 4), m.alpha = rng() % 3 ? 255 : int(rng() % 256);
+                m.alpha_ref = !any_cut_out || rng() % 2 ? 0 : 1 + int(rng() % 255);
+                m.depth_func = rng() % 3 ? int(rng() % 4) : DEPTH_LESS, m.depth_write = rng() % 4 && !(m.depth_func == DEPTH_ALWAYS && m.alpha_ref);
+                m.clip_w = 32 * (tile % TILES_X) + 32, m.clip_h = 32 * (tile / TILES_X) + 32;
+                double x = 32 * (tile % TILES_X) + p.x, y = 32 * (tile / TILES_X) + p.y, r = rng() % 256, g = rng() % 256, b = rng() % 256;
+                submit(pb, {x, y, p.z, r, g, b, 0, 0}, {x + p.w, y, p.z + p.slope, g, b, r, 16, 0}, {x, y + p.h, p.z, b, r, g, 0, 16}, rng() % 5 != 0, m);
+            }
+        }
+        CHECK(pb.size() <= size_t(MAX_TRIANGLES), "%zu triangles", pb.size());
+        Stats s;
+        Frame a = render(pb, world, &s), b = immediate(pb, world);
+        long differ = 0, first = -1;
+        for (size_t i = 0; i < a.size(); i++)
+            if (a[i] != b[i] && !differ++) first = long(i);
+        CHECK(differ == 0, "round %d: %ld pixels are not immediate mode's, the first at %ld, %ld", round, differ, first % SCREEN_W, first / SCREEN_W);
+        if (!any_cut_out) plain_hidden += long(s.shade.fragments_hidden + s.shade.fragments_clear);
+        shaded += s.shade.fragments, clear += s.shade.fragments_clear, hidden += s.shade.fragments_hidden, blocks_hidden += s.hsr.blocks_hidden;
+        tiles += TILES;
+    }
+    CHECK(plain_hidden == 0, "without a cut-out %ld pixels fail at the end", plain_hidden);
+    CHECK(clear > 100000 && hidden > 100000 && blocks_hidden > 1000, "%llu not there, %llu hidden, %llu blocks left out: too few to say anything",
+          (unsigned long long)clear, (unsigned long long)hidden, (unsigned long long)blocks_hidden);
+
+    // 2. The reference, to the unit: a pixel of alpha a is there if a >= ref, and leaves nothing, not even a depth, if not.
+    for (int ref : {0, 1, 2, 127, 128, 254, 255})
+        for (int alpha : {0, 1, 2, 126, 127, 128, 253, 254, 255})
+            for (int blend = 0; blend < 4; blend++) {
+                World w;
+                w.background = 0;
+                SourceLog log;
+                log_sources(&log);
+                std::vector<Record> pb;
+                Material m;
+                m.blend = blend, m.alpha = alpha, m.alpha_ref = ref, m.dither = false;
+                submit(pb, {0, 0, 0.3, 255, 0, 0}, {60, 0, 0.3, 255, 0, 0}, {0, 60, 0.3, 255, 0, 0}, true, m);
+                Material behind;
+                behind.dither = false;
+                submit(pb, {0, 0, 0.6, 0, 0, 255}, {60, 0, 0.6, 0, 0, 255}, {0, 60, 0.6, 0, 0, 255}, true, behind);
+                log_sources(nullptr);
+                IndexedFrame f = build_indexed(pb, log);
+                bool blue = render_indexed(IndexedFrame::unpack(f.pack()), w)[10 * SCREEN_W + 10] == 0x001F;
+                CHECK(blue == (alpha < ref), "alpha %d, reference %d, blend %d: what is behind is%s seen", alpha, ref, blend, blue ? "" : " not");
+            }
+
+    // 3. "leaves", through the board's format, with something left out; the limits.
+    World scene;
+    SourceLog log;
+    log_sources(&log);
+    auto pb = find_scene("leaves")->make(1, scene);
+    log_sources(nullptr);
+    IndexedFrame f = build_indexed(pb, log);
+    CHECK(f.fits(), "leaves does not fit a frame: %zu vertices, %zu materials", f.vertices.size(), f.materials.size());
+    Frame image = render_indexed(f, scene);
+    CHECK(image == render_indexed(IndexedFrame::unpack(f.pack()), scene), "leaves, packed and unpacked");
+    auto differ = [&](auto&& change) {
+        IndexedFrame g = f;
+        for (IndexedMaterial& m : g.materials) change(m);
+        Frame other = render_indexed(g, scene);
+        long n = 0;
+        for (size_t i = 0; i < image.size(); i++) n += image[i] != other[i];
+        return n;
+    };
+    CHECK(differ([](IndexedMaterial& m) { m.alpha_ref = 0; }) > 20000, "the alpha test changes little");
+    CHECK(differ([](IndexedMaterial& m) { if (m.alpha_ref) m.alpha_ref = m.alpha_ref ^ 128; }) > 20000, "the reference changes little");
+    CHECK(differ([](IndexedMaterial& m) { if (m.alpha_ref) m.no_write = true; }) > 20000, "the leaves' depth write changes little");
+    // Opaque triangles take no notice of a reference.
+    std::set<int> over_it;
+    for (uint16_t e : f.entries)
+        if (e & ENTRY_TRANSLUCENT) over_it.insert(f.triangles[e & 0xFFF].material);
+    IndexedFrame solid = f;
+    int given = 0;
+    for (size_t i = 0; i < solid.materials.size(); i++)
+        if (!over_it.count(int(i)) && solid.materials[i].depth_func != DEPTH_ALWAYS) solid.materials[i].alpha_ref = 255, solid.materials[i].alpha = 0, given++;
+    CHECK(given > 3 && image == render_indexed(solid, scene), "a reference on %d opaque materials changes the image", given);
+    for (int func = 0; func < 4; func++)
+        for (int write = 0; write < 2; write++)
+            for (int ref : {-1, 0, 1, 255, 256}) {
+                IndexedFrame g = f;
+                g.materials[0].depth_func = func, g.materials[0].no_write = !write, g.materials[0].alpha_ref = ref;
+                bool want = ref >= 0 && ref < 256 && !(ref && write && func == DEPTH_ALWAYS);
+                CHECK(g.fits() == want, "function %d, depth write %d, reference %d: fits() is %d", func, write, ref, g.fits());
+            }
+    std::printf("alpha test: %ld tiles as immediate mode has them; of %llu pixels shaded %llu not there, %llu hidden by a cut-out; leaves: %zu materials\n", tiles,
+                (unsigned long long)shaded, (unsigned long long)clear, (unsigned long long)hidden, f.materials.size());
+}
+
 }  // namespace
 
 int run_tests(const std::string& golden) {
@@ -952,6 +1064,7 @@ int run_tests(const std::string& golden) {
     test_modes();
     test_glass();
     test_texture_alpha();
+    test_alpha_test();
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

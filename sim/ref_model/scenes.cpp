@@ -414,6 +414,124 @@ std::vector<Record> scene_sprites(unsigned seed, World& world) {
     return pb;
 }
 
+// A bush of 64 x 32 texels: leaves of one bit, or (4444) with edges that fade, holes between them.
+Texture bush_texture(World& world, int format) {
+    static auto there = [](int u, int v) { return unsigned(u / 3 * 7919 + v / 3 * 104729) % 11 > 3 && std::hypot(u - 31.5, 2 * v - 31.5) < 31; };
+    if (format == TEX_1555)
+        return add_texture(world, 6, 5, true, [](int u, int v) { return uint16_t(int(there(u, v)) << 15 | (4 + u / 8) << 10 | (12 + u % 3 * 5) << 5 | 4); }, format);
+    return add_texture(world, 6, 5, true, [](int u, int v) {
+        int alpha = 0;
+        for (int k = 0; k < 9; k++) alpha += there(u + k % 3 - 1, v + k / 3 - 1);
+        return uint16_t(alpha * 15 / 9 << 12 | (4 + v / 4) << 8 | (6 + u % 3 * 4) << 4 | 3);
+    }, format);
+}
+
+void rectangle(std::vector<Record>& pb, double x, double y, double w, double h, double z, double u, double v, bool translucent, const Material& m,
+               double r = 255, double g = 255, double b = 255) {
+    auto at = [&](double cx, double cy) { return Vertex{x + cx * w, y + cy * h, z, r, g, b, u * cx, v * cy}; };
+    submit(pb, at(0, 0), at(1, 0), at(1, 1), translucent, m);
+    submit(pb, at(0, 0), at(1, 1), at(0, 1), translucent, m);
+}
+
+// Textures with holes, drawn with an alpha test (docs/alpha-test.md).
+std::vector<Record> scene_leaves(unsigned seed, World& world) {
+    Rng rng(seed);
+    world.fog_colour = rgb565(150, 160, 190);
+    for (int i = 0; i < 64; i++) world.fog[size_t(i)] = uint8_t(std::min(255, i * 4));
+    const Texture hard = bush_texture(world, TEX_1555), soft = bush_texture(world, TEX_4444);
+    const Texture plain = add_texture(world, 5, 5, true, [](int u, int v) { return (u ^ v) & 8 ? rgb565(240, 200, 60) : rgb565(200, 90, 40 + 6 * u); });
+    std::vector<Record> pb;
+    auto look = [](const Texture& tex, int how, int blend, int ref, int alpha = 255) {   // how: 0 the nearest texel, 1 filtered, 2 trilinear
+        Material m;
+        m.texture = true, m.tex = tex, m.filter = how > 0, m.mip = m.trilinear = how == 2;
+        m.blend = blend, m.alpha = alpha, m.alpha_ref = ref;
+        return m;
+    };
+    for (int i = 0; i < 40; i++) rectangle(pb, 16 * i, 0, 16, 480, 0.9, 0, 0, false, Material{}, 60 * (i % 4), 80 * (i / 4 % 3), 90 + 40 * (i % 5));
+
+    // One after the other: references, ways to blend, filters. Behind each, given after it, a plate that must be
+    // seen through its holes.
+    const int refs[8] = {0, 1, 2, 64, 128, 200, 254, 255};
+    for (int row = 0; row < 3; row++)
+        for (int k = 0; k < 8; k++) {
+            double x = 3 + 79 * k, y = 3 + 44 * row;
+            rectangle(pb, x, y, 74, 40, 0.4, 64, 32, true, look(row == 1 ? hard : soft, (k + row) % 3, (k + row) % 4, refs[k], k % 2 ? 255 : 220));
+            Material plate;
+            plate.blend = row == 2 ? BLEND_ALPHA : BLEND_REPLACE, plate.alpha = 160;
+            rectangle(pb, x + 8, y + 6, 58, 28, 0.6, 0, 0, true, plate, 230, 60 + 20 * k, 40);
+        }
+
+    // On the leaves and nowhere else: a second texture where the depth is equal; its own holes, too. Glass in front of
+    // leaves and behind them. A leaf without depth write, and one without depth test.
+    for (int k = 0; k < 6; k++) {
+        double x = 4 + 106 * k, y = 138;
+        Material leaf = look(k % 2 ? soft : hard, 1, BLEND_REPLACE, 128);
+        leaf.depth_write = k != 4;
+        if (k == 5) leaf.depth_func = DEPTH_ALWAYS, leaf.depth_write = false;
+        if (k == 5) rectangle(pb, x + 20, y + 10, 60, 40, 0.2, 0, 0, true, Material{}, 40, 40, 160);
+        if (k == 3) {
+            Material pane;
+            pane.blend = BLEND_ALPHA, pane.alpha = 128, pane.depth_write = false;
+            rectangle(pb, x + 10, y + 10, 60, 40, 0.6, 0, 0, true, pane, 255, 255, 255);
+        }
+        rectangle(pb, x, y, 100, 60, 0.5, 64, 32, true, leaf);
+        if (k < 3) {
+            Material again = k == 2 ? look(soft, 0, BLEND_REPLACE, 250) : look(plain, 1, k ? BLEND_MULTIPLY : BLEND_REPLACE, 0);
+            again.depth_func = k == 1 ? DEPTH_LEQUAL : DEPTH_EQUAL;
+            rectangle(pb, x, y, 100, 60, 0.5, 48, 48, true, again, 255, 200, 200);
+        }
+        rectangle(pb, x + 30, y + 4, 40, 52, 0.7, 32, 32, true, look(plain, 1, BLEND_REPLACE, 0));
+    }
+
+    // A whole hedge, nearest first, last or anyhow, trees, and what stands behind it given last. The far ones in fog.
+    for (int n = 0; n < 90; n++) {
+        double z = n < 30 ? 0.2 + 0.015 * n : n < 60 ? 0.65 - 0.015 * (n - 30) : uniform(rng, 0.2, 0.65), size = 70 - 60 * z;
+        Material m = look(n % 4 == 3 ? soft : hard, 1 + (n % 5 == 0), n % 4 == 3 ? BLEND_ALPHA : BLEND_REPLACE, n % 4 == 3 ? 40 : 128);
+        m.fog = n % 3 == 0;
+        double shade = 120 + 1.5 * n;
+        rectangle(pb, uniform(rng, -20, 620), 330 - size - 40 * z, 1.7 * size, size, z, 64, 32, true, m, shade, shade, shade);
+    }
+    for (int k = 0; k < 10; k++) rectangle(pb, 64 * k + 10, 240, 34, 90, 0.75, 32, 64, true, look(plain, 1, BLEND_REPLACE, 0), 160, 255, 160 + 9 * k);
+
+    // Everything at random, on few depths, so that equal ones meet.
+    std::vector<Material> looks;
+    for (int n = 0; n < 80; n++) {
+        Material m = look(n % 3 == 0 ? plain : n % 3 == 1 ? hard : soft, int(rng() % 3), int(rng() % 4), rng() % 3 ? int(rng() % 256) : 0, int(rng() % 4 ? 255 : rng() % 256));
+        m.texture = n % 7 != 6;
+        m.depth_func = int(rng() % 4), m.depth_write = rng() % 4 != 0 && !(m.depth_func == DEPTH_ALWAYS && m.alpha_ref);
+        m.fog = rng() % 4 == 0, m.dither = rng() % 4 != 0;
+        looks.push_back(m);
+    }
+    for (int n = 0; n < 170; n++) {
+        double x = std::floor(uniform(rng, -20, 620)), y = std::floor(uniform(rng, 335, 470)), w = uniform(rng, 16, 90), h = uniform(rng, 16, 70), z = 0.1 + 0.1 * int(rng() % 7);
+        for (int again = 1 + int(rng() % 3); again; again--)     // the same place, with another look
+            rectangle(pb, x, y, w, h, z, 64, 32, n % 8 != 0, looks[rng() % looks.size()], rng() % 256, rng() % 256, rng() % 256);
+    }
+    return pb;
+}
+
+// Many leaves over an opaque ground, to be timed. The seed's tens: how many and how large; its ones: 0 nearest
+// first, 1 at random, 2 farthest first, 5 to 7 the same with trilinear filtering.
+std::vector<Record> scene_forest(unsigned seed, World& world) {
+    static const std::pair<int, double> kinds[3] = {{400, 60}, {100, 90}, {900, 24}};
+    auto [count, size] = kinds[seed / 10 % 3];
+    Rng rng(3);
+    Material leaf;
+    leaf.texture = true, leaf.tex = bush_texture(world, TEX_1555), leaf.trilinear = seed % 10 >= 5, leaf.alpha_ref = 128;
+    std::vector<std::array<double, 3>> at;
+    for (int i = 0; i < count; i++) {
+        double x = uniform(rng, -60, 640), y = uniform(rng, 160, 460), z = uniform(rng, 0.1, 0.8);
+        at.push_back({z, x, y});
+    }
+    int order = int(seed % 5);
+    if (order != 1) std::sort(at.begin(), at.end());
+    if (order == 2) std::reverse(at.begin(), at.end());
+    std::vector<Record> pb;
+    for (int i = 0; i < 20; i++) rectangle(pb, 32 * i, 240 + 60 * (i % 3), 32, 240, 0.35 + 0.02 * i, 0, 0, false, Material{}, 90 + 4 * i, 70, 40);
+    for (auto [z, x, y] : at) rectangle(pb, x, y, 1.6 * size, size, z, 64, 32, true, leaf, 255 - 200 * z, 255 - 200 * z, 255 - 200 * z);
+    return pb;
+}
+
 // No triangle at all: the background everywhere. (How the PC fills the screen: sw/host/hostlink.py, pvr_fill.)
 std::vector<Record> scene_empty(unsigned, World&) { return {}; }
 std::vector<Record> scene_small(unsigned seed, World&) { return random_triangles(seed, 4000, 12); }
@@ -940,6 +1058,8 @@ const std::vector<Scene>& scenes() {
         {"wraps", "textures beyond their sides: repeated, their edge going on, mirrored", scene_wraps},
         {"glass", "translucent triangles: replacing, added, blended by an alpha, multiplied", scene_glass},
         {"sprites", "textures with alpha: 1555 and 4444, filtered, with every way to blend", scene_sprites},
+        {"leaves", "textures with holes by the alpha test, in any order, with everything else among them", scene_leaves},
+        {"forest", "leaves over leaves over a ground, for timing; the seed says how many and in which order", scene_forest},
         {"plain", "two triangles of one flat colour over the whole screen", scene_plain},
         {"sheet", "one layer of triangles over the whole screen, every pixel once", scene_sheet},
         {"layers", "four such layers through each other", scene_layers},
