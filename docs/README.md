@@ -3,6 +3,7 @@
 | File | What it is |
 | --- | --- |
 | `plan.md` | The machine in one page, decisions, the feature table against the sibling, what is open |
+| `gpu-spec.md` | The specification: every capability in a graphics API's terms (limits, vertices, depth, shading, texturing, blending, frames) and whether it is done, planned, a gap, or deliberately not supported |
 | `submission.md` | How graphics gets to the renderer: what a frame consists of in the SDRAM, the renderer's registers, the serial command stream, and the Python API in `sw/host/hostlink.py` |
 | `goal-10k-tri.md` | Running record of the performance discussion towards 10,000 triangles a frame: where the time goes, the ideas, the proposed order, what is open |
 | `step5-walk.md` | Plan for the next step: a hidden-surface walk that skips 8x8 blocks by the edges and by depth; what to count in the model first, and the decisions still open |

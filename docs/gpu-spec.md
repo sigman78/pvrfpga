@@ -1,0 +1,343 @@
+# pvrfpga GPU specification
+
+Revision of 2026-12-21, describing the hardware at commit `fa01b78`.
+
+This document specifies the GPU as a programmer or a hardware engineer needs it: numeric
+formats, limits, the order of operations on a pixel, every piece of state and what it
+selects. It is also the checklist of the project: each numbered item carries a status.
+
+| Status | Meaning |
+| --- | --- |
+| `OK` | Implemented. Bit-exact against the reference model in simulation, and run on the board |
+| `PLAN` | Not implemented; decided, with a plan document named |
+| `?` | Open. A missing part, a gap or a finding of this revision's author: something a GPU of this class would be expected to have, or a question the design has not answered. Not decided |
+| `NO` | Not supported, by decision or as a consequence of the architecture |
+| `NO?` | Proposed as not supported; not yet confirmed |
+
+Normative definitions: the arithmetic is `sim/ref_model/` (`pvr_ref`), which the hardware
+is held to bit for bit; the frame's layout is `sim/ref_model/indexed.hpp`; the registers
+are the header of `rtl/tile/tile_render.sv`. Where this document and those disagree, they
+are right and this document has a defect. Section 14 collects every `?`.
+
+## 1. Overview
+
+pvrfpga is a fixed-function, single-texture, tile-based deferred renderer for the ULX3S
+(ECP5-85F, 32 MB SDRAM, DVI).
+
+- **Retained mode.** The host writes a complete frame description into memory and starts
+  it. There is no immediate drawing command, and no state changes during a frame other
+  than the material a triangle names.
+- **Deferred shading.** Visibility is resolved for a tile of 32 x 32 pixels before any
+  pixel of it is shaded; each pixel is shaded once.
+- **Division of work.** The host transforms, lights, clips, snaps vertices to the
+  sub-pixel grid, shares vertices, and sorts triangles into tiles. The device does
+  triangle set-up, culling, hidden surface removal, attribute interpolation, texturing,
+  fog, dithering and the framebuffer write.
+
+Per-pixel order of operations (section 7 to 10):
+
+```
+coverage -> depth test -> [visible triangle per pixel] -> colour and S,T,Q planes
+  -> perspective division -> MIP level -> texel fetch and filter -> modulate
+  -> fog -> dither -> RGB565 -> tile -> framebuffer
+```
+
+## 2. Implementation limits
+
+| ID | Limit | Value | Status |
+| --- | --- | --- | --- |
+| LIM-1 | Display mode | 640 x 480, 59.5 Hz, DVI | `OK` |
+| LIM-2 | Other display modes | fixed: 300 tiles in the format and the tile loop | `NO` |
+| LIM-3 | Colour buffer format | RGB565; line pitch 1,024 words; base address by register | `OK` |
+| LIM-4 | Colour buffer with alpha, or 8 bits a channel | the memory word is 16 bits | `NO?` |
+| LIM-5 | `MAX_TRIANGLES` | 4,095 a frame (12-bit tag, `0xFFF` reserved) | `OK` |
+| LIM-6 | 14-bit tags (16,383 triangles) | `goal-10k-tri.md`, idea 9 | `PLAN` |
+| LIM-7 | `MAX_VERTICES` | 4,096 a frame (12-bit index) | `OK` |
+| LIM-8 | `MAX_MATERIALS` | 256 a frame | `OK` |
+| LIM-9 | `MAX_ENTRIES` (tile list entries, summed over tiles) | 16,384; no limit per tile | `OK` |
+| LIM-10 | Tile size | 32 x 32 pixels | `OK` |
+| LIM-11 | `MAX_TEXTURE_SIZE` | 256 texels a side | `OK` |
+| LIM-12 | Texture dimensions | powers of two, 1 to 256, width and height independent | `OK` |
+| LIM-13 | Textures over 256 a side | 12 coordinate bits are kept per pixel | `NO?` |
+| LIM-14 | Texture memory | any address in 2^24 words that is a multiple of 64 | `OK` |
+| LIM-15 | Texture units | 1 | `OK` |
+| LIM-16 | Sub-pixel bits | 4 | `OK` |
+| LIM-17 | Depth bits | 16 | `OK` |
+| LIM-18 | Texture cache | 512 blocks of 64 texels | `OK` |
+| LIM-19 | System clock | 83.33 MHz; 8 of 8 placements meet it (88 to 94 MHz) | `OK` |
+| LIM-20 | 100 MHz | worst placement is 88 MHz | `?` |
+
+Exceeding a limit: the host tool refuses to build the frame. The device clamps the counts
+in the header to the limits and skips list entries that name a triangle beyond the count
+(counted in `PASSED`). No other input is validated by the device (section 13).
+
+## 3. Coordinate systems and numeric formats
+
+| ID | Quantity | Format | Range | Status |
+| --- | --- | --- | --- | --- |
+| FMT-1 | Window x, y | unsigned 10.4 fixed point, pixels | 0 to 1,023 15/16; x right, y down | `OK` |
+| FMT-2 | Pixel centre | (px + 1/2, py + 1/2) | | `OK` |
+| FMT-3 | Depth z | unsigned 16 bits, smaller is nearer | 1 to 65,534 at a vertex | `OK` |
+| FMT-4 | Depth interpolation | linear in window space; 16.16 internally, steps rounded to nearest | error under 1/128 unit over the screen | `OK` |
+| FMT-5 | 1/w | 24-bit mantissa (top bit set) x 2^-e, e 4 bits | dynamic range 2^15 within a frame | `OK` |
+| FMT-6 | s, t | u/w and v/w as signed 24 bits, u and v in texels, scaled by 1/4096 | about +-2,000 texels at the nearest vertex (derived from the widths; not tested at the limit) | `OK`, limit `?` |
+| FMT-7 | Vertex colour | R, G, B unsigned 8 bits | 0 to 255 | `OK` |
+| FMT-8 | Colour interpolation | linear in window space, 16.16; 10 bits signed taken and clamped to 0..255 | | `OK` |
+| FMT-9 | Texel | RGB565 | | `OK` |
+| FMT-10 | Texture coordinate at a pixel | u, v in sixteenths of a texel, 12 bits kept | wraps at 256 texels | `OK` |
+| FMT-11 | Level of detail | signed, sixteenths of a MIP level | | `OK` |
+| FMT-12 | Plane accuracy | a step is right to about 1 part in 2^14; a plane is exact at vertex 0 | | `OK` |
+| FMT-13 | W-buffer, 24-bit or floating-point depth | | | `NO?` |
+| FMT-14 | Depth precision at distance | 16 bits linear in z; no guidance for the host on near/far ratio | | `?` |
+
+Coordinates outside FMT-1 cannot be expressed. There is no guard band (RAS-7).
+
+## 4. Frame description
+
+A frame is one block of 16-bit words at `FRAME_BASE`:
+
+| Part | Words | Contents |
+| --- | --- | --- |
+| Header | 4 | vertex, triangle, material and entry counts |
+| Positions | 3 a vertex | x[13:0], y[27:14], z[43:28], e[47:44] |
+| Attributes | 6 a vertex | q[23:0], s[47:24], t[71:48], R[79:72], G[87:80], B[95:88] |
+| Triangles | 3 a triangle | three 12-bit vertex indices, an 8-bit material index |
+| Materials | 4 a material | mode word, LOD word, texture address and size (section 6) |
+| Offsets | 301 | start of each tile's list in the entries; the last is the end |
+| Entries | 1 an entry | triangle index [11:0], translucent [15] |
+
+| ID | Item | Status |
+| --- | --- | --- |
+| FRM-1 | Indexed triangles with shared vertices | `OK` |
+| FRM-2 | Every vertex carries every attribute (9 words) whether used or not | `OK` |
+| FRM-3 | Vertex layouts that omit unused attributes | `?` (a bandwidth matter, not a functional one) |
+| FRM-4 | Tile lists built by the host, by the triangles' edges | `OK` |
+| FRM-5 | Tile lists built by the device | `NO?` |
+| FRM-6 | Draw order: a tile's list order. Observable only with depth test or depth write off | `OK` |
+| FRM-7 | Reserved bits: 4 in the mode word, 4 in a triangle's third word, 3 in an entry. The device ignores them | `?` (they must be written as zero to stay compatible, and nothing but this line says so) |
+| FRM-8 | Frame format version field: none. The host tool probes register behaviour to tell bitstreams apart | `?` |
+
+## 5. Primitives and rasterisation
+
+| ID | Item | Specification | Status |
+| --- | --- | --- | --- |
+| RAS-1 | Primitive | triangle | `OK` |
+| RAS-2 | Strips and fans | expanded by the host; vertices are shared by index | `NO` |
+| RAS-3 | Lines and points | none; the host may send thin triangles | `?` |
+| RAS-4 | Coverage | a pixel is covered if its centre is inside | `OK` |
+| RAS-5 | Fill rule | top-left: a centre on an edge belongs to the triangle if the edge is a left edge or a horizontal top edge. Exact; adjacent triangles neither overlap nor leave a pixel out | `OK` |
+| RAS-6 | Winding | either; set-up reorders by the sign of the area | `OK` |
+| RAS-7 | Clipping | host only, to FMT-1. No device clipper, no guard band | `OK` |
+| RAS-8 | Culling | per material: none, negative area, positive area (positive is clockwise on screen) | `OK` |
+| RAS-9 | Degenerate triangles (zero area) | skipped | `OK` |
+| RAS-10 | Triangles thinner than a pixel | drawn; plane steps are unspecified, colour is clamped | `OK`, behaviour `?` (undefined results are permitted; should they be bounded?) |
+| RAS-11 | Scissor rectangle | none. Render-to-texture clips to its power-of-two size only | `?` |
+| RAS-12 | Viewport and depth-range transform | host | `NO` |
+| RAS-13 | Polygon offset (depth bias) | none; the host must offset z itself | `?` |
+| RAS-14 | Anti-aliasing | none | `NO?` |
+| RAS-15 | Wireframe or point fill modes | none | `NO?` |
+| RAS-16 | Set-up cost | 46 clocks an entry for geometry; 44 (untextured) or 70 (textured) for shading, once per visible triangle | `OK` |
+
+## 6. Material state
+
+A material is the only per-triangle state. Mode word:
+
+| Bit | Name | Selects | Status |
+| --- | --- | --- | --- |
+| 0 | `TEXTURE` | texturing on | `OK` |
+| 1 | `FILTER` | bilinear (else nearest) | `OK` |
+| 2 | `MIP` | choose a MIP level by size on screen | `OK` |
+| 3 | `TRILINEAR` | blend two MIP levels | `OK` |
+| 4 | `FOG` | apply fog | `OK` |
+| 5 | `DITHER` | dither to 565 | `OK` |
+| 6 | `NO_DEPTH_TEST` | depth test always passes | `OK` |
+| 7 | `NO_DEPTH_WRITE` | depth is not updated | `OK` |
+| 8 | `TEX_LEVELS` | the texture has MIP levels stored | `OK` |
+| 9 | `NAMED_LEVEL` | LOD word is a fixed level, not a bias | `OK` |
+| 11:10 | `CULL` | 0 none, 1 negative, 2 positive | `OK` |
+| 15:12 | reserved | | `?` see section 14 for candidates |
+
+| ID | Item | Status |
+| --- | --- | --- |
+| MAT-1 | LOD word: bias (signed sixteenths of a level) or named level x 16 | `OK` |
+| MAT-2 | Texture address (24 bits, low 6 ignored: must be a multiple of 64), log2 width, log2 height | `OK` |
+| MAT-3 | Invalid combinations (e.g. `TRILINEAR` without `TEX_LEVELS`, `CULL` = 3) | `?` behaviour not specified; the host tool does not produce them |
+| MAT-4 | Global state: `BACKGROUND`, `FOG_COLOR`, fog table, render target | `OK` (registers, section 11) |
+
+## 7. Depth and visibility
+
+| ID | Item | Specification | Status |
+| --- | --- | --- | --- |
+| DEP-1 | Depth buffer | 16 bits a pixel, exists per tile only | `OK` |
+| DEP-2 | Clear | every tile starts at the farthest value; no clear command, no clear value | `OK` |
+| DEP-3 | Depth function | LESS. Of two fragments at equal depth the first in list order stays | `OK` |
+| DEP-4 | Function ALWAYS | `NO_DEPTH_TEST` | `OK` |
+| DEP-5 | Functions LEQUAL, EQUAL, GREATER, GEQUAL, NOTEQUAL, NEVER | none | `?` (LEQUAL and EQUAL are what multi-pass drawing needs) |
+| DEP-6 | Depth write mask | `NO_DEPTH_WRITE` | `OK` |
+| DEP-7 | Depth of a pixel won without depth write | later triangles test against the old depth; fog uses the visible pixel's own depth (both are kept) | `OK` |
+| DEP-8 | Depth buffer persistent across frames, or readable | does not exist outside the tile | `NO` |
+| DEP-9 | Stencil | none | `NO?` |
+| DEP-10 | Alpha test | none (no alpha anywhere, section 10) | `?` |
+| DEP-11 | Early rejection of hidden work | shading is deferred: once a pixel | `OK` |
+| DEP-12 | Block rejection in the visibility pass (8 x 8, by edges and by depth) | `step5-walk.md` | `PLAN` |
+
+## 8. Shading
+
+| ID | Item | Specification | Status |
+| --- | --- | --- | --- |
+| SHD-1 | Flat shading | three equal vertex colours; no flat-shade mode bit | `OK` |
+| SHD-2 | Gouraud shading | FMT-8 | `OK` |
+| SHD-3 | Perspective-correct colour | none | `NO?` |
+| SHD-4 | Texture environment | MODULATE: texel x (colour + 1) / 256, per channel | `OK` |
+| SHD-5 | Environment REPLACE / DECAL | not a mode; equals MODULATE with white vertices | `OK` by convention |
+| SHD-6 | Environment ADD, BLEND | none | `?` |
+| SHD-7 | Second (specular) colour added after texturing | none | `?` |
+| SHD-8 | Lighting | host, into vertex colours | `NO` |
+| SHD-9 | Programmable shading, per-pixel lighting, bump mapping | none | `NO` |
+
+## 9. Texturing
+
+| ID | Item | Specification | Status |
+| --- | --- | --- | --- |
+| TEX-1 | Internal format | RGB565 | `OK` |
+| TEX-2 | Formats with alpha (ARGB1555, ARGB4444) | none | `?` |
+| TEX-3 | Paletted 8-bit | none | `?` |
+| TEX-4 | Compressed formats | none | `NO?` |
+| TEX-5 | Storage | Morton order; MIP levels follow level 0 down to 1 x 1 | `OK` |
+| TEX-6 | Perspective correction | per pixel, u = 4096 S / Q by a reciprocal table | `OK` |
+| TEX-7 | Affine mapping | equal 1/w at the three vertices | `OK` |
+| TEX-8 | Magnification and minification filter | NEAREST or LINEAR (4 fraction bits each way), one bit for both | `OK` |
+| TEX-9 | Separate min and mag filters | none | `?` |
+| TEX-10 | MIP filter | none, NEAREST level, or LINEAR between two levels | `OK` |
+| TEX-11 | LOD selection | once a triangle from the planes' steps, then per pixel by 1/w | `OK` |
+| TEX-12 | LOD bias | per material | `OK` |
+| TEX-13 | Fixed level | per material | `OK` |
+| TEX-14 | LOD clamp (min and max level) | implicit: level 0 to the last stored | `OK`, explicit clamp `?` |
+| TEX-15 | Wrap mode | REPEAT in s and t | `OK` |
+| TEX-16 | CLAMP_TO_EDGE, MIRRORED_REPEAT, per axis | none | `?` |
+| TEX-17 | Border colour | none | `NO?` |
+| TEX-18 | Anisotropic filtering | none | `NO?` |
+| TEX-19 | Coordinate generation and matrix | host | `NO` |
+| TEX-20 | Texture upload | the host writes memory; `CTRL` bit 1 invalidates the cache | `OK` |
+| TEX-21 | Partial cache invalidation | all or nothing | `?` (a texture updated every frame flushes every other texture) |
+| TEX-22 | Render to texture | powers of two to 256 x 256; a separate frame; written in Morton order | `OK` |
+| TEX-23 | MIP generation on the device | one render pass a level | `OK` |
+| TEX-24 | Cube maps, 3D textures, multitexture | none | `NO?` |
+| TEX-25 | Non-power-of-two textures | none | `NO` |
+
+## 10. Fog, blending and output
+
+| ID | Item | Specification | Status |
+| --- | --- | --- | --- |
+| OUT-1 | Fog | per material; factor from a table of 64 entries indexed by depth, interpolated; one fog colour a frame | `OK` |
+| OUT-2 | Fog by w or a vertex coordinate; linear / exponential modes | the table holds any curve over z | `NO?` |
+| OUT-3 | Translucent triangles | the entry bit exists; the device skips such entries: they are not drawn | `PLAN` (`plan.md`, Open: a second list a tile, in the host's order) |
+| OUT-4 | Alpha: at the vertex, in the texel, as a constant | none anywhere in the pipeline | `?` |
+| OUT-5 | Blend functions | none. Minimum useful set: SRC_ALPHA / ONE_MINUS_SRC_ALPHA, ONE / ONE | `?` |
+| OUT-6 | Order of blended fragments | the host's, with OUT-3 | `PLAN` |
+| OUT-7 | Per-pixel sorted translucency on the device | none | `NO?` |
+| OUT-8 | Destination alpha | none | `NO?` |
+| OUT-9 | Colour mask, logic operations | none | `NO?` |
+| OUT-10 | Dither | per material; 4 x 4 ordered pattern | `OK` |
+| OUT-11 | Clear colour | `BACKGROUND`, applied wherever no fragment is visible | `OK` |
+| OUT-12 | Preserve the previous frame's contents | impossible: every tile is written whole and the framebuffer is never read | `NO` |
+| OUT-13 | Full-screen fill | a frame with no triangles: 305 words, 4.6 ms | `OK` |
+| OUT-14 | Partial update (a region of the screen) | only by render target sizes | `?` |
+
+## 11. Frame control
+
+Registers at `0x0400` (32 bits):
+
+| Offset | Name | Access | Function |
+| --- | --- | --- | --- |
+| `00` | `CTRL` | RW | W bit 0: start a frame. W bit 1: invalidate the texture cache. R bit 0: busy |
+| `04` | `TRIANGLES` | R | triangle count of the last frame loaded |
+| `08` | `FRAME_BASE` | RW | address of the frame description |
+| `14` | `FB_BASE` | RW | address of the colour buffer or render target |
+| `18` | `BACKGROUND` | RW | clear colour, RGB565 |
+| `1C` | `FOG_COLOR` | RW | RGB565 |
+| `20` | `FOG_TABLE` | W | [13:8] entry, [7:0] amount |
+| `24`, `28`, `2C` | `CLOCKS`, `LOAD_CLOCKS`, `TILE_CLOCKS` | R | last frame: total, load, longest tile |
+| `30` to `3C` | `PASSED`, `QUADS`, `RECORDS`, `TEX_BLOCKS` | R | counters since reset |
+| `40` | `OVER` | R | last frame: tiles over the 60 Hz budget |
+| `44` | `TARGET` | RW | [8] render to texture, [3:0] log2 width, [7:4] log2 height |
+
+| ID | Item | Status |
+| --- | --- | --- |
+| CTL-1 | Start a frame; poll for completion | `OK` |
+| CTL-2 | Registers must not be written while busy (writes are ignored) | `OK` |
+| CTL-3 | The frame description may be overwritten once the load is over | `OK` by design, not exercised by the host tool: `?` |
+| CTL-4 | Double buffering: the host selects the displayed buffer; the change takes effect at the display's next frame (no tearing) | `OK` |
+| CTL-5 | Swap by the device on frame completion; wait for vertical blank | `?` |
+| CTL-6 | Frame rate: 107 Hz at 2,053 textured triangles, 141 Hz at 4,050 small ones (board); 46 Hz at 318 screen-sized ones (simulation) | `OK`; the last waits for DEP-12 |
+| CTL-7 | Floor: 4.6 ms a frame for the framebuffer write | `OK` |
+| CTL-8 | Interrupts | `NO?` |
+| CTL-9 | Reading a register that does not exist returns 0 | `OK` |
+| CTL-10 | Device identification and capability register for the renderer: none; the host probes | `?` (with FRM-8) |
+
+## 12. Host interface
+
+| ID | Item | Specification | Status |
+| --- | --- | --- | --- |
+| HST-1 | Transport | USB serial, 3 Mbaud; register read and write commands | `OK` |
+| HST-2 | Memory access | a window of two registers onto the SDRAM | `OK` |
+| HST-3 | Throughput | 5,000 bytes in 1/60 s: a frame of about 100 triangles | `OK` |
+| HST-4 | Throughput for `MAX_TRIANGLES` at 60 Hz | 77,000 bytes a frame is needed | `?` (ESP32 over SPI, or a soft processor; `plan.md`, Open) |
+| HST-5 | Preloaded frames | each started by three register writes | `OK` |
+| HST-6 | Transform, lighting, clipping, binning on the device | none | `NO?` |
+| HST-7 | 2D operations (fill, copy, outline) | none; OUT-13 covers fill | `NO` |
+| HST-8 | Host library | `sw/host/hostlink.py`; frames are built by the reference model | `OK`, a standalone API `?` |
+
+## 13. Errors and undefined behaviour
+
+| ID | Condition | Behaviour | Status |
+| --- | --- | --- | --- |
+| ERR-1 | Entry names a triangle beyond the count | skipped, counted in `PASSED` | `OK` |
+| ERR-2 | Counts beyond the limits | clamped | `OK` |
+| ERR-3 | Vertex index beyond the count | reads a stale vertex; undefined image, no fault | `?` |
+| ERR-4 | Material index beyond the count | reads a stale material; undefined image | `?` |
+| ERR-5 | Offsets not ascending | the list is taken as empty | `OK` |
+| ERR-6 | Texture address not a multiple of 64 | low bits ignored; the reference model refuses it | `OK` |
+| ERR-7 | Texels changed without `CTRL` bit 1 | stale texels may be drawn | `OK` (documented) |
+| ERR-8 | Error status register | none | `?` |
+
+## 14. Open items
+
+Every `?` above, grouped by what would close it. This list is the input for the next
+planning round; nothing in it is decided.
+
+**A. Alpha (one block of work).** OUT-3, OUT-4, OUT-5, OUT-6, TEX-2, DEP-10, and LIM-4 for
+the question of destination alpha. A device without any blending is the largest functional
+hole. Mode bits needed: blend enable, blend function (1 to 2 bits), alpha test.
+
+**B. Small independent modes.** Each is a mode bit, a few gates in one module, a scene in
+the model:
+
+| Item | Where | Mode bits |
+| --- | --- | --- |
+| TEX-16 clamp / mirror | pixel pipeline, stage 21 | 2 to 4 |
+| DEP-5 depth functions | visibility pass | 1 to 3 |
+| RAS-11 scissor | set-up (bounding box) | registers |
+| RAS-13 polygon offset | set-up (z0) | per material value |
+| SHD-6 additive environment | pixel pipeline, stage 37 | 1 |
+| SHD-7 specular colour | three more planes, attribute words | 1 |
+| TEX-9, TEX-14 filter and LOD controls | pixel pipeline | 1 to 2 |
+
+The mode word has 4 reserved bits; this table alone asks for more. A second mode word, or
+a wider material, is a format change to decide once (FRM-7).
+
+**C. Format and robustness.** FRM-3, FRM-7, FRM-8, CTL-10, MAT-3, ERR-3, ERR-4, ERR-8,
+RAS-10, FMT-6, FMT-14, CTL-3. No new function: a version field, defined behaviour for bad
+input, stated limits.
+
+**D. System.** HST-4 (the link), HST-8 (an API), CTL-5 (swap), TEX-21 (cache
+invalidation), OUT-14 (partial update), LIM-20 (100 MHz), TEX-3 (palettes), RAS-3 (lines
+and points).
+
+**E. Exclusions to confirm.** Every `NO?`: LIM-4, LIM-13, FMT-13, FRM-5, RAS-14, RAS-15,
+DEP-9, SHD-3, TEX-4, TEX-17, TEX-18, TEX-24, OUT-2, OUT-7, OUT-8, OUT-9, CTL-8, HST-6.
+
+## 15. Revision rule
+
+A feature gets an ID and a status here before the reference model changes. When it is
+built and has run on the board, its status becomes `OK` in the same commit.
