@@ -3,7 +3,7 @@
 //
 // What comes out is sim/ref_model/indexed.cpp, board_setup, word for word:
 // the 22 words that Pass 2A used to fetch (sim/ref_model/format.hpp: the
-// bounding box and the two depth switches, three edge functions, the depth
+// bounding box and the depth switches, three edge functions, the depth
 // plane), or nothing if the triangle has no area, is culled, or no pixel's
 // centre can be in it.
 //
@@ -39,7 +39,7 @@ module tile_setup (
     output logic [11:0]   pos_raddr,
     input  logic [43:0]   pos_q,
     output logic [7:0]    mat_raddr,
-    input  logic [20:0]   mat_q
+    input  logic [21:0]   mat_q
 );
     logic [5:0] step;                 // the clock within a triangle; 0: idle
 
@@ -49,6 +49,7 @@ module tile_setup (
     logic [15:0] z [3];
     logic [1:0]  func;                // the depth function
     logic        no_write;
+    logic        cut_out;             // it has an alpha test, if it is translucent
     logic [15:0] z_in, bias;          // a vertex's depth as it is in the memory; what is added to it
     logic [1:0]  cull;
 
@@ -137,7 +138,7 @@ module tile_setup (
     assign busy = (step != 6'd0);
 
     logic [43:0] tri_r, pos_r;
-    logic [20:0] mat_r;
+    logic [21:0] mat_r;
 
     always_ff @(posedge clk) begin
         tri_r <= tri_q;
@@ -159,7 +160,7 @@ module tile_setup (
             6'd6: pos_raddr <= v2;
             6'd8: begin
                 {z_in, y[0], x[0]}           <= pos_r;
-                {bias, cull, no_write, func} <= mat_r;
+                {cut_out, bias, cull, no_write, func} <= mat_r;
             end
             // A vertex's depth gets its bias a clock after its place.
             6'd9: begin
@@ -292,7 +293,7 @@ module tile_setup (
     always_comb begin
         record = '0;
         record[0 +: 32]  = {6'd0, xmax[9:0], 6'd0, xmin[9:0]};
-        record[32 +: 32] = {1'b0, func[0], no_write, func[1], 2'd0, ymax[9:0], 6'd0, ymin[9:0]};
+        record[32 +: 32] = {1'b0, func[0], no_write, func[1], cut_out, 1'b0, ymax[9:0], 6'd0, ymin[9:0]};
         for (int i = 0; i < 3; i++) begin
             record[64 * (i + 1) +: 32]      = e0[i];
             record[64 * (i + 1) + 32 +: 32] = {16'(eb[i]), 16'(ea[i])};

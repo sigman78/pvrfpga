@@ -16,6 +16,7 @@ module tile_quads #(
 
     input  logic             in_valid,          // one quad; there must have been room
     input  logic [3:0]       in_mask,           // which of its pixels, at least one: [0] left, [1] right, [2], [3] below
+    input  logic [3:0]       in_won,            // goes with each pixel
     input  logic [7:0]       in_addr,           // [3:0] column, [7:4] row, of the tile's 16 x 16 quads
     input  logic [11:0]      in_tag,            // the triangle
     input  logic [3:0][15:0] in_depth,
@@ -24,6 +25,7 @@ module tile_quads #(
     output logic             out_valid,
     input  logic             out_ready,
     output logic [9:0]       out_id,            // [4:0] column, [9:5] row
+    output logic             out_won,
     output logic [11:0]      out_tag,
     output logic [15:0]      out_depth,
     output logic             empty              // no pixel here, nor in the quad that comes in
@@ -33,6 +35,7 @@ module tile_quads #(
 
     typedef struct packed {
         logic [3:0]       mask;
+        logic [3:0]       won;
         logic [7:0]       addr;
         logic [11:0]      tag;
         logic [3:0][15:0] depth;
@@ -46,7 +49,7 @@ module tile_quads #(
     /* verilator lint_off PINCONNECTEMPTY */
     fifo_sync #(.WIDTH($bits(quad_t)), .DEPTH(DEPTH)) u_fifo (
         .clk, .rst,
-        .in_data  ({in_mask, in_addr, in_tag, in_depth}),
+        .in_data  ({in_mask, in_won, in_addr, in_tag, in_depth}),
         .in_valid (in_valid),
         .in_ready (),                           // always, by `room`
         .out_data (head),
@@ -65,6 +68,7 @@ module tile_quads #(
 
     assign out_valid = (now.mask != 4'd0);
     assign out_id    = {now.addr[7:4], k[1], now.addr[3:0], k[0]};
+    assign out_won   = now.won[k];
     assign out_tag   = now.tag;
     assign out_depth = now.depth[k];
     assign head_take = head_valid && (!out_valid || (out_ready && after == 4'd0));

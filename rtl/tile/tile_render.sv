@@ -111,7 +111,7 @@ module tile_render #(
     output logic [15:0]   fl_req_wdata
 );
     localparam int unsigned BLOCK = 6;
-    localparam logic [15:0] FRAME_FORMAT = 16'd3;
+    localparam logic [15:0] FRAME_FORMAT = 16'd4;
 
     // ---- registers ------------------------------------------------------------------
     logic [12:0]   triangles;
@@ -240,8 +240,8 @@ module tile_render #(
     logic [43:0]        pos_q;
     logic [95:0]        att_q;
     logic [7:0]         mat_raddr, look_raddr;
-    logic [20:0]        mat_q;
-    logic [79:0]        look_q;
+    logic [21:0]        mat_q;
+    logic [87:0]        look_q;
     // Pass 2B's own copies of the triangles and of a vertex's place.
     logic [11:0]        sh_tri_raddr, sh_vtx_raddr;
     logic [43:0]        sh_tri_q;
@@ -280,18 +280,18 @@ module tile_render #(
     // The translucent pixels on their way from Pass 2A to Pass 2B.
     logic               qd_valid, qd_room, qd_empty;
     logic               b_over;         // Pass 2A may still find some of the tile Pass 2B is at
-    logic [3:0]         qd_mask;
+    logic [3:0]         qd_mask, qd_won;
     logic [7:0]         qd_addr;
     logic [11:0]        qd_tag, fr_tag;
     logic [3:0][15:0]   qd_depth;
-    logic               fr_valid, fr_ready;
+    logic               fr_valid, fr_ready, fr_won;
     logic [9:0]         fr_id;
     logic [15:0]        fr_depth;
 
     tile_quads u_quads (
         .clk, .rst,
-        .in_valid(qd_valid), .in_mask(qd_mask), .in_addr(qd_addr), .in_tag(qd_tag), .in_depth(qd_depth), .room(qd_room),
-        .out_valid(fr_valid), .out_ready(fr_ready), .out_id(fr_id), .out_tag(fr_tag), .out_depth(fr_depth),
+        .in_valid(qd_valid), .in_mask(qd_mask), .in_won(qd_won), .in_addr(qd_addr), .in_tag(qd_tag), .in_depth(qd_depth), .room(qd_room),
+        .out_valid(fr_valid), .out_ready(fr_ready), .out_id(fr_id), .out_won(fr_won), .out_tag(fr_tag), .out_depth(fr_depth),
         .empty   (qd_empty)
     );
 
@@ -305,7 +305,7 @@ module tile_render #(
         .first, .stop,
         .triangles(triangles),
         .rd_x, .rd_y, .rd_tag, .rd_depth,
-        .qd_valid, .qd_mask, .qd_addr, .qd_tag, .qd_depth, .qd_room,
+        .qd_valid, .qd_mask, .qd_won, .qd_addr, .qd_tag, .qd_depth, .qd_room,
         .quads    (quads),
         .passed   (passed),
         .list_raddr, .list_q, .tri_raddr, .tri_q, .pos_raddr, .pos_q,
@@ -317,7 +317,9 @@ module tile_render #(
     logic [9:0]         px_id;
     logic               px_over;
     logic [1:0]         px_blend;
-    logic [7:0]         px_alpha;
+    logic [7:0]         px_alpha, px_alpha_ref;
+    logic [1:0]         px_func;
+    logic               px_no_write, px_won;
     logic [15:0]        px_depth;
     logic [2:0][9:0]    px_rgb;
     logic [31:0]        px_s, px_t, px_q;
@@ -337,9 +339,9 @@ module tile_render #(
         .forget    (go),
         .fetches   (records),
         .rd_x, .rd_y, .rd_tag, .rd_depth,
-        .fr_valid, .fr_ready, .fr_id, .fr_tag, .fr_depth, .fr_more(b_over || !qd_empty),
+        .fr_valid, .fr_ready, .fr_id, .fr_won, .fr_tag, .fr_depth, .fr_more(b_over || !qd_empty),
         .tri_raddr(sh_tri_raddr), .tri_q(sh_tri_q), .vtx_raddr(sh_vtx_raddr), .pos_q(sh_pos_q), .att_q, .look_raddr, .look_q,
-        .px_valid, .px_ready, .px_id, .px_over, .px_blend, .px_alpha, .px_depth, .px_rgb, .px_s, .px_t, .px_q, .px_lod,
+        .px_valid, .px_ready, .px_id, .px_over, .px_blend, .px_alpha, .px_alpha_ref, .px_func, .px_no_write, .px_won, .px_depth, .px_rgb, .px_s, .px_t, .px_q, .px_lod,
         .px_texture, .px_filter, .px_mip, .px_trilinear, .px_fog, .px_dither, .px_tex_base, .px_tex_nu, .px_tex_nv,
         .px_tex_levels, .px_wrap, .px_tex_format
     );
@@ -457,6 +459,7 @@ module tile_render #(
     tile_blend u_blend (
         .clk, .rst,
         .sent     (px_valid && px_ready),
+        .sent_depth(px_depth), .sent_ref(px_alpha_ref), .sent_func(px_func), .sent_no_write(px_no_write), .sent_won(px_won),
         .room     (blend_room),
         .busy     (blend_busy),
         .in_valid (out_valid),

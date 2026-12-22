@@ -120,7 +120,7 @@ inline constexpr int MAX_ENTRIES = 16384;      // over all the lists
 inline constexpr int CULL_NONE = 0, CULL_NEGATIVE = 1, CULL_POSITIVE = 2;
 inline constexpr uint16_t ENTRY_TRANSLUCENT = 0x8000;
 inline constexpr int POSITION_WORDS = 3, ATTRIBUTE_WORDS = 6, TRIANGLE_WORDS = 3, MATERIAL_WORDS = 8;
-inline constexpr int FRAME_FORMAT = 3;          // the renderer's register ID says which one it reads
+inline constexpr int FRAME_FORMAT = 4;          // the renderer's register ID says which one it reads
 
 struct IndexedVertex {
     int x = 0, y = 0;          // sixteenths of a pixel, 14 bits

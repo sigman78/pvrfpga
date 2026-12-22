@@ -57,7 +57,7 @@ words, in this order from `FRAME_BASE` (the fields bit by bit are in the header 
 | Positions | 3 a vertex | x and y in sixteenths of a pixel, depth, the exponent of 1/w |
 | Attributes | 6 a vertex | 1/w, u/w, v/w and the colour |
 | Triangles | 3 a triangle | three vertex numbers and a material number |
-| Materials | 8 a material | the switches (texture, filter, MIP, fog, depth function and write, culling), the MIP offset, the texture's address and size, what is seen beyond its sides, whether its texels have an alpha (RGB565, ARGB1555 or ARGB4444), the depth bias, how a translucent triangle goes over what is there and its alpha; a word of zeros |
+| Materials | 8 a material | the switches (texture, filter, MIP, fog, depth function and write, culling), the MIP offset, the texture's address and size, what is seen beyond its sides, whether its texels have an alpha (RGB565, ARGB1555 or ARGB4444), the depth bias, how a translucent triangle goes over what is there and its alpha, the reference of its alpha test |
 | Offsets | 301 | where each of the 300 tiles' lists begins among the entries, and where the last ends |
 | Entries | 1 an entry | a triangle number; bit 15 says it is translucent. In each tile the opaque ones first |
 
@@ -81,7 +81,8 @@ are usually given a material without depth write.
 
 A texture's alpha counts only for translucent triangles that are added or blended, and is
 multiplied by the material's. For a fence or a leaf (ARGB1555): translucent, blended, alpha 255.
-Where a texel's alpha is 0 the triangle still writes its depth, unless the material says
+Where a texel's alpha is 0 the triangle still writes its depth, unless it has an alpha test
+(a reference above 0: what is below it is not there; `gpu-spec.md`, DEP-10, 14, 15) or the material says
 otherwise. Give transparent texels the colour of their neighbours: the filter mixes it in.
 
 Limits: 4,095 triangles, 4,096 vertices, 256 materials and 16,384 list entries a frame;

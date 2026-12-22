@@ -26,8 +26,22 @@
 // register it waits in (`now`, `stuck`): the comparisons, and what follows from
 // them for the queue, do not fit into one clock.
 //
+// Whether a translucent pixel is drawn at all is settled here too
+// (sim/ref_model/pipeline.cpp, Shade::tile; docs/alpha-test.md). It is if its
+// alpha is at least its triangle's reference, and if its depth function holds
+// against the depth last written at its place by a translucent pixel before
+// it. Those depths are in a memory beside the colours, with a bit that says
+// whether there is one: the opaque pixel that every place gets first takes it
+// away. Where there is none, Pass 2A's depth test (`won`) is right as it is.
+// A pixel that is not drawn writes neither colour nor depth. What this takes
+// (the depth, the reference, ...) does not go through the pixel pipeline: it
+// waits in a queue of its own, and as nothing overtakes in the pipeline it
+// comes out with its pixel.
+//
 // Stages: 1 the colour's place is at the memory; 2 its word is there; 3 in a
 // register; 4 the sum's parts; 5 the product; 6 the sum, which is written.
+// The tests: 1 the alpha against the reference; 3 the depth against the one
+// there; 4 what follows from them; 5 the pixel goes on, or not.
 module tile_blend #(
     parameter int unsigned DEPTH = 64           // the queue; more than the pixel pipeline is long
 ) (
@@ -35,6 +49,11 @@ module tile_blend #(
     input  logic        rst,                    // synchronous, active high
 
     input  logic        sent,                   // a pixel goes into the pixel pipeline
+    input  logic [15:0] sent_depth,             // its depth, and for a translucent one:
+    input  logic [7:0]  sent_ref,               // the least alpha with which it is drawn
+    input  logic [1:0]  sent_func,              // the depth function: 0 less, 1 always, 2 less or equal, 3 equal
+    input  logic        sent_no_write,          // it leaves the depth there as it was
+    input  logic        sent_won,               // the function holds against the opaque depth
     output logic        room,                   // one may
     output logic        busy,                   // pixels in the pipeline, the queue or the stages
 
@@ -67,9 +86,18 @@ module tile_blend #(
         logic [23:0] rgb;
     } pixel_t;
 
+    typedef struct packed {
+        logic [15:0] depth;
+        logic [7:0]  alpha_ref;
+        logic [1:0]  func;
+        logic        no_write;
+        logic        won;
+    } tests_t;
+
     // ---- the queue --------------------------------------------------------------------
     logic   head_valid, pop;
     pixel_t head;
+    logic   sent_q;                             // `sent`, a clock ago
 
     /* verilator lint_off PINCONNECTEMPTY */
     fifo_sync #(.WIDTH($bits(pixel_t)), .DEPTH(DEPTH)) u_queue (
@@ -83,9 +111,26 @@ module tile_blend #(
     );
     /* verilator lint_on PINCONNECTEMPTY */
 
+    // Beside it: what the tests need, from when a pixel is sent (a clock later: it comes from afar).
+    tests_t head_tests, tests_q;
+    always_ff @(posedge clk) tests_q <= {sent_depth, sent_ref, sent_func, sent_no_write, sent_won};
+    /* verilator lint_off PINCONNECTEMPTY */
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic   tests_valid;
+    /* verilator lint_on UNUSEDSIGNAL */
+    fifo_sync #(.WIDTH($bits(tests_t)), .DEPTH(DEPTH)) u_tests (
+        .clk, .rst,
+        .in_data  (tests_q),
+        .in_valid (sent_q),
+        .in_ready (),                           // always, by `room`
+        .out_data (head_tests),
+        .out_valid(tests_valid),
+        .out_ready(pop)
+    );
+    /* verilator lint_on PINCONNECTEMPTY */
+
     // (A pixel sent is counted a clock late, and `room` is in a register: two
     // more can come after the count that closes it.)
-    logic          sent_q;
     logic [CW-1:0] out;                         // sent, and not yet out of the queue
     wire  [CW-1:0] out_next = out + CW'(sent_q) - CW'(pop);
     always_ff @(posedge clk) begin
@@ -104,6 +149,13 @@ module tile_blend #(
     logic [8:0]         by_4 [3];
     logic signed [10:0] share_5 [3];
     logic [24:0]        word_6;
+    tests_t      now_tests, t [1:5];            // the tests' part of each stage's pixel
+    logic        there [2:4];                   // its alpha is enough
+    logic [16:0] last_2, last_3;                // the depth last written there, and on top whether one was
+    logic        last_4, nearer_4, same_4;
+    logic        drawn_5;
+    logic [16:0] depth_6;
+    logic        depth_we_6;
 
     // The pixel whose turn it is, and whether it must wait.
     pixel_t now;
@@ -125,6 +177,7 @@ module tile_blend #(
     always_ff @(posedge clk) begin
         if (!now_valid || !stuck) begin
             now       <= head;
+            now_tests <= head_tests;
             now_valid <= head_valid && !rst;
             stuck     <= head_valid && head.over && head_clash;
         end else begin
@@ -158,6 +211,15 @@ module tile_blend #(
         return sum[8] ? 8'd255 : sum[7:0];
     endfunction
 
+    function automatic logic holds(input logic [1:0] func, input logic nearer, input logic same);
+        unique case (func)
+            2'd0:    return nearer;
+            2'd1:    return 1'b1;
+            2'd2:    return nearer || same;
+            default: return same;
+        endcase
+    endfunction
+
     wire [8:0] weight_3 = 9'(p[3].alpha) + 9'(p[3].alpha[7]);
 
     always_ff @(posedge clk) begin
@@ -165,6 +227,21 @@ module tile_blend #(
         p[1] <= now;
         for (int i = 2; i <= 6; i++) v[i] <= v[i-1] && !rst;
         for (int i = 2; i <= 5; i++) p[i] <= p[i-1];
+        if (!drawn_5) v[6] <= 1'b0;
+
+        // The tests.
+        t[1] <= now_tests;
+        for (int i = 2; i <= 5; i++) t[i] <= t[i-1];
+        there[2]   <= p[1].alpha >= t[1].alpha_ref;
+        there[3]   <= there[2];
+        there[4]   <= there[3];
+        last_3     <= last_2;
+        last_4     <= last_3[16];
+        nearer_4   <= t[3].depth < last_3[15:0];
+        same_4     <= t[3].depth == last_3[15:0];
+        drawn_5    <= !p[4].over || (there[4] && (last_4 ? holds(t[4].func, nearer_4, same_4) : t[4].won));
+        depth_we_6 <= v[5] && !rst && drawn_5 && !(p[5].over && t[5].no_write);
+        depth_6    <= {p[5].over, t[5].depth};  // an opaque one's depth is not looked at
         there_3 <= there_2;
         for (int c = 0; c < 3; c++) begin
             logic [7:0] s, d;
@@ -200,6 +277,12 @@ module tile_blend #(
     end
     assign there_2 = q[half];
 
+    // The depths, of the tile being drawn only.
+    ram_sync #(.WIDTH(17), .DEPTH(1024)) u_depth (
+        .clk, .wr_en(depth_we_6), .wr_addr(id_6), .wr_data(depth_6),
+        .rd_en(1'b1), .rd_addr(p[1].id), .rd_data(last_2)
+    );
+
     // ---- to the framebuffer -----------------------------------------------------------
     logic [3:0]  at_1, at_2;                    // the lowest bits of the pixel's row and column
     logic [24:0] word_2;
@@ -219,6 +302,7 @@ module tile_blend #(
         half_before <= half;
         if (!rst) begin
             assert (!(in_valid && out == '0)) else $error("tile_blend: a pixel that was not sent");
+            assert (!(pop && !tests_valid)) else $error("tile_blend: a pixel without what its tests need");
             assert (out <= CW'(DEPTH)) else $error("tile_blend: more pixels than the queue holds");
             assert (!(busy && half != half_before)) else $error("tile_blend: the tile changed under its pixels");
         end

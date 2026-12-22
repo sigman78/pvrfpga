@@ -409,3 +409,6 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
   leaf in front of the ground, whatever the order: 400 leaves of 96 x 60 pixels take 2.07 million clocks
   (bilinear) in today's RTL as translucent triangles. Looking at the landed depths before shading would
   about halve that, nearest first (estimate). Trilinear pixels take two clocks each.
+- 2026-12-22: Alpha test in the RTL (`hist/2026-12-22-alpha-test.md`; run on the board). Frames without one cost what
+  they did, clock for clock. `forest`: 400 leaves 2.07 million clocks, 100 larger ones 1.25, 900 small ones 1.12 (bilinear,
+  nearest first); in the first 88% of the pixels shaded are thrown away at the end. 8 of 8 seeds, 86.25 to 92.88 MHz.

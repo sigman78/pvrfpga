@@ -88,7 +88,8 @@
 //   19     [23:0] the texture's address  [27:24], [31:28] logarithms of its
 //          width and height
 //   20     for a triangle in a translucent list: [1:0] how it goes over what is there
-//          (0 in its place, 1 added, 2 blended by the alpha, 3 multiplied), [15:8] the alpha,
+//          (0 in its place, 1 added, 2 blended by the alpha, 3 multiplied), [3:2] the depth function
+//          (DEPTH_LESS ..) and [4] no depth write once more, for the test at the end, [15:8] the alpha,
 //          which the texel's is multiplied by, [23:16] the reference of the alpha test: a pixel
 //          whose alpha is below it is not there, neither its colour nor its depth (0: no test)
 //   21-31  0
@@ -184,6 +185,7 @@ struct Record {
     uint32_t tex_base() const { return shade[19] & 0xFFFFFF; }
     int tex_nu() const { return shade[19] >> 24 & 15; }
     int tex_nv() const { return shade[19] >> 28 & 15; }
+    static uint32_t end_bits(int func, bool no_write) { return uint32_t(func) << 2 | uint32_t(no_write) << 4; }
     int blend() const { return int(shade[20] & 3); }
     int alpha() const { return int(shade[20] >> 8 & 255); }
     int alpha_ref() const { return int(shade[20] >> 16 & 255); }

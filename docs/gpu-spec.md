@@ -1,8 +1,8 @@
 # pvrfpga GPU specification
 
-Revision of 2026-12-21, describing the hardware with the material modes
-(`hist/2026-12-21-material-modes.md`), translucent triangles (`hist/2026-12-21-translucent-triangles.md`) and textures with
-alpha (`hist/2026-12-21-texture-alpha.md`), as run on the board that day.
+Revision of 2026-12-22, describing the hardware with the material modes
+(`hist/2026-12-21-material-modes.md`), translucent triangles (`hist/2026-12-21-translucent-triangles.md`), textures with
+alpha (`hist/2026-12-21-texture-alpha.md`) and the alpha test (`hist/2026-12-22-alpha-test.md`), as run on the board.
 
 This document specifies the GPU as a programmer or a hardware engineer needs it: numeric
 formats, limits, the order of operations on a pixel, every piece of state and what it
@@ -105,7 +105,7 @@ A frame is one block of 16-bit words at `FRAME_BASE`:
 | Positions | 3 a vertex | x[13:0], y[27:14], z[43:28], e[47:44] |
 | Attributes | 6 a vertex | q[23:0], s[47:24], t[71:48], R[79:72], G[87:80], B[95:88] |
 | Triangles | 3 a triangle | three 12-bit vertex indices, an 8-bit material index |
-| Materials | 8 a material | mode word, LOD word, texture address and size (2), sampler word, depth bias, blend word (OUT-5), alpha test word (DEP-10; reserved until it is built) |
+| Materials | 8 a material | mode word, LOD word, texture address and size (2), sampler word, depth bias, blend word (OUT-5), alpha test word (DEP-10) |
 | Offsets | 301 | start of each tile's list in the entries; the last is the end |
 | Entries | 1 an entry | triangle index [11:0], translucent [15]; a tile's opaque entries first (FRM-9) |
 
@@ -117,7 +117,7 @@ A frame is one block of 16-bit words at `FRAME_BASE`:
 | FRM-4 | Tile lists built by the host, by the triangles' edges | `OK` |
 | FRM-5 | Tile lists built by the device | `NO?` |
 | FRM-6 | Draw order: a tile's list order. Observable only with depth test or depth write off | `OK` |
-| FRM-7 | Reserved bits: 3 in the mode word, 10 in the sampler word, 6 in the blend word, a material's last word (of which DEP-10 takes the lower 8 bits), 4 in a triangle's third word, 3 in an entry. The device ignores them; the host writes zeros | `OK` |
+| FRM-7 | Reserved bits: 3 in the mode word, 10 in the sampler word, 6 in the blend word, the upper 8 of the alpha test word, 4 in a triangle's third word, 3 in an entry. The device ignores them; the host writes zeros | `OK` |
 | FRM-8 | Frame format version field in the frame | `NO`: the device names the format it reads in a register (CTL-10), and scene files carry a version of their own |
 | FRM-9 | A tile's list has its opaque entries first, then its translucent ones in the order they are drawn. An opaque entry behind a translucent one is skipped and counted in `PASSED` | `OK`; the skipping in simulation only |
 
@@ -146,8 +146,8 @@ A frame is one block of 16-bit words at `FRAME_BASE`:
 
 A material is the only per-triangle state: 8 words. Word 0 is the mode word, word 1 the LOD
 word (MAT-1), words 2 and 3 the texture (MAT-2), word 4 the sampler word (TEX-16, TEX-2), word 5 the
-depth bias (RAS-13), word 6 the blend word (OUT-5), word 7 the alpha test word (DEP-10; zero until it
-is built). Mode word:
+depth bias (RAS-13), word 6 the blend word (OUT-5), word 7 the alpha test word (DEP-10).
+Mode word:
 
 | Bit | Name | Selects | Status |
 | --- | --- | --- | --- |
@@ -186,8 +186,8 @@ is built). Mode word:
 | DEP-7 | Depth of a pixel won without depth write | later triangles test against the old depth; fog uses the visible pixel's own depth (both are kept) | `OK` |
 | DEP-8 | Depth buffer persistent across frames, or readable | does not exist outside the tile | `NO` |
 | DEP-9 | Stencil | none | `NO?` |
-| DEP-10 | Alpha test | material word 7, bits 7:0: the reference, for translucent entries only. A fragment is drawn if its alpha (OUT-16) is at least the reference; if not it changes neither colour nor depth. 0: every fragment is drawn. Works with every blend function (`replace` gives solid leaves). The image is that of alpha test, depth test and write for each triangle in turn, in list order. The only function: at least | `PLAN`: in the model (`alpha-test.md`) |
-| DEP-14 | Limit of the alpha test | a reference above 0 together with ALWAYS and depth write is not allowed; the host refuses it (`fits()`), the result on the device is not specified. ALWAYS without depth write is allowed | `PLAN`: in the model (`alpha-test.md`) |
+| DEP-10 | Alpha test | material word 7, bits 7:0: the reference, for translucent entries only. A fragment is drawn if its alpha (OUT-16) is at least the reference; if not it changes neither colour nor depth. 0: every fragment is drawn. Works with every blend function (`replace` gives solid leaves). The image is that of alpha test, depth test and write for each triangle in turn, in list order. The only function: at least | `OK` (`hist/2026-12-22-alpha-test.md`) |
+| DEP-14 | Limit of the alpha test | a reference above 0 together with ALWAYS and depth write is not allowed; the host refuses it (`fits()`), the result on the device is not specified. ALWAYS without depth write is allowed | `OK` (`hist/2026-12-22-alpha-test.md`) |
 | DEP-15 | Order for the host (advice, not a rule) | the device draws a tile's opaque triangles first, whatever the host does. Among the translucent entries: first those with an alpha test, nearest first, then the blended ones, farthest first. Give what has no holes as opaque. The image is right in any order that is right without an alpha test; the order decides how many fragments are shaded for nothing | `PLAN` (it saves nothing until hidden fragments are dropped before shading: `alpha-test.md`, step 4) |
 | DEP-11 | Early rejection of hidden work | shading is deferred: once a pixel for opaque triangles; translucent ones are tested before they are shaded | `OK` |
 | DEP-12 | Block rejection in the visibility pass (8 x 8, by edges and by depth) | `step5-walk.md`; a block's depth is lowered only by a triangle that covers it | `OK` |
@@ -290,7 +290,7 @@ Registers at `0x0400` (32 bits):
 | CTL-7 | Floor: 4.6 ms a frame for the framebuffer write | `OK` |
 | CTL-8 | Interrupts | `NO?` |
 | CTL-9 | Reading a register that does not exist returns 0 | `OK` |
-| CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words; 2: translucent triangles are drawn; 3: textures with alpha). A device without it reads as 0 | `OK` |
+| CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words; 2: translucent triangles are drawn; 3: textures with alpha; 4: an alpha test). A device without it reads as 0 | `OK` |
 
 ## 12. Host interface
 
@@ -324,7 +324,7 @@ Every `?` above, grouped by what would close it. This list is the input for the 
 planning round; nothing in it is decided.
 
 **A. The rest of alpha.** OUT-18 (alpha at the vertex: a seventh plane). The alpha test
-(DEP-10) is decided and in the model: `alpha-test.md`.
+(DEP-10) is built; what is left of it is to shade less (`alpha-test.md`, step 4).
 
 **B. Small independent modes.** Each is a mode bit, a few gates in one module, a scene in
 the model:

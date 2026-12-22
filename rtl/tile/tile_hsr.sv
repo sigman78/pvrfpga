@@ -49,6 +49,13 @@
 // as quads (`qd_*`, to rtl/tile/tile_quads.sv), one after the other, and the
 // walk stands still while `qd_room` is low. An opaque entry behind a
 // translucent one is passed over and counted.
+//
+// A translucent triangle with an alpha test (a cut-out: field 1, bit 27) has
+// pixels that may turn out not to be there. That shows only at the end
+// (rtl/tile/tile_blend.sv, docs/alpha-test.md). So here it changes no depth
+// and no block's word; and from then on a triangle that wins only at equal
+// depth sends its nearer pixels too, which may be meant for the cut-out's.
+// `qd_won` tells those that have won by the depths here from those.
 module tile_hsr #(
     parameter int unsigned LIST_AW = 14      // the lists have 2**LIST_AW entries in all
 ) (
@@ -77,6 +84,7 @@ module tile_hsr #(
     // The second pass's pixels.
     output logic                 qd_valid,
     output logic [3:0]           qd_mask,
+    output logic [3:0]           qd_won,     // of those: they win against the depths here
     output logic [7:0]           qd_addr,
     output logic [11:0]          qd_tag,
     output logic [3:0][15:0]     qd_depth,
@@ -93,7 +101,7 @@ module tile_hsr #(
     output logic [11:0]          pos_raddr,
     input  logic [43:0]          pos_q,
     output logic [7:0]           mat_raddr,
-    input  logic [20:0]          mat_q
+    input  logic [21:0]          mat_q
 );
     // ---- the four memories --------------------------------------------------------
     // A pixel's word in a set: the depth of what is visible there (fog goes by
@@ -244,7 +252,9 @@ module tile_hsr #(
     wire [9:0]         xmax = rec[25:16];
     wire [9:0]         ymin = rec[32 +: 10];
     wire [9:0]         ymax = rec[48 +: 10];
-    wire               no_write = rec[61];   // field 1, bit 29
+    logic              no_write;             // it changes no depth: field 1, bit 29, or it is a cut-out
+    logic              nearer_too;           // EQUAL after a cut-out
+    logic              cut_outs;             // the tile has had one
     // The depth function, field 1, bits 28 and 30. A pixel wins if it is nearer than what is there
     // (LESS), always, if it is nearer or as near (LEQUAL), or only if it is as near (EQUAL).
     localparam logic [1:0] ALWAYS = 2'd1, EQUAL = 2'd3;      // LESS 0, LEQUAL 2
@@ -398,7 +408,7 @@ module tile_hsr #(
     logic [11:0] b_tag;
     logic [27:0] bank_r [2][4];  // the memories' words, in registers
     logic [15:0] test_r [4];
-    logic        a_no_write, b_no_write;
+    logic        a_no_write, b_no_write, a_nearer_too, b_nearer_too;
     logic [1:0]  a_func, b_func;
     logic        a_valid;
     logic [3:0]  a_inside;
@@ -426,11 +436,12 @@ module tile_hsr #(
         return (how == ALWAYS) || (how != EQUAL && nearer) || (how[1] && same);
     endfunction
 
-    logic [3:0] won;
+    logic [3:0] won, sent;
     always_comb begin
         bank_waddr = b_addr;
         for (int k = 0; k < 4; k++) begin
             won[k]        = b_valid && b_inside[k] && wins(b_func, b_depth[k], test_r[k]);
+            sent[k]       = won[k] || (b_valid && b_inside[k] && b_nearer_too && b_depth[k] < test_r[k]);
             bank_wdata[k] = {b_depth[k], b_tag};
             test_wdata[k] = b_depth[k];
             test_we[k]    = won[k] && !b_no_write;
@@ -457,8 +468,9 @@ module tile_hsr #(
         bank_r     <= bank_q;
         test_r     <= test_q;
         // The second pass's pixels.
-        qd_valid   <= over && |won && !rst;
-        qd_mask    <= won;
+        qd_valid   <= over && |sent && !rst;
+        qd_mask    <= sent;
+        qd_won     <= won;
         qd_addr    <= b_addr;
         qd_tag     <= b_tag;
         for (int k = 0; k < 4; k++) qd_depth[k] <= b_depth[k];
@@ -479,6 +491,7 @@ module tile_hsr #(
         b_tag    <= a_tag;
         b_func     <= a_func;
         b_no_write <= a_no_write;
+        b_nearer_too <= a_nearer_too;
         p3_valid <= 1'b0;
 
         // P3: the block's word.
@@ -500,6 +513,10 @@ module tile_hsr #(
                 if (next_valid) begin
                     rec    <= next_words;
                     tag    <= next_tag;
+                    // (Field 1's bits.)
+                    no_write   <= next_words[61] || (over && next_words[59]);
+                    nearer_too <= over && cut_outs && {next_words[60], next_words[62]} == EQUAL;
+                    if (over && next_words[59]) cut_outs <= 1'b1;
                     wstate <= W_BOX;
                 end else if (walked_all) begin
                     wstate <= W_IDLE;
@@ -623,6 +640,7 @@ module tile_hsr #(
                     a_tag    <= tag;
                     a_func     <= func;
                     a_no_write <= no_write;
+                    a_nearer_too <= nearer_too;
                     quads    <= quads + 32'd1;
                     if (!row_end) begin
                         row_end <= (4'(qx) + 4'd4 > 4'(x1));
@@ -667,6 +685,7 @@ module tile_hsr #(
         endcase
 
         if (start) begin
+            cut_outs <= 1'b0;
             clear_at <= 8'd0;
             wstate   <= W_CLEAR;
         end

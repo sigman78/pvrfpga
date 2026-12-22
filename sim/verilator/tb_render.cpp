@@ -75,7 +75,12 @@ struct Bench {
     long setups = 0, wrong_setups = 0, shade_setups = 0, wrong_shade_setups = 0;
     // Where the clocks go: in Pass 2A, in Pass 2B, and of those with a pixel waiting for its triangle's set-up.
     // (The numbers are tile_render's states A_HSR, A_WAIT, A_READY; B_WAIT, B_TAKE.)
+    long fragments = 0, not_drawn = 0;     // translucent pixels shaded; of those, that the end does not draw
     long hsr_clocks = 0, shade_clocks = 0, waiting_clocks = 0, a_idle_clocks = 0, b_idle_clocks = 0;
+    template <class R> static bool dut_fr(R* r) { return r->tb_render__DOT__u_render__DOT__fr_valid && r->tb_render__DOT__u_render__DOT__fr_ready; }
+    template <class R> static bool dut_not_drawn(R* r) {
+        return r->tb_render__DOT__u_render__DOT__u_blend__DOT__v[4] && !r->tb_render__DOT__u_render__DOT__u_blend__DOT__drawn_5;
+    }
     void draw(uint64_t limit, const std::vector<Record>& records) {
         auto* r = dut->rootp;
         tick();
@@ -99,6 +104,8 @@ struct Bench {
             shade_clocks += b_state == 2;
             a_idle_clocks += a_state == 7;
             b_idle_clocks += b_state == 1;
+            fragments += dut_fr(r);
+            not_drawn += dut_not_drawn(r);
             waiting_clocks += r->tb_render__DOT__u_render__DOT__u_shade__DOT__w_valid && !r->tb_render__DOT__u_render__DOT__u_shade__DOT__w_ok;
             if (r->tb_render__DOT__u_render__DOT__u_shade__DOT__su_done) {
                 size_t n = r->tb_render__DOT__u_render__DOT__u_shade__DOT__su_triangle;
@@ -178,6 +185,16 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
         }
     }
 
+    // "leaves" has a reference on its opaque materials too, which must mean nothing there. (No scene can ask for that.)
+    if (name == "leaves") {
+        IndexedFrame& f = indexed.frame;
+        std::vector<bool> over_it(f.materials.size());
+        for (uint16_t e : f.entries)
+            if (e & ENTRY_TRANSLUCENT) over_it[f.triangles[e & 0xFFF].material] = true;
+        for (size_t i = 0; i < f.materials.size(); i++)
+            if (!over_it[i] && f.materials[i].depth_func != DEPTH_ALWAYS) f.materials[i].alpha_ref = 255, f.materials[i].alpha = 0;
+    }
+
     // The memory, from outside.
     if (world.mem.size() > FB_BASE) {
         std::printf("%s: the textures do not fit below the framebuffer\n", name.c_str());
@@ -251,6 +268,7 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     b.write(0x14, FB_BASE);
     uint32_t quads0 = b.read(0x34), records0 = b.read(0x38), passed0 = b.read(0x30);
     b.write(0x00, 3);   // draw, and forget the textures of the scene before
+    long fragments0 = b.fragments, not_drawn0 = b.not_drawn;
     long setups0 = b.setups, wrong0 = b.wrong_setups, shade0 = b.shade_setups;
     long hsr0 = b.hsr_clocks, shading0 = b.shade_clocks, waiting0 = b.waiting_clocks;
     long a_idle0 = b.a_idle_clocks, b_idle0 = b.b_idle_clocks;
@@ -320,6 +338,10 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
                 clocks, 5e8 / 6 / clocks, 1e8 / clocks, bin, (clocks - bin) / 300.0, worst, over);
     std::printf("  quads %u (the model %llu), shading set-ups %u (the model %llu), texture blocks %u, list entries passed over %u (should be %u)\n", quads,
                 (unsigned long long)stats.hsr.quads, fetched, (unsigned long long)stats.shade.hw_fetches, blocks, dropped, passed_over);
+    long shaded = b.fragments - fragments0, not_drawn = b.not_drawn - not_drawn0, clear = long(stats.shade.fragments_clear + stats.shade.fragments_hidden);
+    if (stats.shade.fragments || shaded)
+        std::printf("  translucent pixels shaded %ld (the model %llu), of them not drawn %ld (the model %ld)\n", shaded, (unsigned long long)stats.shade.fragments,
+                    not_drawn, clear);
     std::printf("  triangles set up %ld for Pass 2A, %ld for Pass 2B; %ld not as the model has them\n", b.setups - setups0,
                 b.shade_setups - shade0, b.wrong_setups - wrong0);
     std::printf("  Pass 2A %ld clocks and %ld waiting for Pass 2B to take its tile; Pass 2B %ld, of them %ld with a pixel waiting "
@@ -329,7 +351,8 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     if (!world.before.empty())
         std::printf("  before it %zu passes into textures: %llu clocks; %s\n", world.before.size(), (unsigned long long)pass_clocks,
                     passes_ok ? "the textures are the model's" : "NOT the model's");
-    bool ok = !differ && passes_ok && quads == stats.hsr.quads && fetched == stats.shade.hw_fetches && dropped == passed_over && b.wrong_setups == wrong0;
+    bool ok = !differ && passes_ok && quads == stats.hsr.quads && fetched == stats.shade.hw_fetches && dropped == passed_over && b.wrong_setups == wrong0 &&
+              shaded == long(stats.shade.fragments) && not_drawn == clear;
     if (b.dut->model_errors) {
         std::printf("  the SDRAM model counted %u broken rules\n", b.dut->model_errors);
         ok = false;

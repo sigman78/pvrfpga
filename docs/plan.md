@@ -88,6 +88,7 @@ The block diagram is in `README.md` beside this file.
 | - | depth functions LEQUAL and EQUAL, a depth bias (Glide's), textures clamped or mirrored at their sides (`hist/2026-12-21-material-modes.md`) | `decals`, `wraps` |
 | - | translucent triangles: added, blended by an alpha, multiplied (`hist/2026-12-21-translucent-triangles.md`) | `glass` |
 | - | textures with alpha: ARGB1555 and ARGB4444 (`hist/2026-12-21-texture-alpha.md`) | `sprites` |
+| - | alpha test, against a reference of the material's (`hist/2026-12-22-alpha-test.md`) | `leaves`, `forest` |
 | 2D fills, outlines, copies (`rtl/blit/`) | not here: not the rasteriser | - |
 
 
@@ -95,7 +96,7 @@ The block diagram is in `README.md` beside this file.
 
 | What | Notes |
 | --- | --- |
-| Alpha test | Textures have an alpha (`hist/2026-12-21-texture-alpha.md`), but a transparent texel still writes depth: fences and leaves have to be sorted, or drawn without depth write. Decided and in the model, not in the hardware: `alpha-test.md` |
+| Leaves that cost less | The alpha test is there (`hist/2026-12-22-alpha-test.md`), but every leaf in front of the ground is shaded, 88% of the pixels for nothing with 400 of them. Next: looking at the depths before shading (`alpha-test.md`, step 4) |
 | How 4,095 triangles a frame reach the board | The 3 Mbaud UART carries 5,000 bytes in a 60th of a second: about 100 triangles as vertices and lists, so larger moving scenes are loaded whole and played from the board's memory. Ways out: the ESP32 over SPI, a soft processor |
 | Double buffering: front and back buffer swapped at vsync by the hardware | The PC swaps now |
 | 100 MHz with the renderer in | Decision 1 |

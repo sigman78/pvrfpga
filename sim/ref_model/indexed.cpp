@@ -250,7 +250,7 @@ std::optional<Record> board_setup(const IndexedFrame& frame, size_t n, IndexedSt
             stats->depth_errors++;
         }
 
-    r.shade[20] = uint32_t(m.blend) | uint32_t(m.alpha) << 8 | uint32_t(m.alpha_ref) << 16;
+    r.shade[20] = uint32_t(m.blend) | uint32_t(m.alpha) << 8 | uint32_t(m.alpha_ref) << 16 | Record::end_bits(m.depth_func, m.no_write);
     uint32_t mode = uint32_t(m.fog) << 20 | uint32_t(m.dither) << 21;
     if (m.texture) {
         // Q, S and T on one scale: the nearest vertex's.

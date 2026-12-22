@@ -1,7 +1,7 @@
 # The alpha test
 
-Planning document, 2026-12-21. **Decided (the user, 2026-12-21); in the reference model, not in the
-hardware.** Closes DEP-10 of `gpu-spec.md`. Numbers called estimates are estimates; the rest is counted or measured.
+Planning document, 2026-12-21. **Decided (the user, 2026-12-21); built and run on
+the board but for step 4: `hist/2026-12-22-alpha-test.md`.** Closes DEP-10 of `gpu-spec.md`. Numbers called estimates are estimates; the rest is counted or measured.
 
 ## Why
 
@@ -24,7 +24,7 @@ are shaded one by one already, and is tested **at the end**, in the blender.
    order and with their alpha, comes the real test: alpha at least the reference, and depth
    by the triangle's own function against the last depth written at that pixel. A pixel that
    fails writes neither colour nor depth.
-3. Later step: the same memory is looked at **before shading** too. What is already hidden
+3. Later (step 4 below): the same memory is looked at **before shading** too. What is already hidden
    behind a leaf that has landed is not shaded.
 
 ### Other ways, not proposed
@@ -33,7 +33,7 @@ are shaded one by one already, and is tested **at the end**, in the blender.
 | --- | --- |
 | Pass 2A waits for each cut-out's alphas before it goes on | the pipeline is emptied for every triangle in every tile; estimated slower than the test at the end where leaves are small |
 | Layer by layer, the tile walked again for each layer of holes | 5 to 7 passes a tile in the scenes below, 1.7 to 2.3 times the clocks (estimate) |
-| Step 3's depths fed back to Pass 2A | saves less than looking before shading: the walk is up to 500 quads ahead of the pixels |
+| Those depths fed back to Pass 2A | saves less than looking before shading: the walk is up to 500 quads ahead of the pixels |
 
 ## What the programmer sees
 
@@ -68,11 +68,11 @@ functions, with and without depth write, comparing every pixel drawn and not onl
 | Rule | Lists that go wrong |
 | --- | --- |
 | **the proposal, steps 1 and 2** | **0** |
-| **with step 3** | **0** |
+| **with the look before shading** | **0** |
 | EQUAL not let through Pass 2A after a cut-out | 18,289 |
 | ALWAYS with depth write allowed for a cut-out | 39,436 |
-| step 3 without its guard | 14,227 |
-| step 3, EQUAL dropped when not equal yet | 1,878 |
+| the look before shading without its guard | 14,227 |
+| the look before shading, EQUAL dropped when not equal yet | 1,878 |
 
 So these are requirements:
 
@@ -84,7 +84,7 @@ So these are requirements:
 - A cut-out never writes Pass 2A's depths **nor lowers a block's farthest depth**
   (`tile_hsr.sv`, `word`), or the blocks behind its holes are left out. The one-pixel trial
   does not cover this; the model's test has to.
-- Step 3's guard: once a triangle with ALWAYS and depth write has been sent in a tile,
+- The look before shading needs a guard: once a triangle with ALWAYS and depth write has been sent in a tile,
   nothing more of that tile is dropped before shading.
 
 ## What it costs in time
@@ -95,7 +95,7 @@ triangles without depth write: the same pixels are shaded as with the test at th
 last two are an **estimate** by a count clock by clock; for the first two columns that count comes
 out 2 to 17% below the RTL. 60 frames a second is 1.389 million clocks.
 
-| Leaves | Test at the end, bilinear | Trilinear | With step 3, nearest first: bilinear | Trilinear |
+| Leaves | Test at the end, bilinear | Trilinear | With the look before shading, nearest first: bilinear | Trilinear |
 | --- | --- | --- | --- | --- |
 | 100 of 144 x 90 pixels | 1.25 M (66 a second) | 2.08 M (40) | 0.81 M | 1.16 M |
 | 400 of 96 x 60 | 2.07 M (40) | 3.54 M (24) | 1.04 M | 1.45 M |
@@ -103,22 +103,22 @@ out 2 to 17% below the RTL. 60 frames a second is 1.389 million clocks.
 
 - **The test at the end alone gains nothing from order:** every leaf in front of the ground is
   shaded. 400 large leaves miss 60 frames a second.
-- Step 3 shades about a half to a quarter of the pixels if leaves come nearest first, 49 to
+- The look before shading leaves about a half to a quarter of the pixels to shade if leaves come nearest first, 49 to
   71% in random order, and saves nothing farthest first.
 - A trilinear pixel takes two clocks. Leaves should be bilinear.
 - Frames without cut-outs must cost the same clocks as now; the old scenes check that.
 
-## What it costs in hardware (estimates)
+## What it costs in hardware (estimates, but for what is said to be built)
 
 | Part | Now | Added |
 | --- | --- | --- |
 | Quad queue, `tile_quads.sv` | 88 bits wide, 3 block RAMs hold 108 | 4 bits for "passed strictly": fits |
-| Pixel pipeline | carries 16 bits of depth as far as the fog | the depth to the end, and about 13 bits: reference, function, write, strict, cut-out |
-| Blender's queue, `tile_blend.sv` | 46 bits x 64 | about 29 bits more |
+| Pixel pipeline | carries 16 bits of depth as far as the fog | nothing, as built: what the tests need waits in a queue beside it |
+| Blender, `tile_blend.sv` | a queue of 46 bits x 64 | that queue: 28 bits x 64, 1 block RAM |
 | Depth at the end | - | 1,024 x 17 bits: 1 block RAM |
-| Step 3 | - | the same depths again in 4 banks, a quad a clock: 4 block RAMs |
+| The look before shading | - | the same depths again in 4 banks, a quad a clock: 4 block RAMs |
 
-141 of 208 block RAMs are used. The blender's rule that a pixel waits while one at the same
+141 of 208 block RAMs were used before, 143 are with the test at the end. The blender's rule that a pixel waits while one at the same
 place is on its way covers the depth too: read with the colour, compared in stages 3 and 4,
 written in stage 6. No stage should be needed.
 
@@ -131,11 +131,10 @@ blender and the wider queue are the risk, so place and route comes before the lo
    order and, beside it, by the hardware's rule; `make ref` compares both on random tiles,
    blocks included (the trials above are throw-away programs so far). Scene `leaves`, with
    its counters.
-2. **RTL, the test at the end.** `tile_load`, `tile_attr`, `tile_hsr` (no write, EQUAL),
-   `tile_quads`, `tile_shade`, `shade_pipe`, `tile_blend`. **Then 8 seeds at once**, before going on.
-3. **Checks.** Old scenes the same image and the same clocks; `leaves` against the model;
-   deliberate faults, one for each line under "What must stay exact"; all tests; the board,
-   if the user agrees.
+2. **RTL, the test at the end (done).** `tile_load`, `tile_attr`, `tile_hsr` (no write, EQUAL),
+   `tile_quads`, `tile_shade`, `tile_blend`. **Then 8 seeds at once**, before going on.
+3. **Checks (done).** Old scenes the same image and the same clocks; `leaves` against the model;
+   deliberate faults, one for each line under "What must stay exact"; all tests; the board.
 4. **Looking before shading.** Only after 3 is on the board, with its own measurement: it is
    what makes many leaves affordable, but changes no image.
 
@@ -150,9 +149,9 @@ The user, 2026-12-21: step 4 on its own, after 3 is on the board; "at least" is 
   (whole blocks covered, equal depths, every function, with and without depth write) and
   scenes agree at every pixel; also through the board's format, packed and unpacked.
 - 15 of 15 deliberate faults stopped by `make ref`, among them each line under "What must stay
-  exact" that belongs to steps 1 to 3. One that the image cannot show: Pass 2A going on letting EQUAL
+  exact" that belongs to the test at the end. One that the image cannot show: Pass 2A going on letting EQUAL
   through in the next tile. It costs pixels only, so the RTL has to be held to the count.
 - Scenes: `leaves`, everything mixed; `forest`, leaves only, for timing (`pvr_ref run forest -s 0`,
   `10`, `20`; ones digit 0 nearest first, 1 at random, 2 farthest first, 5 to 7 trilinear).
 - 60 board files and 60 images of the old scenes are the same to the byte.
-- `FRAME_FORMAT` stays 3 until the RTL reads word 7: the bench holds the two together.
+- `FRAME_FORMAT` went to 4 with the RTL: the bench holds the two together.
