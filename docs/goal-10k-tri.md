@@ -445,8 +445,9 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
   14%, as a triangle is then set up for shading once (best case, and only with a two-way cache). Either way half the triangles and entries, and 13 to 37%
   fewer words. Two ways in the texture cache save 13 to 32% of the blocks fetched when there are 12 wall textures in view, and nothing in
   the scenes that exist.
-- 2026-12-22: Both textures at each pixel, measured in a prototype (simulation, not in the repository; every image the model's; table in
+- 2026-12-22: Both textures at each pixel, measured in a prototype (simulation, on the branch `multitexture`; every image the model's; table in
   `multitexture.md`). Against today's second pass, two-way cache included: large walls 4% fewer clocks, the fine corridor 10 to 12%, the
   town 7 to 14%. The estimates were 1 to 14%. A trilinear detail texture on trilinear walls saves nothing, and at a bad place in the memory the
   one pass is slower (3% on the corridor). What is saved is set-ups and Pass 2A, not pixels: each texture is a clock a pixel either way.
   The two-way cache alone is placed: 16 of 16 seeds, 86.04 to 92.73 MHz, 4 block RAMs more.
+  The whole prototype is placed: 13 of 16 seeds, 79.15 to 92.43 MHz, middle 89.40, after one path in `tile_shade` (0 of 8 before).

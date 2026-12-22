@@ -1,7 +1,7 @@
 # Two textures on a pixel
 
-Planning document, 2026-12-22. **Proposed; nothing is built in this repository, and only what
-"Decided" lists is decided.** A prototype of the two-way cache and of both textures at each pixel ran in simulation; it gave the frame times below.
+Planning document, 2026-12-22. **Proposed; only what "Decided" lists is decided.** A prototype of the two-way cache and of both textures at each pixel is on
+the branch `multitexture`. It gave the frame times below in simulation and meets the clock in 13 of 16 placements; "The prototype" says what it is and is not.
 Would close TEX-24 (its multitexture part), OUT-18, FRM-3 and SHD-6 of `gpu-spec.md`. Numbers called estimates are
 estimates; the rest is counted in the model or measured in simulation of today's RTL. The scenes are made up: a corridor
 that fills the screen, and the town with a coarser floor, each with a light map on everything, no fog.
@@ -163,6 +163,20 @@ changes nothing (within a step).
 
 **Clock.** The worst of 16 seeds has 3.1 MHz to spare. The sibling lost about 2 MHz to its second visit. So place and route
 comes right after each of the steps 2, 4 and 5.
+
+## The prototype
+
+In the RTL, the model and the scenes on this branch, to measure with; not the design above:
+
+- Vertices always have 12 words (the frame is form 5), and the second pair has 24 bits, not 20. No alpha at the vertex, no "white" bit.
+- The functions 4 and 5 hold for the second texture only; the blender has the first four, and `fits()` refuses them on translucent triangles.
+- `corridor` (seeds 1 to 6) and the lit town are set by the environment: `ONE=1` one pass, `FINE=1`, `PAD=n`, `CUT=n`, `FUNC=n`, `LIT=1` or `2`, `MANY=6` or `7`.
+- 162 of 208 block RAMs (147 before), 94 multipliers (91). The attributes no longer fit in their row of the floorplan.
+- **Clock: 13 of 16 seeds, 79.15 to 92.43 MHz, middle 89.40** (the design before: 16 of 16, 86.45 to 93.41, middle 89.94). The three that miss
+  (79.15, 79.28, 82.00) do so on three different paths, each fast in most other placements: the perspective division's `n_1`, the multipliers of
+  `tile_shade` and those of `tile_attr`. At first it was 0 of 8, 72.07 to 76.13: `tile_shade` worked out whether a pixel goes a second time in the clock
+  that moves the queue in front; now a register says it. No frame's clocks changed.
+- Not on the board. No bitstream from this branch should go there.
 
 ## Steps
 
