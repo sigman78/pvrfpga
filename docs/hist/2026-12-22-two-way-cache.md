@@ -42,21 +42,38 @@ The 38 frames there were before take the same clocks and fetch the same blocks: 
 
 ## Size and clock
 
-332 LUT4 more (19,261), 205 registers (26,052) and 4 block RAMs (151 of 208); multipliers as before (91).
+About 330 LUT4 more (19,254), 205 registers (26,052) and 4 block RAMs (151 of 208); multipliers as before (91).
 
 16 seeds each, worst / middle / best in MHz:
 
-| | meet 83.33 | | `tag_q` worst | `block_q` worst | `qd_valid` worst / middle |
-| --- | --- | --- | --- | --- | --- |
-| one way | 16 of 16 | 86.26 / 92.12 / 95.44 | 95.1 | 89.8 | 89.5 / 96.7 |
-| two ways | **14 of 16** | 82.45 / 89.06 / 93.66 | 94.3 | 92.5 | 82.4 / 91.7 |
+| | meet 83.33 | |
+| --- | --- | --- |
+| one way | 16 of 16 | 86.26 / 92.12 / 95.44 |
+| two ways, before the last comments and the `promise` | 14 of 16 | 82.45 / 89.06 / 93.66 |
+| two ways, as committed (0d3fb08) | 15 of 16 | 80.74 / 88.95 / 94.98 |
 
-The cache's own paths are no slower. The two seeds that miss do so elsewhere, in logic this step did not change: seed 16 from the
-hidden-surface unit's `b_depth` to `qd_valid` (82.45, three quarters of it wire), seed 6 from the blender's queue to `stuck` (83.05). `qd_valid` is slower in
-the middle as well, by 5 MHz, and is the worst path in 8 of 16 placements, so it is not only luck: it is as many cells deep as before, but its wires are longer. That is the
-path to look at before more is added.
+The last two are the same hardware, but the synthesis tool packs a few cells differently, and that moves the slow path:
+
+- **As committed it is in the cache:** from `tag_q` through the comparison to `lk_miss`, `v1` and `v2`, ten cells and three quarters wire. It is the worst path in 8 of 16
+  placements, 80.7 MHz the worst. The message of the commit says that the misses are outside the cache: true of the netlist before, not of this one.
+- In the netlist before it was the hidden-surface unit's `b_depth` to `qd_valid` (82.45) and the blender's `stuck` (83.05).
+
+So about 3 MHz of the middle are gone, and more than one path is near the limit. **Seed 7, the default of `make bit`, is the one that misses**; the default is now 6 (94.98).
 
 A flatter form of the blender's `stuck` was tried and is no shallower after synthesis; dropped.
 
-(Placed before comments, the proof and the `promise` were finished; none of these is in the hardware, but the synthesis tool then packs a few cells differently.)
+## On the board
 
+0d3fb08 with seed 6, loaded to the SRAM; the vgafpga session gave the lease. Self-tests of link and memory pass. 20 scenes, among them `street` 1 to 4 and, for
+the first time, `overlays` 1 to 3 (the two new blend functions): the model's image at every pixel, and in the first frame as many blocks as in simulation. The demo: 240
+frames, 59.4 a second, none with a wrong count.
+
+The same scenes with the one-way cache (112dab6's hardware, seed 2), clocks of the third frame. The display reads the memory too, so they are more than in simulation and vary by about 1%:
+
+| `street` | one way | two ways | |
+| --- | --- | --- | --- |
+| 1 | 916,250 | 860,800 | -6.1% |
+| 2 | 1,089,603 | 970,699 | -10.9% |
+| 3 | 913,828 | 883,730 | -3.3% |
+| 4 | 1,061,097 | 944,650 | -11.0% |
+| `town` 1 | 755,225 | 754,261 | the same |

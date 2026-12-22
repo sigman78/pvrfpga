@@ -108,6 +108,36 @@ It helps with one texture too. Town with 12 different wall textures, seeds 1 to 
   (without it 86.45 to 93.41, middle 89.94).
 - Replacing "not the last filled" in place of "not the last used" fetches 1 to 4% more and needs no note at a hit.
 
+## A level with light maps
+
+The scenes above have one light map with made-up places. `halls` (`sim/ref_model/halls.cpp`) is made as Quake's levels are: corridors and a hall at a texel to a unit,
+25 textures, a light map for each surface with a texel every 16 units and shadows, those of the whole level packed by GLQuake's rule into pages of 128 x 128, and what can be
+seen from eight places, 95 to 308 triangles before the light maps. Measured in simulation of the prototype (12-word vertices in every column) with the cache of
+`112dab6` (one way) and of `0d3fb08` (two ways); every frame the model's image. The mean of the eight views, clocks (blocks fetched):
+
+| | cache | no light map | light map as a second pass | both at each pixel |
+| --- | --- | --- | --- | --- |
+| trilinear | one way | 788,323 (1,431) | 1,138,935 (1,763) | 1,401,607 (4,781) |
+| | two ways | 725,524 (734) | 1,071,320 (1,003) | 1,057,076 (1,034) |
+| bilinear | one way | 478,308 (985) | 798,748 (1,277) | 953,860 (3,220) |
+| | two ways | 449,912 (640) | 766,055 (883) | 740,110 (892) |
+
+- **The cache is most of the gain:** 5.9% (trilinear) and 4.1% (bilinear) off the second pass, 0.5 to 12.1% a view; 6 to 8% without light maps.
+- **Both at each pixel needs it:** with one way it is 23% and 19% slower than the second pass, at the worst view 80% and 87%.
+- **With it, both at each pixel gains little more here:** 1.3% trilinear, 3.4% bilinear. There are few triangles, so few set-ups to save; the rest is a
+  clock a pixel for each texture either way. What speaks for it is still the limits, the link and the fog.
+- **No bad tail here:** with the light maps at nine places in the memory, trilinear, both at each pixel is 0.1 to 2.4% faster than the second pass in all 72 pairs.
+
+On the board (2026-12-22; `112dab6` seed 2 and `0d3fb08` seed 6, the design with 9-word vertices, so no column for both at each pixel): 32 frames with each cache, all the model's image,
+blocks as in simulation. Clocks of the fifth frame, the mean of the eight views; the display reads the memory too, and one frame varies by a few percent:
+
+| | one way | two ways | |
+| --- | --- | --- | --- |
+| trilinear, light map as a second pass | 1,194,179 | 1,097,989 | -8.1% |
+| bilinear, light map as a second pass | 828,702 | 777,118 | -6.2% |
+| trilinear, no light map | 820,723 | 730,711 | -11.0% |
+| bilinear, no light map | 564,462 | 532,192 | -5.7% |
+
 ## What is proposed
 
 Both textures at each pixel, with the two-way cache first: the cache meets the clock. For the limits, the link and the fog
@@ -161,8 +191,8 @@ changes nothing (within a step).
 | `shade_pipe` | the second visit, the first's colour kept, the combining: 3 multipliers. As in the sibling, where it is on the board |
 | `tile_hsr`, `tile_quads` | nothing |
 
-**Clock.** The worst of 16 seeds had 2.9 MHz to spare after step 1 and the blender's memories (86.26 MHz; the middle 92.12). After step 2 two of 16 miss (82.45 the worst, the middle
-89.06), in the hidden-surface unit (`qd_valid`) and the blender (`stuck`): nothing is left to spare for the second visit until the first of these is faster. The sibling lost about 2 MHz to its second visit. So place and route
+**Clock.** The worst of 16 seeds had 2.9 MHz to spare after step 1 and the blender's memories (86.26 MHz; the middle 92.12). After step 2 one of 16 misses (80.74, the middle
+88.95), in the cache's tag comparison; with the cells packed a little differently it was two, in the hidden-surface unit (`qd_valid`) and the blender (`stuck`). Nothing is left to spare for the second visit until the tag comparison is faster. The sibling lost about 2 MHz to its second visit. So place and route
 comes right after each of the steps 2, 4 and 5.
 
 ## The prototype
@@ -181,12 +211,12 @@ In the RTL, the model and the scenes on the branch `multitexture`, to measure wi
 
 ## Steps
 
-1. **The two blend functions.** Spec, model, RTL, a scene. **Built** (`hist/2026-12-22-blend-functions.md`), not on the board. After it the
+1. **The two blend functions.** Spec, model, RTL, a scene. **Built** (`hist/2026-12-22-blend-functions.md`), on the board with step 2. After it the
    count of leading zeros in the perspective division, a slow path of long standing (`hist/2026-12-22-leading-zeros.md`), and the blender's
    memories (`hist/2026-12-22-blender-memory.md`): 16 of 16 seeds.
 2. **The cache in two ways.** The model's count, RTL, its proof and tests, the town with 12 textures as a scene (`street`), 16 seeds. **Built**
-   (`hist/2026-12-22-two-way-cache.md`): 4 to 9% fewer clocks in `street`, the other scenes as before; 14 of 16 seeds, 82.45 to 93.66 MHz, the two misses
-   outside the cache. **Here it is decided** whether both at each pixel goes on.
+   (`hist/2026-12-22-two-way-cache.md`): 4 to 9% fewer clocks in `street`, the other scenes as before; 3 to 11% on the board; 15 of 16 seeds, 80.74 to 94.98 MHz, the
+   miss in the cache's tag comparison. **Here it is decided** whether both at each pixel goes on.
 3. **Specification and model** of the rest: vertices, the second material, vertex alpha. The corridor in one pass, held to the
    corridor in two (without fog the images must be equal).
 4. **RTL: vertices and vertex alpha.** Old scenes the same.

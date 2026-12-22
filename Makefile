@@ -46,9 +46,9 @@ SDRAM_READ_DELAY ?= 6
 # reaches varies by several percent with the seed of that randomness. If a
 # build misses the clock frequency by a little, another seed may well meet it:
 #   make bit SEED=1
-# (With the block RAMs placed by scripts/ram_floorplan.py all of the first eight meet 83.33 MHz,
-# 88.1 to 94.1; 7 is the best of them.)
-SEED ?= 7
+# (With the two-way texture cache 15 of the first 16 meet 83.33 MHz, 80.7 to 95.0: 6 is the best of
+# them, 7 the one that misses. docs/hist/2026-12-22-two-way-cache.md.)
+SEED ?= 6
 
 # Delay on the FT232H link's inputs, in steps of about 25 ps, 0 to 127 (boards/ulx3s/ft245_pads.sv).
 FT_DELAY ?= 127
@@ -128,9 +128,9 @@ sim:
 
 # The tile renderer's hardware against the reference model, whole frames
 # (sim/verilator/tb_render.cpp). RENDER_SCENES are the frames `make sim` draws.
-RENDER_SCENES ?= empty:1 blocks:1 plain:1 plain:2 small:1 town:1 street:1 street:2 random:2 demo:100 switches:1 live:30 mesh:1 fine:1 large:1 looks:1 odd:3 decals:1 decals:2 wraps:1 glass:1 glass:2 overlays:1 overlays:2 sprites:1 sprites:2 leaves:1 leaves:2 leaves:3 forest:1 forest:20
+RENDER_SCENES ?= empty:1 blocks:1 plain:1 plain:2 small:1 town:1 street:1 street:2 halls:1 halls:28 random:2 demo:100 switches:1 live:30 mesh:1 fine:1 large:1 looks:1 odd:3 decals:1 decals:2 wraps:1 glass:1 glass:2 overlays:1 overlays:2 sprites:1 sprites:2 leaves:1 leaves:2 leaves:3 forest:1 forest:20
 # and these once more with another reader taking three quarters of the memory's time.
-RENDER_LOADED ?= plain:1 demo:100 town:1 street:3 live:7 mesh:2 glass:3 overlays:3 sprites:3 leaves:4
+RENDER_LOADED ?= plain:1 demo:100 town:1 street:3 halls:4 live:7 mesh:2 glass:3 overlays:3 sprites:3 leaves:4
 RENDER_SRC := sim/verilator/tb_render.sv $(RTL) sim/models/sdram_model.sv sim/verilator/tb_render.cpp \
               $(filter-out sim/ref_model/main.cpp sim/ref_model/test.cpp,$(REF_SRC))
 

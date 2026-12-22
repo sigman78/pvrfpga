@@ -9,6 +9,8 @@
 
 namespace pvr {
 
+std::vector<Record> scene_halls(unsigned seed, World& world);     // halls.cpp
+
 namespace {
 
 using Rng = std::mt19937;
@@ -1122,6 +1124,7 @@ const std::vector<Scene>& scenes() {
         {"boxes", "220 boxes on a floor in perspective, far sides left out", scene_boxes},
         {"town", "the same with textures in perspective, filtered, from their MIP levels; fog; dithering", scene_town},
         {"street", "the town with twelve wall textures, more than the texture cache holds: 64 x 64, with an even seed 128 x 128", scene_street},
+        {"halls", "a level of corridors with a light map on every surface, packed as GLQuake does; the seed says from where (1 to 8), +10 without light maps, +20 bilinear", scene_halls},
         {"random", "1,500 triangles up to 120 pixels across, anywhere", scene_random},
         {"small", "4,000 triangles up to 24 pixels across", scene_small},
         {"mesh", "4,050 triangles of one surface that share 2,116 vertices, a colour at each", scene_mesh},

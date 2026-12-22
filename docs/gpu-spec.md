@@ -66,7 +66,7 @@ coverage -> depth test -> [visible triangle per pixel] -> colour and S,T,Q plane
 | LIM-15 | Texture units | 1 | `OK` |
 | LIM-16 | Sub-pixel bits | 4 | `OK` |
 | LIM-17 | Depth bits | 16 | `OK` |
-| LIM-18 | Texture cache | 512 blocks of 64 texels: 256 sets of two, by the lowest 8 bits of the block's number. Of a set's two the one not used last is pushed out | `OK` in simulation; on the board one block in each of 512 sets |
+| LIM-18 | Texture cache | 512 blocks of 64 texels: 256 sets of two, by the lowest 8 bits of the block's number. Of a set's two the one not used last is pushed out | `OK` |
 | LIM-19 | System clock | 83.33 MHz; 8 of 8 placements meet it (87 to 94 MHz) | `OK` |
 | LIM-20 | 100 MHz | worst placement is 87 MHz | `?` |
 
@@ -248,7 +248,7 @@ Mode word:
 | OUT-16 | Alpha in the texel | the alpha that OUT-5 uses is texel alpha x (material's alpha + 1) >> 8: either one if the other is 255. Without a texture the material's. Functions 1 and 2 use it, the others do not; opaque triangles do not. A texel of alpha 0 changes no colour with these, but the triangle still writes depth there unless its material says otherwise, or has an alpha test (DEP-10) | `OK` |
 | OUT-18 | Alpha at the vertex | none | `?` |
 | OUT-5 | Blend functions | blend word [2:0] (4 to 7 were reserved until frame format 6), for translucent entries only. With w = alpha + (alpha >> 7), per channel: 0 replace: s; 1 add: min(255, d + (s w >> 8)) (SRC_ALPHA / ONE; with alpha 255 ONE / ONE); 2 blend: d + ((s - d) w >> 8), rounded down (SRC_ALPHA / ONE_MINUS_SRC_ALPHA); 3 multiply: d (s + 1) >> 8 (DST_COLOR / ZERO) | `OK` |
-| OUT-19 | Blend functions for a second texture | blend word [2:0]: 4 multiply twice: min(255, d (s + 1) >> 7) (DST_COLOR / SRC_COLOR): a light map that also brightens, s = 127 changes nothing; 5 add signed: d + s - 128, kept within 0 to 255: detail that lightens and darkens, s = 128 changes nothing. Neither uses the alpha. 6 and 7 are reserved: they do what 0 does, the reference model refuses them | in simulation; not yet on the board (`multitexture.md`, step 1) |
+| OUT-19 | Blend functions for a second texture | blend word [2:0]: 4 multiply twice: min(255, d (s + 1) >> 7) (DST_COLOR / SRC_COLOR): a light map that also brightens, s = 127 changes nothing; 5 add signed: d + s - 128, kept within 0 to 255: detail that lightens and darkens, s = 128 changes nothing. Neither uses the alpha. 6 and 7 are reserved: they do what 0 does, the reference model refuses them | `OK` |
 | OUT-6 | Order of blended fragments | the order of the tile's list: the host's. The device does not sort | `OK` |
 | OUT-15 | Precision while blending | 8 bits a channel in the tile. A pixel is dithered once, when the tile is written out, if the triangle that wrote it last asks for it | `OK` |
 | OUT-17 | Fog on blended fragments | towards the fog's colour, but added fragments towards black and multiplied ones towards white: the pixel below has the fog already. Those of OUT-19 towards the grey 128, which changes the pixel below by one step at most | `OK` |
