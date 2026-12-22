@@ -204,6 +204,23 @@ With the first two in both, dual beats the best second pass tried by 1.1% (trili
 **Where they differ:** how. Codex, a sampler and a cache of their own for the light map: 16 to 22 block RAMs, the cache there is not touched. Fable, the free port of the cache there is: no block RAM, and trilinear without light maps gains too, but the tag path
 was the slow one until b8d6586. Neither is placed. To be tried first by the tags and notes alone, placed, before any of the rest.
 
+**Tried first, as agreed: the cache with two lookups in every clock, alone** (2026-12-22; a prototype outside the repository, on 0107e4e). The second lookup has its own address path and its words end in
+registers, but nobody needs it yet: the placement carries the cache and the addresses, not the second filter.
+
+| | now | with two lookups |
+| --- | --- | --- |
+| block RAMs, multipliers | 151, 91 | **151, 91** |
+| LUT4, registers | 19,416, 26,000 | 19,881, 26,476 |
+| 16 seeds, worst / middle / best in MHz | 85.07 / 92.02 / 95.45 | 85.95 / 89.66 / 95.03, 16 of 16 |
+| the tag comparison (`tag_q`), worst | - | 92.0 |
+
+- **It meets the clock and takes no block RAM.** About 2 MHz of the middle go. What was in doubt, twice the comparisons and a miss over eight words, is not what limits it: that is still the hidden-surface unit.
+- **The notes are simpler, not doubled.** Of a set's two blocks the one goes that was not *filled* last, one bit a set, in place of the one not *used* last. 2 to 3% more blocks in `halls` and `street`,
+  none in the other scenes; 0.24% more clocks in `halls`.
+- Checks: 46 frames and 8 of `halls` the model's images and blocks (with the second lookup idle); proof; the unit test with eight words, also at the design's size; 11 of 11 deliberate faults stopped, one only after the test ran at that size.
+- **Not shown:** a second filter (Fable's estimate for all of the first step was 3,500 LUT4, of which 465 are here), and any gain in clocks. The estimates in the table above were made with the
+  second visit for every trilinear pixel, before half of them went (`hist/2026-12-22-second-level.md`): what is left to gain for trilinear alone is less than it says.
+
 ## What is proposed
 
 Both textures at each pixel, with the two-way cache first: the cache meets the clock. For the limits, the link and the fog

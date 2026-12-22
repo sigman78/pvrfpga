@@ -20,6 +20,7 @@ block RAM placement in general is in the sibling's `docs/timing-notes.md` and is
 | 8 | A tree in place of a loop that overrules itself | the worst path gone, no clock more | 30 LUT4 |
 | 9 | Tell the tool which memory is never read while written | worst seed 84.22 to 86.26 MHz | none: 192 LUT4 fewer |
 | 10 | One queue whose words get a late part | no wait registers, one pointer | none in memory |
+| 17 | A write port that is idle while you read is a second read port | a second lookup in every clock, 0 block RAMs | 465 LUT4 (prototype) |
 | 11 | Make the simulation nastier than the chip | hidden dependences show at once | none |
 | 12 | The model says how much work, not only which picture | faults that change no pixel are caught | a counter each |
 
@@ -80,6 +81,12 @@ each looking at the other: that became the slowest path of the design in 14 of 1
 With one queue none of its registers is among the slow ones (`hist/2026-12-22-second-level.md`).
 *Applies* where a few late bits belong to a wide word and there is a queue behind anyway. The queue is then also the delay line.
 
+**17. A write port that is idle while you read is a second read port.** The texture cache is never read while it is filled, so the port that fills it can look up as well: twice the
+lookups from the same block RAMs, 465 LUT4 (Fable's idea; prototype, placed 16 of 16, `multitexture.md`). The first thought was a second cache at 16 to 22 block RAMs.
+With it: **a simpler rule may be nearly as good.** "Not filled last" for "not used last" costs 2 to 3% more fetches in the worst scenes and takes the notes from four memories with a write for every hit to one
+bit a set. Count it in the model first; it took minutes.
+*Applies* to every memory that is filled in one phase and read in another: tables, the frame's copy, the tile's colours. The ECP5's block RAM has two full ports up to 18 bits wide.
+
 ## Checking
 
 **11. Nastier than the chip.** In simulation `ram_sync` returns the *inverted* old word when a word is read while written. The chip may return anything there, and
@@ -102,8 +109,9 @@ Draw each frame in a run of its own, or the frames before it shift the counts.
 where there is nothing to gain: a depth per block does nothing for `mesh`, and one visit for two textures needs the second way first.
 
 **16. Say once what the picture means.** Hardware held to a model finds every difference, and no mistake that both make. One small test of the meaning does: a texture whose levels
-have a colour each, and the question which colour comes out. It took twenty lines and showed that a named MIP level had been two levels off
-in every frame since the PC's format changed, on the board too (`hist/2026-12-22-named-level.md`).
+have a colour each, and the question which colour comes out. A named MIP level had been two levels off
+in every frame since the PC's format changed, on the board too, and thirty lines of such a test would have shown it then. What did show it was 14: `live` should have
+stayed the same to the clock after a repair for perspective only, and did not (`hist/2026-12-22-named-level.md`).
 
 ## What looked good and was not
 
