@@ -1,0 +1,117 @@
+# Tricks that paid off
+
+What worked better than its size suggests, here, and could work again: in another part of this design or in the sibling (`../vgafpga`).
+Kept at the user's wish, 2026-12-22. Each has what it gave as measured, when it applies, and where it could go next. What to do about timing and
+block RAM placement in general is in the sibling's `docs/timing-notes.md` and is not repeated.
+
+"Simulation" is the bench with the SDRAM model; clocks are of a whole frame. Places marked "idea" are not tried.
+
+## The short list
+
+| | Trick | What it gave | Cost |
+| --- | --- | --- | --- |
+| 1 | Do not do work whose weight is 0 | trilinear frames 14 to 24% fewer clocks | 155 LUT4 |
+| 2 | Keep one number for many pixels, on the safe side | `large` 1,813,815 to 655,843 clocks | about 3,000 LUT4 |
+| 3 | Look early, decide late | 400 leaves nearest first: 2,072,259 to 1,184,398 clocks | 4 block RAMs, about 500 LUT4 |
+| 4 | Two stages on different tiles, two sets of memory | `town` 1,100,803 to 737,917 clocks | 24 block RAMs |
+| 5 | Give block RAMs their places | 1 of 8 seeds to 8 of 8, no RTL changed | a script |
+| 6 | Count what is on its way; do not carry "wait" back | the worst path at 51 and at 59 MHz gone, the first of the cuts that led to 84 and more | short queues |
+| 7 | Compare in one clock, decide in the next, undo what slipped through | worst seed 80.74 to 86.40 MHz, no clock more | 2 LUT4, 20 registers |
+| 8 | A tree in place of a loop that overrules itself | the worst path gone, no clock more | 30 LUT4 |
+| 9 | Tell the tool which memory is never read while written | worst seed 84.22 to 86.26 MHz | none: 192 LUT4 fewer |
+| 10 | One queue whose words get a late part | no wait registers, one pointer | none in memory |
+| 11 | Make the simulation nastier than the chip | hidden dependences show at once | none |
+| 12 | The model says how much work, not only which picture | faults that change no pixel are caught | a counter each |
+
+## Less work
+
+**1. Do not do work whose weight is 0.** Trilinear looked up two MIP levels for every pixel. For about half of the pixels of a level the second has weight 0: nearer
+than level 0, at the last level, exactly on one. Leaving it out changes no pixel. `halls` 14.2% with light maps and 18.9% without, `town` 15.4%, `demo` 24.5%
+(simulation; `hist/2026-12-22-second-level.md`).
+*Applies* where a unit that is the bottleneck is asked for something a multiplication by 0 then removes. The weight has to be known *before* the unit is asked,
+which is mostly a matter of moving a small sum forward.
+*Next:* the sibling's `rast_engine` makes the second visit whenever trilinear is on (`levels2`); the same holds there for the second texture's levels. Ideas here: a bilinear
+pixel exactly on a texel needs one word, not four (fewer misses, no clock); fog of weight 0.
+
+**2. One number for many pixels, on the safe side.** Each 8x8 block keeps a depth that is never nearer than the farthest visible one in it. A triangle behind it is not
+walked there. The number need not be exact: too far costs time, never a pixel. `large` 1,813,815 to 655,843 clocks, `random` 1,038,241 to 626,509; nothing
+for small triangles (`hist/2026-12-21-walk-by-blocks.md`). I had estimated a few hundred LUTs; it is about 3,000.
+*Applies* where many cheap decisions come out the same. Choose the side on which an error is only slow, and leave the exact test behind it.
+*Next:* the sibling draws at once and has a depth buffer: a farthest depth per 8x8 block would save it reads as well (idea).
+
+**3. Look early, decide late.** Pixels behind something already drawn are left out before shading, by a second copy of the depths that may be out of date.
+The real test stays at the end. So the early look needs no interlock and may miss: it finds 96% and more of what an ideal one would
+(`hist/2026-12-22-look-before-shading.md`).
+*Applies* to any long pipeline with the exact test at its end. Two conditions: a stale answer must be wrong in the harmless direction only, and the late test must not rely on the early one.
+
+**4. Overlap stages, a set of memory each.** Pass 2A works on the next tile while 2B shades this one. A third of `town`'s clocks, two fifths of `mesh`'s
+(`hist/2026-12-21-passes-overlapped.md`). The same was done with the flush. The block RAMs cost more than they look: they spread and took the clock with them (1 of 8 seeds) until 5.
+*Applies* when stages wait for each other by turns. Measure the waiting first: a stage that is always the slow one gains nothing.
+
+## The clock
+
+**5. Block RAMs placed by a script** before the placer runs (`scripts/ram_floorplan.py`; the sibling's idea). Worst / middle seed 73.84 / 80.84 to 88.10 / 90.21 MHz
+(`hist/2026-12-21-block-rams-placed.md`). *Next:* any new memory of more than a few block RAMs, before touching its RTL. Multipliers too: keeping `tile_attr`'s
+in one half took 6 of 8 seeds to 16 of 16.
+
+**6. Count, do not wait.** "Wait" from the end of a pipeline back to its start was the first slow path of the design. Now who sends counts what is on its way
+and stops when the queue at the end could not take it; between the two nothing ever waits, and the flag is a register
+(`hist/2026-12-20-renderer-in-the-design.md`). It has a second use: clocks added between the counter and the queue need no change of control. That is how trick 1 got its four.
+*Applies* to every pipeline longer than three or four stages. The queue must hold the pipeline's length, or it limits the rate.
+
+**7. Compare, then decide, then undo.** The cache compared eight tags, joined the answers and stopped the lookups behind in one clock. Now each comparison ends in a register, the
+decision is a cell behind it, and the one lookup that slipped through is stopped a stage later, before anyone can see it. Worst seed 80.74 to 86.40 MHz
+(`hist/2026-12-22-tag-comparison.md`).
+*Applies* where something is stopped early only because that is the obvious place. Ask: what is the *last* stage at which stopping it is still invisible?
+A proof is worth having here ("every lookup is answered three clocks later, unless a miss stops it").
+
+**8. A tree, not a loop.** `for (i) if (x[i]) n = i;` reads well and becomes a chain, ten cells for 32 bits, each with its wire. Written as pairs that are joined it is a few cells
+deep (`rtl/common/leading_zeros.sv`, proved for all 2^32 inputs; `hist/2026-12-22-leading-zeros.md`).
+*Next:* the sibling's `rast_persp` still has the loop; the module can be taken with its proof as it is. Look for the pattern in every priority choice.
+
+**9. `no_rw_check` where it is true.** The tool puts a bypass behind each block RAM in case a word is read while written, a cell in the slowest place there is. Tell it
+where that cannot matter (`BYPASS` of `rtl/common/ram_sync.sv`). **Not everywhere:** the bypass also brings registers for the write side, and two memories whose
+writes come out of logic needed them; off in all 14 it was worse than before (13 of 15 seeds).
+*Applies* where the write comes straight out of registers. (`hist/2026-12-22-blender-memory.md`)
+
+**10. A queue whose words get a late part.** A value that takes four clocks to work out from its pixel would hold 200 bits in registers for four clocks. The pixel goes into the queue at once
+and the value follows into the same word; the word is offered when it is whole (`rtl/common/fifo_late.sv`, proved). My first form had two queues side by side,
+each looking at the other: that became the slowest path of the design in 14 of 16 placements.
+With one queue none of its registers is among the slow ones (`hist/2026-12-22-second-level.md`).
+*Applies* where a few late bits belong to a wide word and there is a queue behind anyway. The queue is then also the delay line.
+
+## Checking
+
+**11. Nastier than the chip.** In simulation `ram_sync` returns the *inverted* old word when a word is read while written. The chip may return anything there, and
+simulators return something plausible, which hides the mistake. One line, and every user of the module is tested for it.
+*Next:* the sibling's memories return the old word (`rtl/common/ram_dual_clock.sv` has `no_rw_check` and no such check). Other places for the idea: outputs without
+`valid` set to noise, SDRAM data outside its window.
+
+**12. Compare the work, not only the picture.** The model counts quads, set-ups, texture blocks, pixels left out, and the bench holds the RTL to them. "Never evict the older
+way", "walk a hidden block all the same" change no pixel; the counts stop them. Where the RTL's choice depends on timing (3), the bench gives the RTL's choice to the model
+and checks that it was allowed.
+
+**13. Plant faults, and believe the ones that get through.** After each step the finished RTL is broken in 10 to 40 places, and every fault has to be stopped or explained. The list of survivors is
+the list of missing tests: today's found that no frame had a texture without MIP levels under a material with MIP on, after the logic for it had moved out of a unit test's reach.
+A small scene closed it. *Look there first after moving logic between modules.*
+
+**14. Same to the clock.** A change that is only for timing must leave every old frame the same to the clock. It is a stronger check than the picture and costs nothing.
+Draw each frame in a run of its own, or the frames before it shift the counts.
+
+**15. Count in the model before building.** The two-way cache, the walk by blocks (five forms of it) and both textures at each pixel were counted first. It said beforehand
+where there is nothing to gain: a depth per block does nothing for `mesh`, and one visit for two textures needs the second way first.
+
+## What looked good and was not
+
+- **Judging by one seed, or by the count that pass.** Edits that change no logic move the slow path. 16 seeds, and the row of the register that was changed.
+- **Committing a timing change before its placements are read** (af7f763). And place exactly the source that is committed.
+- **Both textures at one visit**, for the clocks: with one lookup a clock it is only 1 to 3% faster than a second pass over the triangles, since the lookups are the work
+  (`multitexture.md`). Look for what the bottleneck does, not for how often the pipeline is entered.
+
+## For the sibling, in this order
+
+1. No second visit where the next level has weight 0 (1). It has trilinear on both textures, so more to gain than here. The weight is known in `rast_persp` only, after
+   the walk has decided on the visits: the sum has to move forward.
+2. `leading_zeros.sv` for `rast_persp` (8), if that path shows in its table of registers.
+3. The inverted word in `ram_dual_clock` for memories with one clock (11).
+4. A farthest depth per block (2): needs a study in its model first.

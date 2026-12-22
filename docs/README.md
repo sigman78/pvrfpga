@@ -9,6 +9,7 @@
 | `step5-walk.md` | Step 5, built: a hidden-surface walk that skips 8x8 blocks by the edges and by depth; what was counted in the model, what was built, and the decisions still open |
 | `multitexture.md` | Plan, and a prototype, measured and placed: two textures on a pixel for light maps, detail and decals, three ways compared; alpha at the vertex; the texture cache in two ways, measured |
 | `alpha-test.md` | The alpha test, built: tested at the end, in the blender; what must stay exact, what it costs |
+| `tricks.md` | What worked surprisingly well, in the design and in how it is checked: what it gave, when it applies, where to use it next, here and in the sibling |
 | `ft232h-link.md` | Instructions and plan for a fast host link: the Adafruit FT232H breakout in synchronous FIFO mode (switch, wiring, EEPROM, tests, timing, gateware and software changes); the link and its loopback test are built and simulated, not yet run on the board |
 | `diagrams/` | Block diagrams as Mermaid sources with their rendered SVG (`make diagrams`): `architecture` is the whole design, blocks by clock and a frame's way through the tile renderer |
 | `worklog.md` | Append-only log, one line per completed step (`scripts/log.sh "..."`) |
