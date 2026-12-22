@@ -416,3 +416,37 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
   nearest first: 2.07 to 1.18 million clocks (70 a second), at random 1.39; farthest first nothing. The estimate was 1.04. More than 96% of what could
   be left out is, so what is left is the holes, the ground and Pass 2A's walk.
   16 of 16 seeds, 86.45 to 93.41 MHz, after a shorter path in `tile_attr` and a place for its multipliers.
+- 2026-12-22: Two textures on a pixel, first look (nothing decided or built). A light map can be drawn today as a second set of
+  triangles, multiplied, with EQUAL. A corridor over the whole screen, 258 triangles, four textures of 128 x 128, one light map
+  of 256 x 256, no triangle behind another; today's RTL in simulation, no fog:
+
+  | | clocks | a second |
+  |---|---|---|
+  | walls, bilinear | 542,813 | 153.5 |
+  | and the light map | 910,922 | 91.5 |
+  | walls, trilinear | 853,489 | 97.6 |
+  | and the light map | 1,246,242 | 66.9 |
+  | and a trilinear detail texture | 1,907,868 | 43.7 |
+
+  So the second texture is about a clock a pixel already, and with 8 bits a channel (OUT-15). What it costs is triangles and
+  tile list entries, twice as many, and vertices (191 to 707, as the light map's parts are not shared).
+  Blocks fetched a frame, counted in the model, the middle of eight places of the light map in the memory and the worst:
+
+  | | bilinear walls | trilinear walls | and detail |
+  |---|---|---|---|
+  | one texture after the other, tile by tile (as today), 512 blocks | 2,530 (2,542) | 2,972 (3,011) | 3,430 (3,530) |
+  | both at each pixel, 512 blocks shared | 4,620 (5,831) | 5,854 (9,578) | 65,195 (78,798) |
+  | both at each pixel, split 256 + 256 (the sibling's way, with our cache's size) | 6,232 | 9,961 | 74,454 |
+  | both at each pixel, 512 blocks in two ways | 2,342 (2,526) | 2,526 (2,869) | 3,794 (5,486) |
+
+  A block costs about 80 clocks. One made-up scene.
+- 2026-12-22: Two textures in one pass, and a two-way cache (`multitexture.md`; nothing built). Against the second pass of today,
+  estimates: going over the tile again for the second texture saves 0 to 9% of a frame's clocks, both textures at each pixel 1 to
+  14%, as a triangle is then set up for shading once (best case, and only with a two-way cache). Either way half the triangles and entries, and 13 to 37%
+  fewer words. Two ways in the texture cache save 13 to 32% of the blocks fetched when there are 12 wall textures in view, and nothing in
+  the scenes that exist.
+- 2026-12-22: Both textures at each pixel, measured in a prototype (simulation, not in the repository; every image the model's; table in
+  `multitexture.md`). Against today's second pass, two-way cache included: large walls 4% fewer clocks, the fine corridor 10 to 12%, the
+  town 7 to 14%. The estimates were 1 to 14%. A trilinear detail texture on trilinear walls saves nothing, and at a bad place in the memory the
+  one pass is slower (3% on the corridor). What is saved is set-ups and Pass 2A, not pixels: each texture is a clock a pixel either way.
+  The two-way cache alone is placed: 16 of 16 seeds, 86.04 to 92.73 MHz, 4 block RAMs more.

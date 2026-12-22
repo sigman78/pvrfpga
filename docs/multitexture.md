@@ -1,0 +1,184 @@
+# Two textures on a pixel
+
+Planning document, 2026-12-22. **Proposed; nothing is built in this repository, and only what
+"Decided" lists is decided.** A prototype of the two-way cache and of both textures at each pixel ran in simulation; it gave the frame times below.
+Would close TEX-24 (its multitexture part), OUT-18, FRM-3 and SHD-6 of `gpu-spec.md`. Numbers called estimates are
+estimates; the rest is counted in the model or measured in simulation of today's RTL. The scenes are made up: a corridor
+that fills the screen, and the town with a coarser floor, each with a light map on everything, no fog.
+
+## Why
+
+Light maps, detail textures, decals and one ground turning into another all put a second texture on a
+surface. This can be done today: the surface is given again as translucent triangles with the depth
+function EQUAL, and multiplied (or added, or blended) over itself.
+
+In a renderer that draws at once, the second pass costs a second walk, a second depth test and a
+second trip to the framebuffer for every pixel. Here the visible triangle is found once, and
+blending happens in the tile's own memory: a second pass costs about a clock a pixel, which one
+texture unit needs for a second texture anyway. What it does cost:
+
+- **The frame's limits.** Twice the triangles and list entries, and a second set of vertices. The
+  town, 1,132 triangles, does not fit in two passes: the 4,096 vertices are used up at 2,084 of its 2,264 triangles.
+- **The link.** Words a frame, two passes against one with two pairs of coordinates (counted from the scenes' numbers):
+  town 54,000 and 34,000; corridor of 1,710 triangles 57,000 and 50,000; of 258 10,300 and 8,300.
+- **A second set-up** for shading, and Pass 2A's time.
+
+One pass does not halve the vertices. A vertex is shared only where both pairs of coordinates agree, and
+light maps are cut into a piece for each surface: the corridor of 258 triangles has 191 vertices without
+a light map, 707 in two passes and would have 516 in one.
+
+## Three ways
+
+| | today: a second pass | layers | both at each pixel |
+| --- | --- | --- | --- |
+| How | the triangle is given twice | Pass 2B goes over the tile again for the next texture | a pixel visits the texture unit once for each texture (the sibling's way) |
+| Triangles, entries | twice | once | once |
+| Set-ups for shading | two | two | one, a little longer |
+| Texture cache | as it is | as it is | must become two-way |
+| Textures | any number | up to 4 | 2; more by a second pass |
+| Translucent surfaces | in two passes, not exactly | no | yes |
+| Fog | too dark under a multiplied texture | the same | right |
+| New logic | two blend functions | sweeps, a memory of the next layers, keys by triangle and layer | two planes more a record, the second visit and the combining in `shade_pipe`, the cache |
+
+Clocks a frame, all measured in simulation, every frame the model's image at every pixel:
+
+| scene | one texture, today | second pass, today | second pass, two-way cache | both at each pixel, two-way cache | against today |
+| --- | --- | --- | --- | --- | --- |
+| corridor, 258 triangles, bilinear | 542,813 | 910,873 | 889,000 | 874,167 | -4.0% |
+| the same, trilinear walls | 853,489 | 1,252,386 | 1,206,700 | 1,197,120 | -4.4% |
+| corridor, 1,710, bilinear | 757,280 | 1,214,973 | 1,199,392 | 1,072,117 | -11.8% |
+| the same, trilinear walls | 1,056,468 | 1,526,802 | 1,486,500 | 1,377,436 | -9.8% |
+| town, 1,132, bilinear | 487,834 | 790,729 | 787,500 | 680,271 | -14.0% |
+| town, trilinear | 673,142 | 983,959 | 980,500 | 905,115 | -8.0% |
+| the same, 12 wall textures of 64 x 64 | 791,654 | 1,104,259 | 1,063,591 | 1,030,721 | -6.7% |
+| the same, of 128 x 128 | 878,556 | 1,181,654 | 1,108,864 | 1,079,101 | -8.7% |
+
+- **Equal work.** In two passes the town and the fine corridor do not fit (4,096 vertices): 2,084 of 2,264 and 3,243 of 3,420 triangles are drawn. In
+  the last column the same surfaces go without the light map. With the light map on all of it: 700,928 and 930,905 for the town, 1,075,020
+  and 1,380,493 for the fine corridor.
+- The corridor of 258 is at the middle of 512 places of the light map in the memory (`PAD`); the others at one place.
+- Rounded numbers in the fourth column: measured with 12-word vertices and a pipeline three stages longer, less what these cost in frames that
+  were measured both ways.
+- **Most of what is saved is set-ups and Pass 2A**, so it grows with the number of triangles. With large surfaces there is little: the two
+  visits to the texture unit are most of the frame either way (614,400 of 874,167 clocks), and a second pass here has no hidden pixels
+  and no framebuffer to read, which is what one pass saves elsewhere.
+- **A detail texture with MIP levels on trilinear walls**, on the walls' own coordinates, saves nothing: 1,437,854 to 1,463,413 at seven places of the
+  textures, 1,451,292 to 1,458,795 as a second pass (both two-way), and 1,580,513 at the eighth (below).
+- Layers were only estimated: 911,000 for the first row, 725,000 and 937,000 for the town.
+- Frames without a second texture: 27 scenes the model's images, up to 3% longer: nearly all of it the 12-word vertices, which
+  the header's bit (below) spares them, the rest three stages more in the pipeline.
+
+### The cache for both at each pixel
+
+Blocks fetched a frame, 512 blocks, corridor of 258 triangles; the middle of eight places of the light map in the memory, and
+the worst. A block costs about 80 clocks.
+
+| | bilinear | trilinear walls |
+| --- | --- | --- |
+| second pass or layers, cache as today | 2,530 (2,542) | 2,972 (3,011) |
+| both at each pixel, cache as today | 4,620 (5,831) | 5,854 (9,578) |
+| the same, split 256 + 256 (the sibling's way, with our size) | 6,232 | 9,961 |
+| the same, two ways | 2,342 (2,526) | 2,526 (2,869) |
+| the same, two ways, all 512 places | 2,311 (2,531) | 2,512 (3,526) |
+| the same, four ways of 128, all 512 places | 2,172 (2,220) | 2,221 (2,265) |
+
+**Two ways have a bad tail.** Two MIP levels and the second texture are three streams for two ways. At the worst place the trilinear corridor
+took 1,290,289 clocks, 3% more than today's second pass there (1,250,640); at the 90th percentile 1,223,836, 2% less. The
+PC chooses where textures lie, so it can move one; four ways would have no tail, but are four comparisons on a tight path, and not tried.
+
+## The texture cache in two ways
+
+It helps with one texture too. Town with 12 different wall textures, seeds 1 to 4:
+
+| Blocks fetched | one way (today) | two ways | 1,024 blocks, one way |
+| --- | --- | --- | --- |
+| 64 x 64, no light map | 1,765 to 2,161 | 1,372 to 1,521 | 768 to 868 |
+| 64 x 64, light map as a second pass | 2,425 to 2,791 | 1,937 to 2,131 | 1,248 to 1,374 |
+| 64 x 64, light map at each pixel | 3,134 to 5,112 | 2,013 to 2,208 | 1,423 to 1,999 |
+| 128 x 128, no light map | 2,882 to 3,146 | 2,006 to 2,313 | 2,674 to 2,921 |
+| 128 x 128, light map as a second pass | 3,436 to 3,744 | 2,565 to 2,896 | 3,063 to 3,276 |
+| 128 x 128, light map at each pixel | 3,925 to 6,381 | 2,658 to 3,034 | 3,138 to 5,328 |
+
+- Without a second texture at the pixel, two ways save 13 to 32% of the fetches; measured, 36,000 to 88,000 clocks a frame (seeds 1 and 2).
+- With one, they are what makes it possible: no more fetches than a second pass has today, but for the tail above.
+- The scenes that exist (`town`, `demo`, `leaves`, `sprites`, `live`) gain nothing: their textures fit.
+- 1,024 blocks take about 32 block RAMs more, and do less where textures are large.
+- What two ways need: a second comparison, a note a set of which was used last, and a choice between two words behind the
+  memories; 4 block RAMs more (151 of 208), no clock more. **Placed: 16 of 16 seeds, 86.04 to 92.73 MHz, middle 91.05**
+  (without it 86.45 to 93.41, middle 89.94).
+- Replacing "not the last filled" in place of "not the last used" fetches 1 to 4% more and needs no note at a hit.
+
+## What is proposed
+
+Both textures at each pixel, with the two-way cache first: the cache meets the clock. For the limits, the link and the fog
+more than for speed. If the second visit does not meet the clock, layers are left, or the second pass as it is. What the programmer sees is the same for both, so nothing is lost by the order.
+
+## What the programmer sees
+
+**Material.** A material may name another one, whose texture comes on top. No word more; all in bits that are reserved now:
+
+| Where | Bits | |
+| --- | --- | --- |
+| alpha test word | [15:8] | the second material's number; 0: none |
+| blend word | [2:0] | the blend function, one bit more: 4 multiply twice, 5 add signed. In a second material: how it goes over the first |
+| blend word | [3] | alpha: 0 the material's, 1 the vertex's |
+| sampler word | [6] | texture coordinates: 0 the first pair, 1 the second |
+| sampler word | [8:7] | these times 1, 2, 4 or 8: a detail texture needs no pair of its own |
+| sampler word | [9] | white in place of the vertex's colour |
+
+Of a second material only texture, sampler, LOD and blend count. Its own second material is ignored.
+
+**The two new functions,** per channel, d the colour there and s the new one:
+
+    4  multiply twice   min(255, d (s + 1) >> 7)        light maps brighter than the texture; Quake III's detail
+    5  add signed       d + s - 128, within 0..255      detail that lightens and darkens
+
+They hold for translucent triangles too, so they are of use with two passes at once. With the four there are now: light map (3 or 4),
+detail (4 or 5), glow and reflection (1), decal and ground into ground (2). Left out: subtract, and Glide's blend by
+distance (a detail texture whose smaller MIP levels turn grey does it by itself).
+
+**Vertex.** A second pair of texture coordinates, 20 bits each, and an alpha of 8 bits: 48 bits, three words, which
+fill the attributes' memory to 144 bits exactly. The pair is the upper 20 of the 24 bits that the first has: the same range, about +-2,048 texels at the
+nearest vertex, and right to 1/16 of a sixteenth of a texel. A bit in the frame's header says whether vertices have 12
+words or the 9 of today; with 9 the second pair is 0 and alpha 255, so other frames get no longer.
+
+**Alpha at the vertex** is a seventh plane, in place of the material's alpha and times the texel's as today. Smoke and soft edges need
+it on translucent triangles; one ground turning into another needs it in a second material.
+
+**Fog** is a thing of single textures, and nothing is built for it here. Both at each pixel gets it right by itself, as fog comes after.
+In two passes it is as OUT-17 says; for functions 4 and 5 fog moves the new colour towards the middle grey 128, which
+changes nothing (within a step).
+
+## What changes in the hardware
+
+| Where | What |
+| --- | --- |
+| `tile_blend` | the two functions, with the multipliers there are |
+| `rast_cache` | two ways |
+| `tile_load` | vertices of 9 or 12 words; 144 bits an entry: 8 to 10 block RAMs more (estimate; 147 of 208 used) |
+| `tile_attr` | the second pair and its factor, white, the second material; three planes more (alpha, S2, T2): a clock each. A second MIP word: 23 clocks, if the second texture has levels |
+| `tile_shade` | the alpha's plane: 4 multipliers (91 of 156 used). S2 and T2 take a pixel's second turn through the multipliers of S and T. A record grows by 288 bits and the second texture's words |
+| `shade_pipe` | the second visit, the first's colour kept, the combining: 3 multipliers. As in the sibling, where it is on the board |
+| `tile_hsr`, `tile_quads` | nothing |
+
+**Clock.** The worst of 16 seeds has 3.1 MHz to spare. The sibling lost about 2 MHz to its second visit. So place and route
+comes right after each of the steps 2, 4 and 5.
+
+## Steps
+
+1. **The two blend functions.** Spec, model, RTL, a scene.
+2. **The cache in two ways.** The model's count, RTL, its proof and tests, the town with 12 textures as a scene, 16 seeds. **Here it
+   is decided** whether both at each pixel goes on.
+3. **Specification and model** of the rest: vertices, the second material, vertex alpha. The corridor in one pass, held to the
+   corridor in two (without fog the images must be equal).
+4. **RTL: vertices and vertex alpha.** Old scenes the same.
+5. **RTL: the second texture.** Checks, deliberate faults, 16 seeds, the board.
+
+## Decided
+
+The user, 2026-12-22: no effort for fog with several textures; multitexture is mostly for opaque triangles; vertex alpha comes along if
+it is a minor part; the two-way cache is measured first; layers only if they do not complicate the logic much for no gain.
+
+## Open
+
+- The way: both at each pixel (proposed), layers, or a second pass as today with steps 1 and 4 only.
