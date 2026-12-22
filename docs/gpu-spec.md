@@ -1,9 +1,8 @@
 # pvrfpga GPU specification
 
 Revision of 2026-12-21, describing the hardware with the material modes
-(`hist/2026-12-21-material-modes.md`), and translucent triangles (`hist/2026-12-21-translucent-triangles.md`), as run on
-the board that day. Textures with alpha (`hist/2026-12-21-texture-alpha.md`) are built but have not run
-on the board.
+(`hist/2026-12-21-material-modes.md`), translucent triangles (`hist/2026-12-21-translucent-triangles.md`) and textures with
+alpha (`hist/2026-12-21-texture-alpha.md`), as run on the board that day.
 
 This document specifies the GPU as a programmer or a hardware engineer needs it: numeric
 formats, limits, the order of operations on a pixel, every piece of state and what it
@@ -12,7 +11,7 @@ selects. It is also the checklist of the project: each numbered item carries a s
 | Status | Meaning |
 | --- | --- |
 | `OK` | Implemented. Bit-exact against the reference model in simulation, and run on the board |
-| `PLAN` | Decided, with a document named; not implemented, or, where the item says so, in simulation only |
+| `PLAN` | Not implemented; decided, with a plan document named |
 | `?` | Open. A missing part, a gap or a finding of this revision's author: something a GPU of this class would be expected to have, or a question the design has not answered. Not decided |
 | `NO` | Not supported, by decision or as a consequence of the architecture |
 | `NO?` | Proposed as not supported; not yet confirmed |
@@ -209,8 +208,8 @@ depth bias (RAS-13), words 6 and 7 are reserved (zero). Mode word:
 | ID | Item | Specification | Status |
 | --- | --- | --- | --- |
 | TEX-1 | Internal format | RGB565 | `OK` |
-| TEX-2 | Formats with alpha | sampler word [5:4]: 0 RGB565, 1 ARGB1555 (alpha [15], red [14:10], green [9:5], blue [4:0]), 2 ARGB4444 (alpha [15:12], red [11:8], green [7:4], blue [3:0]), 3 not to be used. Each channel is widened to 8 bits by repeating its upper bits (1555's alpha: 0 or 255; RGB565: alpha 255) before any filter; the alpha goes through the bilinear and the MIP filter as the colours do | `PLAN`: in the model and in simulation, not yet run on the board (`hist/2026-12-21-texture-alpha.md`) |
-| TEX-26 | Colours of transparent texels | the filter does not weight a texel's colour by its alpha: at an outline the colours of transparent texels show, so the host gives those a sensible colour | `PLAN`: as TEX-2 |
+| TEX-2 | Formats with alpha | sampler word [5:4]: 0 RGB565, 1 ARGB1555 (alpha [15], red [14:10], green [9:5], blue [4:0]), 2 ARGB4444 (alpha [15:12], red [11:8], green [7:4], blue [3:0]), 3 not to be used. Each channel is widened to 8 bits by repeating its upper bits (1555's alpha: 0 or 255; RGB565: alpha 255) before any filter; the alpha goes through the bilinear and the MIP filter as the colours do | `OK` (`hist/2026-12-21-texture-alpha.md`) |
+| TEX-26 | Colours of transparent texels | the filter does not weight a texel's colour by its alpha: at an outline the colours of transparent texels show, so the host gives those a sensible colour | `OK` |
 | TEX-3 | Paletted 8-bit | none | `?` |
 | TEX-4 | Compressed formats | none | `NO?` |
 | TEX-5 | Storage | Morton order; MIP levels follow level 0 down to 1 x 1 | `OK` |
@@ -243,7 +242,7 @@ depth bias (RAS-13), words 6 and 7 are reserved (zero). Mode word:
 | OUT-2 | Fog by w or a vertex coordinate; linear / exponential modes | the table holds any curve over z | `NO?` |
 | OUT-3 | Translucent triangles | by the entry's bit 15. In each tile all opaque triangles are drawn, then the translucent ones. These are tested against the depths the opaque ones left, with every depth function and bias; they write depth unless the material says otherwise, as opaque ones do | `OK` (`hist/2026-12-21-translucent-triangles.md`) |
 | OUT-4 | Alpha as a constant of the material | blend word [15:8] | `OK` |
-| OUT-16 | Alpha in the texel | the alpha that OUT-5 uses is texel alpha x (material's alpha + 1) >> 8: either one if the other is 255. Without a texture the material's. Functions 1 and 2 use it, 0 and 3 do not; opaque triangles do not. A texel of alpha 0 changes no colour with these, but the triangle still writes depth there unless its material says otherwise | `PLAN`: as TEX-2 |
+| OUT-16 | Alpha in the texel | the alpha that OUT-5 uses is texel alpha x (material's alpha + 1) >> 8: either one if the other is 255. Without a texture the material's. Functions 1 and 2 use it, 0 and 3 do not; opaque triangles do not. A texel of alpha 0 changes no colour with these, but the triangle still writes depth there unless its material says otherwise | `OK` |
 | OUT-18 | Alpha at the vertex | none | `?` |
 | OUT-5 | Blend functions | blend word [1:0], for translucent entries only. With w = alpha + (alpha >> 7), per channel: 0 replace: s; 1 add: min(255, d + (s w >> 8)) (SRC_ALPHA / ONE; with alpha 255 ONE / ONE); 2 blend: d + ((s - d) w >> 8), rounded down (SRC_ALPHA / ONE_MINUS_SRC_ALPHA); 3 multiply: d (s + 1) >> 8 (DST_COLOR / ZERO) | `OK` |
 | OUT-6 | Order of blended fragments | the order of the tile's list: the host's. The device does not sort | `OK` |
@@ -288,7 +287,7 @@ Registers at `0x0400` (32 bits):
 | CTL-7 | Floor: 4.6 ms a frame for the framebuffer write | `OK` |
 | CTL-8 | Interrupts | `NO?` |
 | CTL-9 | Reading a register that does not exist returns 0 | `OK` |
-| CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words; 2: translucent triangles are drawn; 3, in simulation: textures with alpha). A device without it reads as 0 | `OK` |
+| CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words; 2: translucent triangles are drawn; 3: textures with alpha). A device without it reads as 0 | `OK` |
 
 ## 12. Host interface
 

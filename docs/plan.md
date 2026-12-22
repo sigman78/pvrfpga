@@ -87,7 +87,7 @@ The block diagram is in `README.md` beside this file.
 | vertices or values worked out in the FPGA (bits 11, 12) | always: a frame is vertices, and the board sets up edges, depth, colour, texture and MIP word | every scene; each set-up compared with the model's word for word |
 | - | depth functions LEQUAL and EQUAL, a depth bias (Glide's), textures clamped or mirrored at their sides (`hist/2026-12-21-material-modes.md`) | `decals`, `wraps` |
 | - | translucent triangles: added, blended by an alpha, multiplied (`hist/2026-12-21-translucent-triangles.md`) | `glass` |
-| - | textures with alpha: ARGB1555 and ARGB4444 (`hist/2026-12-21-texture-alpha.md`; not on the board yet) | `sprites` |
+| - | textures with alpha: ARGB1555 and ARGB4444 (`hist/2026-12-21-texture-alpha.md`) | `sprites` |
 | 2D fills, outlines, copies (`rtl/blit/`) | not here: not the rasteriser | - |
 
 

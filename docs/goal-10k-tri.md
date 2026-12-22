@@ -402,6 +402,6 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
 - 2026-12-21: The clock's margin is back: 8 of 8 seeds at 87.67 to 93.46 MHz with the blending
   in (84.00 at worst before). `first` to `sum` in `tile_attr` still ends three of the eight
   worst paths, through the reset of `sum`; that is the next one to cut.
-- 2026-12-21: Textures with alpha (`hist/2026-12-21-texture-alpha.md`; in simulation) cost no clock: no stage was added. 8 of 8
+- 2026-12-21: Textures with alpha (`hist/2026-12-21-texture-alpha.md`; run on the board) cost no clock: no stage was added. 8 of 8
   seeds, 86.54 to 93.59 MHz, after the SDRAM controller got a copy of the reset for itself. `first` to
   `sum` is the slowest path of three seeds again.
