@@ -167,7 +167,7 @@ Mode word:
 
 | ID | Item | Status |
 | --- | --- | --- |
-| MAT-1 | LOD word: bias (signed sixteenths of a level) or named level x 16 | `OK` |
+| MAT-1 | LOD word: bias (signed sixteenths of a level) or named level x 16 | `OK`; the named level only without perspective, see TEX-13 |
 | MAT-2 | Texture address (24 bits, low 6 ignored: must be a multiple of 64), log2 width, log2 height | `OK` |
 | MAT-3 | Invalid combinations (e.g. `TRILINEAR` without `TEX_LEVELS`, `CULL` = 3) | `?` behaviour not specified; the host tool does not produce them |
 | MAT-4 | Global state: `BACKGROUND`, `FOG_COLOR`, fog table, render target | `OK` (registers, section 11) |
@@ -223,7 +223,7 @@ Mode word:
 | TEX-10 | MIP filter | none, NEAREST level, or LINEAR between two levels | `OK` |
 | TEX-11 | LOD selection | once a triangle from the planes' steps, then per pixel by 1/w | `OK` |
 | TEX-12 | LOD bias | per material | `OK` |
-| TEX-13 | Fixed level | per material | `OK` |
+| TEX-13 | Fixed level | per material. **Suspected defect:** `rast_persp` adds the term that depends on 1/w to a named level as well, so with perspective other levels are used than the one named. Right only where all three vertices are at one distance, as the comment at `Material::level` (`setup.hpp`) says. The model does the same, so no test shows it. Candidate: a flag "named" carried to `rast_persp`, which then leaves the term out; model first | `?` with perspective; `OK` without |
 | TEX-14 | LOD clamp (min and max level) | implicit: level 0 to the last stored | `OK`, explicit clamp `?` |
 | TEX-15 | Wrap mode | REPEAT in s and t | `OK` |
 | TEX-16 | CLAMP_TO_EDGE, MIRRORED_REPEAT, per axis | sampler word [1:0] for s, [3:2] for t: 0 REPEAT, 1 CLAMP_TO_EDGE, 2 MIRRORED_REPEAT, 3 not to be used. Applied to each of the four texels, in the level's own size | `OK` |

@@ -150,6 +150,57 @@ four ways, all 64 the model's image, blocks as in simulation. Clocks of the fift
 
 With two ways both at each pixel is faster in all 16 frames, by 0.4 to 5.0%; with one way slower in 15 of 16, more than twice the clocks at the worst.
 
+## A review of its speed
+
+Two reviews, 2026-12-22, by Codex (gpt-6.3-astra) and by Claude Fable, independent of each other, on the prototype with the two-way cache. **Their measurements are simulation; only what says so was checked again.** The tables are Codex's
+unless they say otherwise. Nothing here is decided.
+
+**Where the clocks go.** `halls`, both at each pixel, mean of eight views:
+
+| | trilinear | bilinear |
+| --- | --- | --- |
+| first lookup, second texture, second MIP level | 307,200 + 307,200 + 307,200 | 307,200 + 307,200 + 0 |
+| cache: fetching, and starting again after a miss (7 clocks each) | 95,035 | 82,582 |
+| filling and draining the pipeline, 71 clocks a tile | 21,300 | 21,300 |
+| load, hand-over, bubbles, flush | 19,143 | 21,828 |
+| all | 1,057,077 | 740,110 |
+
+83 to 87% are lookups that one texture unit has to make, and a second pass makes as many. So neither way is much faster than the other as long as there is one unit.
+
+**Suspected defects**
+
+- **A second pass can light a pixel twice.** Where two surfaces meet at equal depth, EQUAL lets the light maps of both through, and both multiply. 0 to 99 pixels a view of `halls` (Codex; not checked). It is what
+  EQUAL says, so a limit of the second pass and not a fault of the hardware; both at each pixel does not have it.
+- A material's named MIP level is not kept with perspective (TEX-13 of `gpu-spec.md`; seen in the code). Light maps have no levels, so they are not touched.
+- The prototype and the design work out a MIP word for a first texture without levels (idea 20 of `goal-10k-tri.md`).
+
+**What could be faster**
+
+| | saving, trilinear / bilinear, clocks | cost | state |
+| --- | --- | --- | --- |
+| The second MIP level only if it counts (idea 19 of `goal-10k-tri.md`) | 154,263 / -1,539 for both at each pixel. The second pass gains as much (checked: 14.2% / -0.2%) | 162 LUT4, 384 registers | tried; not placed |
+| The light maps put where they collide least with the walls (20 blocks further in `halls`) | 4,704 / 2,082 | none; the PC looks for the place | tried; for one level |
+| **A second sampler for the light map alone**, bilinear, with a cache of 128 blocks in two ways, at work in the same clock | about 290,000 to 300,000 / 270,000 to 280,000 (estimate) | 3,000 to 5,000 LUT4, 16 to 22 block RAMs, 19 to 22 multipliers (estimate); coordinates, misses and results of two paths to be kept together | estimate only; high risk |
+| A cache of 1,024 blocks in two ways | 22,155 / 13,855 | 36 block RAMs: 10 would be left with the prototype's 162 | tried |
+| Records read 256 pixels ahead, not 64 | 44 / 121 | 2 block RAMs | tried; not worth it |
+
+With the first two in both, dual beats the best second pass tried by 1.1% (trilinear) and 1.8% (bilinear). Only the second sampler would change that.
+
+**Fable's review.** The same clock budget and the same first step: the second MIP level only where it counts, measured as 14.7% of a trilinear dual frame and 14.3% of the second pass. It found no fault in the dual path
+(by reading and with the bench's checks) and does not mention the named level. Beyond that it goes another way, through the cache there is and not a second one:
+
+| Fable's | clocks, `halls` | cost | state |
+| --- | --- | --- | --- |
+| **Two lookups in one clock from the cache there is.** Words are written only while nothing is read, so the port that writes can read as well. First for both MIP levels | trilinear about 753,000 dual, about 459,000 without light maps (estimate) | no block RAM, about 3,500 LUT4, no multiplier (estimate); a second set of tag comparisons, a miss over eight words, and the notes of the way used last take one write a clock | estimate; the word memory and a filter tried in synthesis, tags and notes not |
+| Then both textures in one clock | bilinear about 473,000, trilinear about 637,000 (estimate) | 10 multipliers more | estimate; needs the one above |
+| 32 set-ups kept in `tile_shade`, not 16 | fine corridor -7.5%, town -0.6%, `halls` -0.4% (measured) | 26 block RAMs as tried | tried |
+| A cache of four ways | about -20,000 (its own trace simulation) | four comparisons on the tag path | estimate |
+| The next tile starts while the last one drains | up to 21,000 (estimate) | hand-over logic | estimate |
+
+**Where they agree:** the work is the lookups; the second MIP level first; dual is then still only 1 to 2% faster than a second pass; more than one lookup a clock is the one thing that would change that.
+**Where they differ:** how. Codex, a sampler and a cache of their own for the light map: 16 to 22 block RAMs, the cache there is not touched. Fable, the free port of the cache there is: no block RAM, and trilinear without light maps gains too, but the tag path
+was the slow one until b8d6586. Neither is placed. To be tried first by the tags and notes alone, placed, before any of the rest.
+
 ## What is proposed
 
 Both textures at each pixel, with the two-way cache first: the cache meets the clock. For the limits, the link and the fog
