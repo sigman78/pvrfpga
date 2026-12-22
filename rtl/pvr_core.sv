@@ -331,13 +331,24 @@ module pvr_core #(
         .rsp_rdata(user_rdata)
     );
 
+    // The controller's own reset, a clock after the others'. The reset is one register with a thousand
+    // users all over the chip, and at the controller logic follows it, next to the pins; so that way gets a
+    // clock of its own. At the reset's end the controller is still in it when the others start, and then waits
+    // for the memory to start. At its beginning the controller may take one more request, whose answer goes to
+    // nobody: the arbiter has forgotten who asked. High from configuration on, as `rst` is: the controller's
+    // first clock must be one of reset.
+    /* verilator lint_off PROCASSINIT */
+    logic rst_mem = 1'b1;
+    /* verilator lint_on PROCASSINIT */
+    always_ff @(posedge clk) rst_mem <= rst;
+
     sdram_ctrl #(
         .CLK_HZ     (CLK_HZ),
         .CAS_LATENCY(SDRAM_CAS_LATENCY),
         .READ_DELAY (SDRAM_READ_DELAY)
     ) u_sdram (
         .clk         (clk),
-        .rst         (rst),
+        .rst         (rst_mem),
         .req_valid   (req_valid),
         .req_ready   (req_ready),
         .req_write   (req_write),
