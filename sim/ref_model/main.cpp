@@ -125,6 +125,7 @@ int run_indexed(const Scene& scene, unsigned seed, const std::string& out) {
     IndexedFrame boxes = build_indexed(pb, log, {.exact = false, .by_tile = true});
     IndexedFrame as_given = build_indexed(pb, log, {.exact = true, .by_tile = false});
     IndexedStats s, s_boxes, s_given;
+    s.passes.study = true;
     Frame image = render_indexed(frame, world, &s, &pb);
     std::set<std::array<int, 3>> positions;
     for (const IndexedVertex& v : frame.vertices) positions.insert({v.x, v.y, v.z});
@@ -142,6 +143,22 @@ int run_indexed(const Scene& scene, unsigned seed, const std::string& out) {
                 100.0 * double(s_boxes.entries - s.entries) / double(s_boxes.entries), double(s.entries) / double(frame.triangles.size()));
     std::printf("  quads visited: %llu by bounding box, %llu by the edge functions\n", (unsigned long long)s_boxes.passes.hsr.quads,
                 (unsigned long long)s.passes.hsr.quads);
+    std::printf("  the walk by blocks: %llu quads, %llu blocks looked at, %llu of them left out by depth\n",
+                (unsigned long long)s.passes.hsr.quads, (unsigned long long)s.passes.hsr.blocks,
+                (unsigned long long)s.passes.hsr.blocks_hidden);
+    // docs/step5-walk.md: quads a walk by blocks of 8 x 8 would visit (walk.hpp).
+    for (const auto& [name, c] : {std::pair<const char*, const WalkCount&>{"as given", s.passes.walk.given},
+                                  {"nearest first", s.passes.walk.sorted}}) {
+        auto share = [&](uint64_t n) { return c.box ? 100.0 * double(n) / double(c.box) : 0.0; };
+        std::printf("  walk, %-13s: box %llu; %llu blocks looked at; edges %llu (%.0f%%), and rows %llu (%.0f%%); "
+                    "depth by whole blocks %llu (%.0f%%), exact %llu (%.0f%%)%s\n", name, (unsigned long long)c.box,
+                    (unsigned long long)c.blocks, (unsigned long long)c.edges, share(c.edges), (unsigned long long)c.rows,
+                    share(c.rows), (unsigned long long)c.cheap, share(c.cheap), (unsigned long long)c.exact, share(c.exact),
+                    c.wrong ? "  A BLOCK LEFT OUT THAT HAD A PIXEL TO WIN" : "");
+        if (c.wrong) std::printf("    %llu such blocks\n", (unsigned long long)c.wrong);
+        if (name[0] == 'a') std::printf("    blocks whose depth plane is out of range at a corner, so not tested by depth: %llu (%.1f%%)\n",
+                                        (unsigned long long)c.unsound, c.blocks ? 100.0 * double(c.unsound) / double(c.blocks) : 0.0);
+    }
     print_spread("list entries a tile", s.passes.list_length);
     std::printf("  shading set-ups %llu (%.1f a tile); their vertices: %llu looked up, %llu different in a tile summed over the tiles, "
                 "%llu different in the frame\n",

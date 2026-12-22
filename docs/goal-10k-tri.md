@@ -184,6 +184,8 @@ Replaces "Proposed order" below while the cap of 4,095 triangles (12-bit tags, `
    Done 2026-12-21 (`hist/2026-12-21-passes-overlapped.md`).
 5. Then the walk (10, 18): with the SDRAM out of Pass 2A, quads are what is left of its
    time. Planned in `step5-walk.md`.
+   Done 2026-12-21, in simulation and on the board: blocks of 8 x 8 left out by edges and by a depth word
+   (`hist/2026-12-21-walk-by-blocks.md`).
 
 Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a second memory
 (14), a second tile core (11). The fast link itself is still a premise without a design.
@@ -357,3 +359,22 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
   blocks of 8 x 8 rejected by the edges (10) and by depth (18), six variants to count in
   the model before RTL, and three decisions left to the user: nearest-first order from the
   PC, the cheap or the exact form of a block's depth, and whether `large` at 60 is a goal.
+- 2026-12-21: Step 5, the model's count (`step5-walk.md`, "Counted"). Quads of `large`
+  as a share of today's: blocks rejected by the edges 67%, with a depth word per block
+  19% (cheap form, order as given), 8% nearest first; exact form 18% and 7%. `random` 60%,
+  47%, 38%. Small-triangle scenes gain nothing by blocks (87% in `mesh`) and would pay
+  for the block steps unless those cost no clock. Found: a sliver's depth plane wraps, so
+  a block is tested by depth only where the plane is in range at its nearest and farthest
+  corner (a few more bits of the depth at the tile's origin). Recommendation: 10's blocks
+  and 18's cheap form together; order, exact form and rows later.
+- 2026-12-21: step 5 built (10's blocks and 18's cheap form), model then RTL, the bench
+  holds `QUADS` and the image to the model. Clocks a frame in the bench: `large` 1,813,815
+  to 655,843 (46 to 127 frames a second), `random` 1,038,241 to 626,509 (80 to 133),
+  `town` 737,917 to 728,897, `switches` 749,211 to 735,604; the scenes of small triangles
+  pay 28 to 87 clocks a frame (one clock a triangle), not a clock a block: the blocks are
+  looked at ahead of the quads. `large` is still limited by Pass 2A (Pass 2B waits 88% of
+  its time), so nearest-first order would show there and nowhere else. The wrap is found
+  in the pixels' own 32 bits (nearest corner plus the way to the farthest must not carry
+  out); no wider depth in the record. 8 of 8 seeds, 86.01 to 94.15 MHz.
+  On the board: ten scenes the model's image, `large` 662,401 clocks (125.8 a second),
+  `random` 647,943, `town` 747,428 (777,201 at step 4), `mesh` 595,724, `fine` 855,083.

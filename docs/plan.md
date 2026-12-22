@@ -96,7 +96,7 @@ The block diagram is in `README.md` beside this file.
 | How 4,095 triangles a frame reach the board | The 3 Mbaud UART carries 5,000 bytes in a 60th of a second: about 100 triangles as vertices and lists, so larger moving scenes are loaded whole and played from the board's memory. Ways out: the ESP32 over SPI, a soft processor |
 | Double buffering: front and back buffer swapped at vsync by the hardware | The PC swaps now |
 | 100 MHz with the renderer in | Decision 1 |
-| How Pass 2A walks a triangle | Over the bounding box a quad visited holds 1.0 to 1.7 pixels of the triangle, not 4. To try: first and last quad of a row from the edges; 8x8 blocks rejected whole; fewer words fetched a triangle and tile |
+| How Pass 2A walks a triangle | By blocks of 8 x 8 pixels since 2026-12-21: a block is left out if the triangle has no pixel in it or cannot win one (`step5-walk.md`). Still to try, with their counts there: first and last quad of a row from the edges; a tile's triangles nearest first; the exact farthest depth of a block |
 | More than one tile core, other boards | Tiles are independent, so N cores could take tiles in turn |
 
 ## From the sibling

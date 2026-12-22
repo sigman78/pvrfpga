@@ -25,6 +25,7 @@ void Hsr::clear() {
     for (auto& m : depth) m.fill(DEPTH_FAR);
     for (auto& m : shown) m.fill(DEPTH_FAR);
     for (auto& m : tag) m.fill(TAG_NONE);
+    farthest.fill(DEPTH_FAR);
 }
 
 int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty) {
@@ -49,28 +50,81 @@ int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty) {
     int x0 = std::max(r.xmin() - TILE * tx, 0) & ~1, x1 = std::min(r.xmax() - TILE * tx, TILE - 1);
     int y0 = std::max(r.ymin() - TILE * ty, 0) & ~1, y1 = std::min(r.ymax() - TILE * ty, TILE - 1);
 
+    // The walk goes by blocks of 8 x 8 pixels, and leaves a block out if the
+    // triangle has no pixel in it or cannot win one (docs/step5-walk.md).
+    // What that takes is worked out once a triangle: how far each edge
+    // function and the depth are, from a block's first pixel, at the corner
+    // pixel where they are largest and where they are smallest.
+    constexpr int B = 8, LAST = B - 1;
+    int32_t e_most[3], e_least[3];
+    for (int i = 0; i < 3; i++) {
+        e_most[i] = (ex[i] > 0 ? LAST * ex[i] : 0) + (ey[i] > 0 ? LAST * ey[i] : 0);
+        e_least[i] = (ex[i] < 0 ? LAST * ex[i] : 0) + (ey[i] < 0 ? LAST * ey[i] : 0);
+    }
+    int32_t zx = int32_t(r.dzdx()), zy = int32_t(r.dzdy());
+    uint32_t z_least = uint32_t(zx < 0 ? LAST * zx : 0) + uint32_t(zy < 0 ? LAST * zy : 0);   // to the nearest corner
+    uint64_t z_span = uint64_t(LAST) * uint64_t(std::abs(int64_t(zx))) + uint64_t(LAST) * uint64_t(std::abs(int64_t(zy)));
+
     int visited = 0;
-    for (int qy = y0; qy <= y1; qy += 2) {
-        for (int qx = x0; qx <= x1; qx += 2) {
-            visited++;
-            bool any = false;
-            for (int k = 0; k < 4; k++) {
-                int x = qx + (k & 1), y = qy + (k >> 1);
-                bool inside = true;
-                for (int i = 0; i < 3; i++) inside &= (e[i] + ex[i] * x + ey[i] * y) >= 0;
-                if (!inside) continue;
-                any = true;
-                pixels_inside++;
-                uint16_t d = uint16_t((z + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
-                // Nearer wins; of two at the same depth, the one that came first.
-                if (r.no_test() || d < depth[k][index(x, y)]) {
-                    if (!r.no_write()) depth[k][index(x, y)] = d;
-                    shown[k][index(x, y)] = d;
-                    tag[k][index(x, y)] = number;
-                    pixels_won++;
+    for (int top = y0 & ~LAST; top <= y1; top += B) {
+        for (int left = x0 & ~LAST; left <= x1; left += B) {
+            if (!by_blocks && (top != (y0 & ~LAST) || left != (x0 & ~LAST))) continue;   // the old walk: the box at once
+            int qx0 = std::max(x0, left), qx1 = std::min(x1, left + LAST), qy0 = std::max(y0, top), qy1 = std::min(y1, top + LAST);
+            if (!by_blocks) qx0 = x0, qx1 = x1, qy0 = y0, qy1 = y1;
+            uint16_t& word = farthest[size_t((top / B) * (TILE / B) + left / B)];
+
+            if (by_blocks) {
+                blocks++;
+                // Outside: one edge function is negative at the corner where it is largest.
+                // Covered: all are non-negative where they are smallest.
+                bool outside = false, covered = true;
+                for (int i = 0; i < 3; i++) {
+                    int32_t here = e[i] + ex[i] * left + ey[i] * top;
+                    outside |= here + e_most[i] < 0;
+                    covered &= here + e_least[i] >= 0;
+                }
+                if (outside) continue;
+                // The depth at the block's nearest corner pixel, and at its farthest. They say what the
+                // pixels' depths are between only if the 32 bits do not wrap on the way from one to the
+                // other (a triangle thinner than a pixel has steps of any size).
+                uint32_t z_near = z + r.dzdx() * uint32_t(left) + r.dzdy() * uint32_t(top) + z_least;
+                bool sound = uint64_t(z_near) + z_span <= 0xFFFFFFFFull;
+                uint16_t nearest = uint16_t(z_near >> 16), far = uint16_t((uint64_t(z_near) + z_span) >> 16);
+                bool hidden = !r.no_test() && sound && nearest >= word;
+                // The block's word is never below the depth of any of its 64 pixels.
+                if (!hidden && !r.no_write()) {
+                    if (r.no_test()) word = !sound ? DEPTH_FAR : covered ? far : std::max(word, far);
+                    else if (covered && sound) word = std::min(word, far);
+                }
+                if (hidden) {
+                    blocks_hidden++;
+                    continue;
                 }
             }
-            quads_hit += any;
+
+            for (int qy = qy0; qy <= qy1; qy += 2) {
+                for (int qx = qx0; qx <= qx1; qx += 2) {
+                    visited++;
+                    bool any = false;
+                    for (int k = 0; k < 4; k++) {
+                        int x = qx + (k & 1), y = qy + (k >> 1);
+                        bool inside = true;
+                        for (int i = 0; i < 3; i++) inside &= (e[i] + ex[i] * x + ey[i] * y) >= 0;
+                        if (!inside) continue;
+                        any = true;
+                        pixels_inside++;
+                        uint16_t d = uint16_t((z + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
+                        // Nearer wins; of two at the same depth, the one that came first.
+                        if (r.no_test() || d < depth[k][index(x, y)]) {
+                            if (!r.no_write()) depth[k][index(x, y)] = d;
+                            shown[k][index(x, y)] = d;
+                            tag[k][index(x, y)] = number;
+                            pixels_won++;
+                        }
+                    }
+                    quads_hit += any;
+                }
+            }
         }
     }
     quads += visited;
@@ -206,6 +260,7 @@ Frame render_tiles(const std::vector<Record>& pb, const World& world, Stats* sta
     Binner binner;
     Lists lists = given ? *given : binner.run(pb);
     Hsr hsr{};
+    hsr.by_blocks = !(stats && stats->old_walk);
     Shade shade;
     Stats local;
     Stats& s = stats ? *stats : local;
@@ -220,6 +275,7 @@ Frame render_tiles(const std::vector<Record>& pb, const World& world, Stats* sta
             hsr.clear();
             int clocks = CLEAR_CLOCKS;
             for (uint16_t n : list) clocks += FETCH_CLOCKS + SETUP_CLOCKS + hsr.triangle(pb[n], n, tx, ty);
+            if (s.study) s.walk.tile(pb, list, tx, ty);
             for (int k = 0; k < 3; k++) {
                 int before = -1;   // the display has had the memory since the last tile
                 for (uint16_t n : list) {

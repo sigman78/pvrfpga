@@ -12,8 +12,9 @@ simulation and on the board; the sibling's demo plays at 640x480, 59.5 frames a 
 Since 2026-12-21 a frame arrives as vertices, triangles and tile lists, and the board sets
 every triangle up itself (`docs/submission.md`): geometry, checked in simulation and on the
 board, and shading, both checked in simulation and on the board; the hidden-surface pass
-works a tile ahead of the shading. A scene of 2,053 textured triangles draws at 107 frames
-a second with the display on, one of 4,050 small ones at 141. The board
+works a tile ahead of the shading. A scene of 2,053 textured triangles draws at 112 frames
+a second with the display on, one of 4,050 small ones at 140, one of 318 screen-sized
+ones at 126 (Pass 2A walks by 8 x 8 blocks and leaves out those a triangle cannot win). The board
 frame (host link, SDRAM, DVI) and the per-pixel arithmetic come from the sibling project
 [fpga3d](https://github.com/sigman78/fpga3d), which the docs call `../vgafpga`. Not there
 yet: translucent triangles, 100 MHz.

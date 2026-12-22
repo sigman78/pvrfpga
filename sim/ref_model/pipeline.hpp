@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "format.hpp"
+#include "walk.hpp"
 #include "pixel.hpp"
 
 namespace pvr {
@@ -81,10 +82,17 @@ struct Hsr {
     // of the visible pixel (they differ where a triangle without depth
     // write has won): fog goes by `shown`.
     std::array<std::array<uint16_t, 256>, 4> depth, shown, tag;
+    // For each of the tile's 16 blocks of 8 x 8 pixels, a depth that none of
+    // its pixels' `depth` is beyond: a triangle that is not nearer than that
+    // anywhere in the block is not walked there.
+    std::array<uint16_t, 16> farthest;
+    bool by_blocks = true;        // false: the walk as it was, every quad of the box (to compare with)
 
     uint64_t triangles = 0;       // list entries worked through
     uint64_t words_read = 0;      // memory words read from the parameter buffer
     uint64_t quads = 0;           // quads visited: one clock each
+    uint64_t blocks = 0;          // blocks looked at
+    uint64_t blocks_hidden = 0;   // of those, left out because the triangle could not win a pixel there
     uint64_t quads_hit = 0;       // of those, with at least one pixel inside the triangle
     uint64_t pixels_inside = 0;   // pixels inside their triangle
     uint64_t pixels_won = 0;      // of those, nearer than what was there
@@ -144,6 +152,9 @@ struct Stats {
     std::array<std::vector<uint16_t>, TILES> seen;   // which those are, in rising order
     Binner binner;
     Hsr hsr;                                   // counters only
+    WalkStudy walk;                            // a study of other walks (walk.hpp); filled if `study` is set
+    bool study = false;
+    bool old_walk = false;                     // Pass 2A visits every quad of the box, as it did before the blocks
     Shade shade;
     uint64_t pixels_background = 0;
     uint64_t visible_entries = 0;              // list entries with a visible pixel: what Pass 2B fetches

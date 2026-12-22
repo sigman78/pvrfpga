@@ -92,6 +92,40 @@ std::vector<Record> scene_looks(unsigned, World& world) {
     }
     return pb;
 }
+// For the walk by blocks (docs/step5-walk.md), what the other scenes do not have. A near layer over the
+// whole screen, and the same layer again at the same depth (not nearer: left out block by block). Then
+// triangles without depth test that write a farther depth over parts of it, some of them thinner than a pixel
+// with depths from one end of the range to the other. Then a layer in between, which has to win exactly
+// where those wrote something farther: a block's word has to have gone up with them.
+std::vector<Record> scene_blocks(unsigned seed, World&) {
+    Rng rng(seed);
+    std::vector<Record> pb;
+    auto layer = [&](double z, int r, int g, int b) {
+        submit(pb, {0, 0, z, double(r), double(g), double(b)}, {SCREEN_W, 0, z, double(r), double(g), double(b)},
+               {SCREEN_W, SCREEN_H, z, double(r), 255, double(b)});
+        submit(pb, {0, 0, z, double(r), double(g), double(b)}, {SCREEN_W, SCREEN_H, z, double(r), 255, double(b)},
+               {0, SCREEN_H, z, double(r), double(g), double(b)});
+    };
+    layer(0.2, 40, 60, 200);
+    layer(0.2, 250, 0, 0);
+    Material over;
+    over.depth_test = false;
+    for (int i = 0; i < 60; i++) {
+        double cx = uniform(rng, 0, SCREEN_W), cy = uniform(rng, 0, SCREEN_H), size = uniform(rng, 6, 50);
+        double z = uniform(rng, 0.6, 0.95);
+        submit(pb, {cx, cy - size, z, 250, 220, 40}, {cx + size, cy + size, z, 250, 120, 40}, {cx - size, cy + size, z, 200, 60, 40},
+               false, over);
+    }
+    for (int i = 0; i < 400; i++) {
+        double x = uniform(rng, 0, SCREEN_W - 80), y = uniform(rng, 0, SCREEN_H - 80);
+        double dx = uniform(rng, 10, 70), dy = uniform(rng, 10, 70), thin = uniform(rng, 0.1, 0.9);
+        submit(pb, {x, y, uniform(rng, 0.05, 0.95), 255, 255, 255}, {x + dx, y + dy, uniform(rng, 0.05, 0.95), 0, 255, 0},
+               {x + dx + thin, y + dy - thin, uniform(rng, 0.05, 0.95), 0, 0, 0}, false, over);
+    }
+    layer(0.5, 0, 160, 60);
+    return pb;
+}
+
 // No triangle at all: the background everywhere. (How the PC fills the screen: sw/host/hostlink.py, pvr_fill.)
 std::vector<Record> scene_empty(unsigned, World&) { return {}; }
 std::vector<Record> scene_small(unsigned seed, World&) { return random_triangles(seed, 4000, 12); }
@@ -613,6 +647,7 @@ const std::vector<Scene>& scenes() {
         {"large", "300 triangles up to 600 pixels across", scene_large},
         {"looks", "48 textured squares, a material each", scene_looks},
         {"empty", "no triangle: the background everywhere", scene_empty},
+        {"blocks", "layers at equal depth and triangles without depth test under a layer in between: for the walk by blocks", scene_blocks},
         {"plain", "two triangles of one flat colour over the whole screen", scene_plain},
         {"sheet", "one layer of triangles over the whole screen, every pixel once", scene_sheet},
         {"layers", "four such layers through each other", scene_layers},

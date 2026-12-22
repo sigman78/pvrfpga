@@ -18,7 +18,12 @@
 //      is set up while the one before is walked. An entry that is
 //      translucent, names no triangle of the frame, or whose triangle is not
 //      drawn (no area, culled) is passed over.
-//   3. The walk: the part of the bounding box in this tile, a quad a clock.
+//   3. The walk: the part of the bounding box in this tile, by blocks of
+//      8 x 8 pixels. A block is left out if the triangle has no pixel in it
+//      (an edge function negative at all its corners) or cannot win one
+//      (its nearest depth there is not nearer than the block's word, a
+//      depth none of the block's pixels is beyond). The blocks are looked
+//      at a clock each, ahead of the quads. In a block: a quad a clock.
 //      An edge function's value at a pixel is its value at pixel (0, 0) plus
 //      16 A x + 16 B y; four clocks take it to the walk's first
 //      pixel (multiplications by a pixel number), after that only additions.
@@ -181,7 +186,7 @@ module tile_hsr #(
     end
 
     // ---- the walk -----------------------------------------------------------------
-    typedef enum logic [2:0] {W_IDLE, W_CLEAR, W_READY, W_BOX, W_MUL, W_ADD, W_SUM, W_WALK} walk_t;
+    typedef enum logic [2:0] {W_IDLE, W_CLEAR, W_READY, W_BOX, W_MUL, W_ADD, W_SUM, W_SCAN} walk_t;
     walk_t wstate;
 
     /* verilator lint_off UNUSEDSIGNAL */
@@ -218,20 +223,98 @@ module tile_hsr #(
     wire       in_tile = xmin[9:5] <= tx && xmax[9:5] >= tx && ymin[9:5] <= {1'b0, ty} && ymax[9:5] >= {1'b0, ty}
                          && xmin <= xmax && ymin <= ymax;
 
-    logic [4:0] x0, x1, y1;                  // the walk's first column, last pixel and last row
-    logic [4:0] qx, qy;                      // the quad it is at (its upper left pixel)
-    logic [9:0] first_x;                     // the first pixel on the screen
+    // ---- by blocks ------------------------------------------------------------------
+    // The tile is 4 x 4 blocks of 8 x 8 pixels. The blocks the box touches are
+    // looked at one after the other (a block a clock), ahead of the quads:
+    //
+    //   P0  the block's number; the edge functions and the depth at its
+    //       first pixel
+    //   P1  each edge function at the corner pixel where it is largest
+    //       (negative there: no pixel of the triangle in the block) and
+    //       where it is smallest (not negative there: all 64 inside); the
+    //       depth at the corner pixel where it is nearest
+    //   P2  the depth at the farthest corner, and whether the 32 bits have
+    //       wrapped on the way (then the corners say nothing); nearest not
+    //       nearer than the block's word: the triangle cannot win a pixel
+    //       there. A block that is not left out waits here for the walk
+    //   P3  the block's word, if the triangle changes it
+    //
+    // A block's word is a depth that none of its 64 pixels' is beyond
+    // (sim/ref_model/pipeline.cpp, Hsr::triangle, is the definition).
+    logic [1:0] bx_lo, bx_hi, by_lo, by_hi;  // the blocks the box touches
+    logic [2:0] x_in, x_out, y_in, y_out;    // the box's first and last pixel within its first and last block
+    logic [9:0] first_x;                     // the first block's first pixel on the screen
     logic [8:0] first_y;
 
     logic signed [25:0] pa [3], pb [3];      // A * x, B * y
     logic [31:0]        pzx, pzy;
     logic [25:0]        pzxl, pzyl;          // the depth's products in halves of 16 bits
     logic [15:0]        pzxh, pzyh;
-    logic signed [31:0] e_first [3];         // the edge functions at the walk's first pixel
-    logic signed [31:0] e_row [3], e_cur [3];  // the edge functions at the row's first quad, and at this one
-    logic [31:0]        z_row, z_cur;
+    logic signed [31:0] e_first [3];         // the edge functions at the first block's first pixel
     logic signed [31:0] ex [3], ey [3], exy [3];   // a pixel to the right, down, and both
     logic [31:0]        zxy;
+
+    // Once a triangle: seven pixels' worth of each step, and from them the
+    // way to the corners; the way from a block's first pixel to the box's.
+    logic signed [31:0] e7x [3], e7y [3];
+    logic signed [34:0] z7x, z7y;
+    logic signed [31:0] e_most [3], e_least [3];
+    logic [31:0]        z_least;
+    logic [35:0]        z_span;
+    logic signed [31:0] e_in_x [3], e_in_y [3];
+    logic [31:0]        z_in_x, z_in_y;
+    wire  signed [31:0] zx = $signed(dzdx), zy = $signed(dzdy);
+
+    logic [15:0] word [16];                  // the blocks' words
+
+    // P0
+    logic               p0_valid;
+    logic [1:0]         p0_bx, p0_by;
+    logic signed [31:0] p0_e [3], p0_e_row [3];
+    logic [31:0]        p0_z, p0_z_row;
+    // P1
+    logic               p1_valid, p1_outside, p1_covered;
+    logic [1:0]         p1_bx, p1_by;
+    logic signed [31:0] p1_e [3];
+    logic [31:0]        p1_z, p1_near;
+    // P2
+    logic               p2_valid;            // a block the walk has to take
+    logic [1:0]         p2_bx, p2_by;
+    logic signed [31:0] p2_e [3];
+    logic [31:0]        p2_z;
+    logic [2:0]         p2_x0, p2_x1, p2_y0, p2_y1;
+    // P3
+    logic               p3_valid, p3_covered, p3_sound;
+    logic [3:0]         p3_at;
+    logic [15:0]        p3_far, p3_word;
+
+    logic [2:0] most_negative, least_negative;
+    always_comb begin
+        for (int i = 0; i < 3; i++) begin
+            /* verilator lint_off UNUSEDSIGNAL */
+            logic signed [31:0] most, least;
+            /* verilator lint_on UNUSEDSIGNAL */
+            most  = p0_e[i] + e_most[i];
+            least = p0_e[i] + e_least[i];
+            most_negative[i]  = most[31];
+            least_negative[i] = least[31];
+        end
+    end
+
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire [35:0] far_c    = {4'd0, p1_near} + z_span;
+    /* verilator lint_on UNUSEDSIGNAL */
+    wire        sound_c  = far_c[35:32] == 4'd0;
+    wire        hidden_c = !no_test && sound_c && p1_near[31:16] >= word[{p1_by, p1_bx}];
+
+    // ---- the quads of a block -----------------------------------------------------------
+    logic        walking;
+    logic [1:0]  w_bx, w_by;
+    logic [2:0]  x0, x1, y1;                 // within the block: the walk's first column, last pixel and last row
+    logic [2:0]  qx, qy;                     // the quad it is at (its upper left pixel)
+    logic signed [31:0] e_row [3], e_cur [3];  // the edge functions at the row's first quad, and at this one
+    logic [31:0]        z_row, z_cur;
+    wire [7:0]   walk_addr = {w_by, qy[2:1], w_bx, qx[2:1]};
 
     // A quad's four pixels: k[0] is "the right one", k[1] "the lower one".
     logic [3:0]  inside_c;
@@ -269,13 +352,17 @@ module tile_hsr #(
     logic [11:0] a_tag;
 
     logic [7:0]  clear_at;
-    // The quad is its row's last, the row the box's last: in registers, worked
-    // out a clock ahead (they turn some 300 registers' enables). qx and qy
-    // are even.
+    // The quad is its row's last, the row the block's last: in registers,
+    // worked out a clock ahead. qx and qy are even.
     logic        row_end, last_row, first_end;
     wire         last = row_end && last_row;
 
     assign take = (wstate == W_READY) && next_valid;
+
+    // The walk takes the block waiting in P2 when it is free, or at its last
+    // quad; then the blocks behind move up.
+    wire w_free  = !walking || last;
+    wire advance = !p2_valid || w_free;
 
     // (Each set's comparison is with its own registers: which set it is
     // only says whose result counts.)
@@ -293,7 +380,7 @@ module tile_hsr #(
             for (int k = 0; k < 4; k++) bank_wdata[k] = {16'hFFFF, 16'hFFFF, 12'hFFF};
         end
         // Read: the walk's quad in its set, Pass 2B's pixel in the other.
-        for (int s = 0; s < 2; s++) bank_raddr[s] = (set == 1'(s)) ? {qy[4:1], qx[4:1]} : {rd_y[4:1], rd_x[4:1]};
+        for (int s = 0; s < 2; s++) bank_raddr[s] = (set == 1'(s)) ? walk_addr : {rd_y[4:1], rd_x[4:1]};
     end
 
     logic [1:0] rd_which, rd_which_r;
@@ -318,11 +405,21 @@ module tile_hsr #(
         b_tag    <= a_tag;
         b_no_test  <= a_no_test;
         b_no_write <= a_no_write;
+        p3_valid <= 1'b0;
+
+        // P3: the block's word.
+        // (`p3_word` is the word as P2 read it: nothing else writes that block's
+        // word in between.)
+        if (p3_valid) begin
+            if (no_test) word[p3_at] <= !p3_sound ? 16'hFFFF : (p3_covered || p3_far > p3_word) ? p3_far : p3_word;
+            else if (p3_covered && p3_sound && p3_far < p3_word) word[p3_at] <= p3_far;
+        end
 
         unique case (wstate)
             W_IDLE: ;
             W_CLEAR: begin
                 clear_at <= clear_at + 8'd1;
+                for (int i = 0; i < 16; i++) word[i] <= 16'hFFFF;
                 if (clear_at == 8'd255) wstate <= W_READY;
             end
             W_READY: begin
@@ -335,13 +432,16 @@ module tile_hsr #(
                 end
             end
             W_BOX: begin
-                x0      <= x0_box;
-                qx      <= x0_box;
-                qy      <= y0_box;
-                x1      <= x1_box;
-                y1      <= y1_box;
-                first_x <= {tx, x0_box};
-                first_y <= {ty, y0_box};
+                bx_lo   <= x0_box[4:3];
+                bx_hi   <= x1_box[4:3];
+                by_lo   <= y0_box[4:3];
+                by_hi   <= y1_box[4:3];
+                x_in    <= x0_box[2:0];
+                x_out   <= x1_box[2:0];
+                y_in    <= y0_box[2:0];
+                y_out   <= y1_box[2:0];
+                first_x <= {tx, x0_box[4:3], 3'd0};
+                first_y <= {ty, y0_box[4:3], 3'd0};
                 for (int i = 0; i < 3; i++) begin
                     ex[i]  <= 32'(ea[i]) <<< 4;
                     ey[i]  <= 32'(eb[i]) <<< 4;
@@ -354,7 +454,15 @@ module tile_hsr #(
                 for (int i = 0; i < 3; i++) begin
                     pa[i] <= ea[i] * $signed({1'b0, first_x});
                     pb[i] <= eb[i] * $signed({1'b0, first_y});
+                    e7x[i] <= (ex[i] <<< 3) - ex[i];
+                    e7y[i] <= (ey[i] <<< 3) - ey[i];
+                    e_in_x[i] <= (x_in[2] ? ex[i] <<< 2 : 32'sd0) + (x_in[1] ? ex[i] <<< 1 : 32'sd0);
+                    e_in_y[i] <= (y_in[2] ? ey[i] <<< 2 : 32'sd0) + (y_in[1] ? ey[i] <<< 1 : 32'sd0);
                 end
+                z7x    <= (35'(zx) <<< 3) - 35'(zx);
+                z7y    <= (35'(zy) <<< 3) - 35'(zy);
+                z_in_x <= (x_in[2] ? dzdx << 2 : 32'd0) + (x_in[1] ? dzdx << 1 : 32'd0);
+                z_in_y <= (y_in[2] ? dzdy << 2 : 32'd0) + (y_in[1] ? dzdy << 1 : 32'd0);
                 pzxl   <= dzdx[15:0] * 26'(first_x);
                 pzxh   <= 16'(dzdx[31:16] * 26'(first_x));
                 pzyl   <= dzdy[15:0] * 26'(first_y);
@@ -362,50 +470,124 @@ module tile_hsr #(
                 wstate <= W_ADD;
             end
             W_ADD: begin
-                for (int i = 0; i < 3; i++) e_first[i] <= (32'(pa[i]) + 32'(pb[i])) <<< 4;
+                for (int i = 0; i < 3; i++) begin
+                    e_first[i] <= (32'(pa[i]) + 32'(pb[i])) <<< 4;
+                    e_most[i]  <= (ex[i] > 32'sd0 ? e7x[i] : 32'sd0) + (ey[i] > 32'sd0 ? e7y[i] : 32'sd0);
+                    e_least[i] <= (ex[i][31] ? e7x[i] : 32'sd0) + (ey[i][31] ? e7y[i] : 32'sd0);
+                end
+                z_least <= (zx[31] ? z7x[31:0] : 32'd0) + (zy[31] ? z7y[31:0] : 32'd0);
+                z_span  <= 36'(zx[31] ? -z7x : z7x) + 36'(zy[31] ? -z7y : z7y);
                 pzx    <= 32'(pzxl) + {pzxh, 16'd0};
                 pzy    <= 32'(pzyl) + {pzyh, 16'd0};
                 wstate <= W_SUM;
             end
             W_SUM: begin
                 for (int i = 0; i < 3; i++) begin
-                    e_row[i] <= e0[i] + e_first[i];
-                    e_cur[i] <= e0[i] + e_first[i];
+                    p0_e[i]     <= e0[i] + e_first[i];
+                    p0_e_row[i] <= e0[i] + e_first[i];
                 end
-                z_row  <= z0 + pzx + pzy;
-                z_cur  <= z0 + pzx + pzy;
-                row_end   <= (6'(qx) + 6'd2 > 6'(x1));
-                first_end <= (6'(qx) + 6'd2 > 6'(x1));
-                last_row  <= (6'(qy) + 6'd2 > 6'(y1));
-                wstate <= W_WALK;
+                p0_z     <= z0 + pzx + pzy;
+                p0_z_row <= z0 + pzx + pzy;
+                p0_bx    <= bx_lo;
+                p0_by    <= by_lo;
+                p0_valid <= 1'b1;
+                wstate   <= W_SCAN;
             end
-            W_WALK: begin
-                a_valid  <= 1'b1;
-                a_inside <= inside_c;
-                a_depth  <= depth_c;
-                a_addr  <= {qy[4:1], qx[4:1]};
-                a_tag    <= tag;
-                a_no_test  <= no_test;
-                a_no_write <= no_write;
-                quads    <= quads + 32'd1;
-                if (!row_end) begin
-                    row_end <= (6'(qx) + 6'd4 > 6'(x1));
-                    qx <= qx + 5'd2;
-                    for (int i = 0; i < 3; i++) e_cur[i] <= e_cur[i] + (ex[i] <<< 1);
-                    z_cur <= z_cur + (dzdx << 1);
-                end else begin
-                    row_end  <= first_end;
-                    last_row <= (6'(qy) + 6'd4 > 6'(y1));
-                    qx <= x0;
-                    qy <= qy + 5'd2;
-                    for (int i = 0; i < 3; i++) begin
-                        e_row[i] <= e_row[i] + (ey[i] <<< 1);
-                        e_cur[i] <= e_row[i] + (ey[i] <<< 1);
+            W_SCAN: begin
+                if (advance) begin
+                    // P0: on to the next block.
+                    if (p0_bx != bx_hi) begin
+                        p0_bx <= p0_bx + 2'd1;
+                        for (int i = 0; i < 3; i++) p0_e[i] <= p0_e[i] + (ex[i] <<< 3);
+                        p0_z <= p0_z + (dzdx << 3);
+                    end else begin
+                        p0_bx <= bx_lo;
+                        p0_by <= p0_by + 2'd1;
+                        for (int i = 0; i < 3; i++) begin
+                            p0_e_row[i] <= p0_e_row[i] + (ey[i] <<< 3);
+                            p0_e[i]     <= p0_e_row[i] + (ey[i] <<< 3);
+                        end
+                        p0_z_row <= p0_z_row + (dzdy << 3);
+                        p0_z     <= p0_z_row + (dzdy << 3);
+                        if (p0_by == by_hi) p0_valid <= 1'b0;
                     end
-                    z_row <= z_row + (dzdy << 1);
-                    z_cur <= z_row + (dzdy << 1);
+                    // P1
+                    p1_valid   <= p0_valid;
+                    p1_bx      <= p0_bx;
+                    p1_by      <= p0_by;
+                    p1_e       <= p0_e;
+                    p1_z       <= p0_z;
+                    p1_near    <= p0_z + z_least;
+                    p1_outside <= |most_negative;
+                    p1_covered <= ~|least_negative;
+                    // P2
+                    p2_valid <= p1_valid && !p1_outside && !hidden_c;
+                    p2_bx    <= p1_bx;
+                    p2_by    <= p1_by;
+                    for (int i = 0; i < 3; i++)
+                        p2_e[i] <= p1_e[i] + (p1_bx == bx_lo ? e_in_x[i] : 32'sd0) + (p1_by == by_lo ? e_in_y[i] : 32'sd0);
+                    p2_z  <= p1_z + (p1_bx == bx_lo ? z_in_x : 32'd0) + (p1_by == by_lo ? z_in_y : 32'd0);
+                    p2_x0 <= (p1_bx == bx_lo) ? x_in : 3'd0;
+                    p2_x1 <= (p1_bx == bx_hi) ? x_out : 3'd7;
+                    p2_y0 <= (p1_by == by_lo) ? y_in : 3'd0;
+                    p2_y1 <= (p1_by == by_hi) ? y_out : 3'd7;
+                    // P3
+                    p3_valid   <= p1_valid && !p1_outside && !hidden_c && !no_write;
+                    p3_at      <= {p1_by, p1_bx};
+                    p3_far     <= far_c[31:16];
+                    p3_word    <= word[{p1_by, p1_bx}];
+                    p3_covered <= p1_covered;
+                    p3_sound   <= sound_c;
                 end
-                if (last) wstate <= W_READY;
+
+                // The quads.
+                if (walking) begin
+                    a_valid  <= 1'b1;
+                    a_inside <= inside_c;
+                    a_depth  <= depth_c;
+                    a_addr   <= walk_addr;
+                    a_tag    <= tag;
+                    a_no_test  <= no_test;
+                    a_no_write <= no_write;
+                    quads    <= quads + 32'd1;
+                    if (!row_end) begin
+                        row_end <= (4'(qx) + 4'd4 > 4'(x1));
+                        qx <= qx + 3'd2;
+                        for (int i = 0; i < 3; i++) e_cur[i] <= e_cur[i] + (ex[i] <<< 1);
+                        z_cur <= z_cur + (dzdx << 1);
+                    end else begin
+                        row_end  <= first_end;
+                        last_row <= (4'(qy) + 4'd4 > 4'(y1));
+                        qx <= x0;
+                        qy <= qy + 3'd2;
+                        for (int i = 0; i < 3; i++) begin
+                            e_row[i] <= e_row[i] + (ey[i] <<< 1);
+                            e_cur[i] <= e_row[i] + (ey[i] <<< 1);
+                        end
+                        z_row <= z_row + (dzdy << 1);
+                        z_cur <= z_row + (dzdy << 1);
+                    end
+                    if (last) walking <= 1'b0;
+                end
+                if (p2_valid && w_free) begin
+                    walking   <= 1'b1;
+                    w_bx      <= p2_bx;
+                    w_by      <= p2_by;
+                    x0        <= p2_x0;
+                    x1        <= p2_x1;
+                    y1        <= p2_y1;
+                    qx        <= p2_x0;
+                    qy        <= p2_y0;
+                    e_row     <= p2_e;
+                    e_cur     <= p2_e;
+                    z_row     <= p2_z;
+                    z_cur     <= p2_z;
+                    row_end   <= (4'(p2_x0) + 4'd2 > 4'(p2_x1));
+                    first_end <= (4'(p2_x0) + 4'd2 > 4'(p2_x1));
+                    last_row  <= (4'(p2_y0) + 4'd2 > 4'(p2_y1));
+                end
+
+                if (!p0_valid && !p1_valid && !p2_valid && !walking) wstate <= W_READY;
             end
             default: wstate <= W_IDLE;
         endcase
@@ -416,10 +598,15 @@ module tile_hsr #(
         end
 
         if (rst) begin
-            wstate  <= W_IDLE;
-            a_valid <= 1'b0;
-            b_valid <= 1'b0;
-            quads   <= 32'd0;
+            wstate   <= W_IDLE;
+            a_valid  <= 1'b0;
+            b_valid  <= 1'b0;
+            p0_valid <= 1'b0;
+            p1_valid <= 1'b0;
+            p2_valid <= 1'b0;
+            p3_valid <= 1'b0;
+            walking  <= 1'b0;
+            quads    <= 32'd0;
         end
     end
 endmodule

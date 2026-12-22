@@ -431,7 +431,22 @@ void test_indexed() {
             log_sources(nullptr);
             IndexedFrame frame = build_indexed(pb, log);
             IndexedStats s;
+            s.passes.study = true;
             Frame image = render_indexed(frame, world, &s, &pb);
+            // The study of a walk by blocks (walk.hpp): no block is left out by depth in which the triangle would
+            // have won a pixel, and leaving blocks out never visits more quads.
+            // The walk by blocks gives the image of the walk over the whole box, and visits no more quads.
+            IndexedStats box;
+            box.passes.old_walk = true;
+            CHECK(image == render_indexed(frame, world, &box), "%s: the walk by blocks changes the image", scene.name.c_str());
+            CHECK(s.passes.hsr.quads <= box.passes.hsr.quads, "%s: the walk by blocks visits more quads", scene.name.c_str());
+            for (const WalkCount* c : {&s.passes.walk.given, &s.passes.walk.sorted}) {
+                CHECK(c->wrong == 0, "%s: %llu blocks left out by depth that had a pixel to win", scene.name.c_str(), (unsigned long long)c->wrong);
+                CHECK(c->box == box.passes.hsr.quads && c->rows <= c->edges && c->exact <= c->cheap && c->cheap <= c->edges &&
+                      c->edges <= c->box, "%s: the walk study's counts", scene.name.c_str());
+            }
+            CHECK(s.passes.hsr.quads <= s.passes.walk.given.edges,
+                  "%s: the walk visits more quads than the study's count for the edges alone", scene.name.c_str());
             const char* name = scene.name.c_str();
             CHECK(image == render_indexed(build_indexed(pb, log, {.exact = false, .by_tile = true}), world),
                   "%s seed %u: lists by the edge functions and by bounding boxes give different images", name, seed);

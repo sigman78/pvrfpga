@@ -179,7 +179,7 @@ A material is the only per-triangle state. Mode word:
 | DEP-9 | Stencil | none | `NO?` |
 | DEP-10 | Alpha test | none (no alpha anywhere, section 10) | `?` |
 | DEP-11 | Early rejection of hidden work | shading is deferred: once a pixel | `OK` |
-| DEP-12 | Block rejection in the visibility pass (8 x 8, by edges and by depth) | `step5-walk.md` | `PLAN` |
+| DEP-12 | Block rejection in the visibility pass (8 x 8, by edges and by depth) | `step5-walk.md`; a block's depth is lowered only by a triangle that covers it | `OK` |
 
 ## 8. Shading
 
@@ -269,7 +269,7 @@ Registers at `0x0400` (32 bits):
 | CTL-3 | The frame description may be overwritten once the load is over | `OK` by design, not exercised by the host tool: `?` |
 | CTL-4 | Double buffering: the host selects the displayed buffer; the change takes effect at the display's next frame (no tearing) | `OK` |
 | CTL-5 | Swap by the device on frame completion; wait for vertical blank | `?` |
-| CTL-6 | Frame rate: 107 Hz at 2,053 textured triangles, 141 Hz at 4,050 small ones (board); 46 Hz at 318 screen-sized ones (simulation) | `OK`; the last waits for DEP-12 |
+| CTL-6 | Frame rate: 112 Hz at 2,053 textured triangles, 140 Hz at 4,050 small ones, 126 Hz at 318 screen-sized ones (board) | `OK` |
 | CTL-7 | Floor: 4.6 ms a frame for the framebuffer write | `OK` |
 | CTL-8 | Interrupts | `NO?` |
 | CTL-9 | Reading a register that does not exist returns 0 | `OK` |
