@@ -378,3 +378,12 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
   out); no wider depth in the record. 8 of 8 seeds, 86.01 to 94.15 MHz.
   On the board: ten scenes the model's image, `large` 662,401 clocks (125.8 a second),
   `random` 647,943, `town` 747,428 (777,201 at step 4), `mesh` 595,724, `fine` 855,083.
+- 2026-12-21: the fast link has a plan (`ft232h-link.md`): an Adafruit FT232H breakout in
+  synchronous FIFO mode on J1, 14 wires and a 60 MHz clock; datasheet rate up to 40 MB/s
+  against the 5 to 6 MB/s that 60 frames of 4,050 triangles need and the 0.23 MB/s of the
+  UART. Nothing built or measured; whether `host_bridge` and the SDRAM take a byte every
+  14 clocks is to be measured first.
+- 2026-12-21: the fast link's gateware is built and simulated (not on the board yet): up to a
+  byte a clock from the PC on the bus (60 MB/s, so USB is the limit), a byte in two clocks
+  to it. `sw/host/ft245_test.py` measures the rate, also PC to FPGA alone, which is the one
+  that frames need. `host_bridge`'s rate is still to be measured.

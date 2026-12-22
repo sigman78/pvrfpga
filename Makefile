@@ -15,7 +15,11 @@ export UV_PYTHON_PREFERENCE := only-managed
 BUILD     := build
 TOP       := top_ulx3s
 LPF       := boards/ulx3s/ulx3s_v20.lpf
-BOARD_RTL := $(sort $(wildcard boards/ulx3s/*.sv))
+# The FT232H link's test design (`make loop`) is a top of its own; its pads are not in the renderer yet.
+LOOP_TOP  := top_ft245_loop
+LOOP_RTL  := boards/ulx3s/$(LOOP_TOP).sv boards/ulx3s/ft245_pads.sv boards/ulx3s/pll_sys.sv
+LOOP_LPF  := boards/ulx3s/ft245.lpf
+BOARD_RTL := $(filter-out boards/ulx3s/$(LOOP_TOP).sv boards/ulx3s/ft245_pads.sv,$(sort $(wildcard boards/ulx3s/*.sv)))
 RTL       := $(shell find rtl -name '*.sv' | sort)
 
 # Port declarations of the ECP5 primitives (PLL, DDR cells), for lint only.
@@ -46,10 +50,13 @@ SDRAM_READ_DELAY ?= 6
 # 88.1 to 94.1; 7 is the best of them.)
 SEED ?= 7
 
+# Delay on the FT232H link's inputs, in steps of about 25 ps, 0 to 127 (boards/ulx3s/ft245_pads.sv).
+FT_DELAY ?= 127
+
 # How many lint runs, test files and formal jobs to run side by side.
 JOBS ?= $(shell nproc)
 
-.PHONY: help bootstrap docs diagrams lint synth pnr seeds bit prog flash sim sim-render view ref test formal check clean
+.PHONY: help bootstrap docs diagrams lint synth pnr seeds bit prog flash loop loop-prog sim sim-render view ref test formal check clean
 
 # A recipe that fails leaves no target behind. Without this, place and route
 # that misses the clock frequency still writes its result, and the next
@@ -65,6 +72,7 @@ help:
 	@echo "view:    live window showing the simulated video output (needs libsdl2-dev)"
 	@echo "build:   synth  pnr  bit;  seeds (place with 8 seeds, print each one's worst path)"
 	@echo "board:   prog (load into SRAM, lost at power-off)  flash (write SPI flash)"
+	@echo "FT232H:  loop (the link's test design, 4 seeds, pin cells checked)  loop-prog (load it)"
 	@echo "other:   clean"
 
 bootstrap:
@@ -97,6 +105,8 @@ docs/diagrams/%.svg: docs/diagrams/%.mmd docs/diagrams/mermaid.json
 lint:
 	verilator --lint-only -Wall --top-module $(TOP) boards/ulx3s/lint.vlt \
 	    $(BOARD_RTL) $(RTL) -v $(ECP5_CELLS)
+	verilator --lint-only -Wall --top-module $(LOOP_TOP) boards/ulx3s/lint.vlt \
+	    $(LOOP_RTL) $(RTL) -v $(ECP5_CELLS)
 	@for f in $(RTL); do echo "$$f"; echo "$$f -DFORMAL"; done | xargs -P $(JOBS) -L 1 bash -c \
 	    'verilator --lint-only -Wall $$1 --top-module $$(basename $$0 .sv) $(RTL) || { echo "lint failed: $$0 $$1"; exit 1; }'
 	@echo "lint: $(words $(RTL)) modules, each with and without FORMAL"
@@ -236,6 +246,36 @@ prog: $(BUILD)/$(TOP).bit
 
 flash: $(BUILD)/$(TOP).bit
 	openFPGALoader -b ulx3s -f $<
+
+# The FT232H link's test design (docs/ft232h-link.md, step 4). Its registers
+# sit in the pin cells, so the pins' timing is the same for every seed and in
+# every design that has the link; scripts/ft245_pins.py checks that they do and
+# prints the arithmetic. The seeds are for the logic behind them. The bitstream
+# is seed 1's.
+LOOP_SEEDS ?= 1 2 3 4
+
+loop: $(BUILD)/$(LOOP_TOP).bit
+
+$(BUILD)/$(LOOP_TOP).json: $(LOOP_RTL) $(RTL)
+	@mkdir -p $(BUILD)
+	yosys -m slang -q -l $(BUILD)/loop_yosys.log \
+	    -p "read_slang --top $(LOOP_TOP) -G SYS_DIV=$(SYS_DIV) -G UART_BAUD=$(UART_BAUD) -G FT_DELAY=$(FT_DELAY) $^ $(ECP5_CELLS); \
+	        synth_ecp5 -top $(LOOP_TOP) -json $@"
+
+$(BUILD)/$(LOOP_TOP).config: $(BUILD)/$(LOOP_TOP).json $(LPF) $(LOOP_LPF) scripts/ft245_pins.py
+	@mkdir -p $(BUILD)/loop
+	@pids=; for n in $(LOOP_SEEDS); do \
+	    nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --lpf $(LOOP_LPF) --seed $$n \
+	        --textcfg $(BUILD)/loop/$$n.config -q -l $(BUILD)/loop/$$n.log & pids="$$pids $$!"; \
+	done; for p in $$pids; do wait $$p || exit 1; done
+	python scripts/ft245_pins.py --lpf $(LOOP_LPF) --delay $(FT_DELAY) $(patsubst %,$(BUILD)/loop/%.config,$(LOOP_SEEDS))
+	cp $(BUILD)/loop/$(firstword $(LOOP_SEEDS)).config $@
+
+$(BUILD)/$(LOOP_TOP).bit: $(BUILD)/$(LOOP_TOP).config
+	ecppack --compress $< $@
+
+loop-prog: $(BUILD)/$(LOOP_TOP).bit
+	openFPGALoader -b ulx3s $<
 
 clean:
 	rm -rf $(BUILD)
