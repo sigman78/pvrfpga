@@ -50,6 +50,8 @@ uint16_t to565(Rgb c, int x, int y, bool dither);
 //   add        d + (s w >> 8), at most 255
 //   alpha      d + ((s - d) w >> 8), rounded down
 //   multiply   d (s + 1) >> 8
+//   multiply twice   d (s + 1) >> 7, at most 255
+//   add signed       d + s - 128, within 0 .. 255
 Rgb over(int blend, int alpha, Rgb s, Rgb d);
 
 using FogTable = std::array<uint8_t, 64>;

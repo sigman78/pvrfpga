@@ -65,7 +65,7 @@ bool IndexedFrame::fits() const {
             return false;
     for (const IndexedMaterial& m : materials)
         if (m.lod < -32768 || m.lod > 32767 || m.tex_base >= 1u << 24 || m.depth_bias < -32768 || m.depth_bias > 32767 ||
-            m.blend < BLEND_REPLACE || m.blend > BLEND_MULTIPLY || m.alpha < 0 || m.alpha > 255 || m.wrap_u < WRAP_REPEAT || m.wrap_u > WRAP_MIRROR || m.wrap_v < WRAP_REPEAT || m.wrap_v > WRAP_MIRROR || m.tex_format < TEX_565 || m.tex_format > TEX_4444 ||
+            m.blend < BLEND_REPLACE || m.blend > BLEND_SIGNED || m.alpha < 0 || m.alpha > 255 || m.wrap_u < WRAP_REPEAT || m.wrap_u > WRAP_MIRROR || m.wrap_v < WRAP_REPEAT || m.wrap_v > WRAP_MIRROR || m.tex_format < TEX_565 || m.tex_format > TEX_4444 ||
             m.alpha_ref < 0 || m.alpha_ref > 255 || (m.alpha_ref && m.depth_func == DEPTH_ALWAYS && !m.no_write))
             return false;
     return true;
@@ -145,7 +145,7 @@ IndexedFrame IndexedFrame::unpack(const std::vector<uint16_t>& words) {
         m.wrap_u = int(w & 3), m.wrap_v = int(w >> 2 & 3), m.tex_format = int(w >> 4 & 3);
         m.depth_bias = u.get_signed(16);
         w = u.get(16);
-        m.blend = int(w & 3), m.alpha = int(w >> 8);
+        m.blend = int(w & 7), m.alpha = int(w >> 8);
         m.alpha_ref = int(u.get(16) & 255);
     }
     for (uint32_t& o : f.offset) o = u.get(16);
@@ -250,7 +250,7 @@ std::optional<Record> board_setup(const IndexedFrame& frame, size_t n, IndexedSt
             stats->depth_errors++;
         }
 
-    r.shade[20] = uint32_t(m.blend) | uint32_t(m.alpha) << 8 | uint32_t(m.alpha_ref) << 16 | Record::end_bits(m.depth_func, m.no_write);
+    r.shade[20] = Record::blend_bits(m.blend) | uint32_t(m.alpha) << 8 | uint32_t(m.alpha_ref) << 16 | Record::end_bits(m.depth_func, m.no_write);
     uint32_t mode = uint32_t(m.fog) << 20 | uint32_t(m.dither) << 21;
     if (m.texture) {
         // Q, S and T on one scale: the nearest vertex's.

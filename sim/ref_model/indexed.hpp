@@ -43,10 +43,10 @@
 //                2 ARGB4444);
 //                then 16 bits, signed: added to the depth of each vertex, the
 //                sum kept within 1 .. 65534;
-//                then, for its translucent triangles, [1:0] how they go over
+//                then, for its translucent triangles, [2:0] how they go over
 //                what is there (0 in its place, 1 added, 2 blended by the
-//                alpha, 3 multiplied), [15:8] the alpha, which a texel's is
-//                multiplied by;
+//                alpha, 3 multiplied, 4 multiplied twice, 5 added signed),
+//                [15:8] the alpha, which a texel's is multiplied by;
 //                then, for the same, [7:0] the reference of the alpha test: a pixel
 //                whose alpha is below it is not drawn and writes no depth (0: no
 //                test). Not together with the depth function "always" and depth
@@ -120,7 +120,7 @@ inline constexpr int MAX_ENTRIES = 16384;      // over all the lists
 inline constexpr int CULL_NONE = 0, CULL_NEGATIVE = 1, CULL_POSITIVE = 2;
 inline constexpr uint16_t ENTRY_TRANSLUCENT = 0x8000;
 inline constexpr int POSITION_WORDS = 3, ATTRIBUTE_WORDS = 6, TRIANGLE_WORDS = 3, MATERIAL_WORDS = 8;
-inline constexpr int FRAME_FORMAT = 4;          // the renderer's register ID says which one it reads
+inline constexpr int FRAME_FORMAT = 6;          // the renderer's register ID says which one it reads (5 was a prototype's)
 
 struct IndexedVertex {
     int x = 0, y = 0;          // sixteenths of a pixel, 14 bits

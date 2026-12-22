@@ -144,7 +144,7 @@ std::optional<Record> setup(FixedVertex c0, FixedVertex c1, FixedVertex c2, bool
         r.shade[19] = (material.tex.base & 0xFFFFFF) | uint32_t(material.tex.nu) << 24 | uint32_t(material.tex.nv) << 28;
     }
     r.shade[18] = mode;
-    if (translucent) r.shade[20] = uint32_t(material.blend) | uint32_t(material.alpha) << 8 | uint32_t(material.alpha_ref) << 16 |
+    if (translucent) r.shade[20] = Record::blend_bits(material.blend) | uint32_t(material.alpha) << 8 | uint32_t(material.alpha_ref) << 16 |
                                  Record::end_bits(material.depth_func, !material.depth_write);
     return r;
 }

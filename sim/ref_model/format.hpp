@@ -88,7 +88,8 @@
 //   19     [23:0] the texture's address  [27:24], [31:28] logarithms of its
 //          width and height
 //   20     for a triangle in a translucent list: [1:0] how it goes over what is there
-//          (0 in its place, 1 added, 2 blended by the alpha, 3 multiplied), [3:2] the depth function
+//          (0 in its place, 1 added, 2 blended by the alpha, 3 multiplied; with [5], as 4 more: 4 multiplied
+//          twice, 5 added signed), [3:2] the depth function
 //          (DEPTH_LESS ..) and [4] no depth write once more, for the test at the end, [15:8] the alpha,
 //          which the texel's is multiplied by, [23:16] the reference of the alpha test: a pixel
 //          whose alpha is below it is not there, neither its colour nor its depth (0: no test)
@@ -120,7 +121,7 @@ inline constexpr int WRAP_REPEAT = 0, WRAP_CLAMP = 1, WRAP_MIRROR = 2;
 inline constexpr int TEX_565 = 0, TEX_1555 = 1, TEX_4444 = 2;
 
 // How a translucent triangle's pixel goes over the colour that is there (pixel.hpp, over()).
-inline constexpr int BLEND_REPLACE = 0, BLEND_ADD = 1, BLEND_ALPHA = 2, BLEND_MULTIPLY = 3;
+inline constexpr int BLEND_REPLACE = 0, BLEND_ADD = 1, BLEND_ALPHA = 2, BLEND_MULTIPLY = 3, BLEND_MULTIPLY2 = 4, BLEND_SIGNED = 5;
 
 inline constexpr int SUB = 16;                       // vertex units a pixel
 inline constexpr int COORD_MAX = 1024 * SUB - 1;     // largest vertex coordinate
@@ -190,7 +191,8 @@ struct Record {
     int tex_nu() const { return shade[19] >> 24 & 15; }
     int tex_nv() const { return shade[19] >> 28 & 15; }
     static uint32_t end_bits(int func, bool no_write) { return uint32_t(func) << 2 | uint32_t(no_write) << 4; }
-    int blend() const { return int(shade[20] & 3); }
+    static uint32_t blend_bits(int blend) { return uint32_t(blend & 3) | uint32_t(blend >> 2 & 1) << 5; }
+    int blend() const { return int((shade[20] & 3) | (shade[20] >> 5 & 1) << 2); }
     int alpha() const { return int(shade[20] >> 8 & 255); }
     int alpha_ref() const { return int(shade[20] >> 16 & 255); }
 };

@@ -113,7 +113,7 @@ module tile_render #(
     output logic [15:0]   fl_req_wdata
 );
     localparam int unsigned BLOCK = 6;
-    localparam logic [15:0] FRAME_FORMAT = 16'd4;
+    localparam logic [15:0] FRAME_FORMAT = 16'd6;
 
     // ---- registers ------------------------------------------------------------------
     logic [12:0]   triangles;
@@ -245,7 +245,7 @@ module tile_render #(
     logic [95:0]        att_q;
     logic [7:0]         mat_raddr, look_raddr;
     logic [21:0]        mat_q;
-    logic [87:0]        look_q;
+    logic [88:0]        look_q;
     // Pass 2B's own copies of the triangles and of a vertex's place.
     logic [11:0]        sh_tri_raddr, sh_vtx_raddr;
     logic [43:0]        sh_tri_q;
@@ -325,7 +325,7 @@ module tile_render #(
     logic               px_valid, px_ready;
     logic [9:0]         px_id;
     logic               px_over;
-    logic [1:0]         px_blend;
+    logic [2:0]         px_blend;
     logic [7:0]         px_alpha, px_alpha_ref;
     logic [1:0]         px_func;
     logic               px_no_write, px_won;
@@ -358,7 +358,7 @@ module tile_render #(
     // What the blender needs of a pixel goes through the pipeline as its number.
     typedef struct packed {
         logic       dither;
-        logic [1:0] blend;
+        logic [2:0] blend;
         logic       over;
         logic [9:0] id;
     } number_t;
@@ -397,7 +397,8 @@ module tile_render #(
         .in_trilinear       (px_trilinear),
         .in_trilinear_only  (1'b1),
         .in_fog       (px_fog),
-        .in_fade      ({px_blend == 2'd3, px_blend == 2'd1}),     // multiplied: to white; added: to black
+        // Multiplied: to white; added: to black; the two for a second texture (4, 5): to grey.
+        .in_fade      ({px_blend[2] || px_blend[1:0] == 2'd3, px_blend[2] || px_blend[1:0] == 2'd1}),
         .in_tex_base  (px_tex_base),
         .in_tex_nu    (px_tex_nu),
         .in_tex_nv    (px_tex_nv),

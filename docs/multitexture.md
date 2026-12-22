@@ -166,7 +166,7 @@ comes right after each of the steps 2, 4 and 5.
 
 ## The prototype
 
-In the RTL, the model and the scenes on this branch, to measure with; not the design above:
+In the RTL, the model and the scenes on the branch `multitexture`, to measure with; not the design above:
 
 - Vertices always have 12 words (the frame is form 5), and the second pair has 24 bits, not 20. No alpha at the vertex, no "white" bit.
 - The functions 4 and 5 hold for the second texture only; the blender has the first four, and `fits()` refuses them on translucent triangles.
@@ -180,7 +180,7 @@ In the RTL, the model and the scenes on this branch, to measure with; not the de
 
 ## Steps
 
-1. **The two blend functions.** Spec, model, RTL, a scene.
+1. **The two blend functions.** Spec, model, RTL, a scene. **Built** (`hist/2026-12-22-blend-functions.md`), not on the board.
 2. **The cache in two ways.** The model's count, RTL, its proof and tests, the town with 12 textures as a scene, 16 seeds. **Here it
    is decided** whether both at each pixel goes on.
 3. **Specification and model** of the rest: vertices, the second material, vertex alpha. The corridor in one pass, held to the
@@ -193,6 +193,5 @@ In the RTL, the model and the scenes on this branch, to measure with; not the de
 The user, 2026-12-22: no effort for fog with several textures; multitexture is mostly for opaque triangles; vertex alpha comes along if
 it is a minor part; the two-way cache is measured first; layers only if they do not complicate the logic much for no gain.
 
-## Open
-
-- The way: both at each pixel (proposed), layers, or a second pass as today with steps 1 and 4 only.
+Later the same day, with the frame times and the prototype's clock known: both textures at each pixel, built properly from `main` in the order of
+the steps, and compared with the prototype. The prototype stays on the branch `multitexture`; the design is on `two-textures`.

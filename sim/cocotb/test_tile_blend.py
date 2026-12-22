@@ -24,7 +24,7 @@ from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 from cocotb_tools.runner import get_runner
 
 ROOT = Path(__file__).resolve().parents[2]
-REPLACE, ADD, ALPHA, MULTIPLY = range(4)
+REPLACE, ADD, ALPHA, MULTIPLY, MULTIPLY2, SIGNED = range(6)
 LESS, ALWAYS, LEQUAL, EQUAL = range(4)
 PATTERN = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
 
@@ -37,6 +37,10 @@ def blended(blend, alpha, s, d):
         return d + (s - d) * w // 256           # rounded down, below 0 too
     if blend == MULTIPLY:
         return d * (s + 1) // 256
+    if blend == MULTIPLY2:
+        return min(255, d * (s + 1) // 128)
+    if blend == SIGNED:
+        return max(0, min(255, d + s - 128))
     return s
 
 
@@ -127,10 +131,10 @@ def tile(rng, translucent, places, tests=False):
     def colour():
         return tuple(rng.choice([0, 255, rng.randrange(256)]) for _ in range(3))
     # (What an opaque pixel says about blending must not matter.)
-    pixels = [(at, 0, rng.randrange(4), rng.randrange(256), rng.randrange(2), colour(), (rng.randrange(65536), rng.randrange(256), rng.randrange(4), rng.randrange(2), rng.randrange(2)))
+    pixels = [(at, 0, rng.randrange(8), rng.randrange(256), rng.randrange(2), colour(), (rng.randrange(65536), rng.randrange(256), rng.randrange(4), rng.randrange(2), rng.randrange(2)))
               for at in range(1024)]
     for _ in range(translucent):
-        pixels.append((rng.choice(places), 1, rng.randrange(4), rng.choice([0, 127, 128, 255, rng.randrange(256)]), rng.randrange(2), colour(), test()))
+        pixels.append((rng.choice(places), 1, rng.randrange(8), rng.choice([0, 127, 128, 255, rng.randrange(256)]), rng.randrange(2), colour(), test()))
     return pixels
 
 
@@ -214,6 +218,35 @@ async def each_reference_and_function(dut):
         got, want = await bench.read(rng, 0.0), expected(opaque + pixels)
         wrong = [at for at in range(1024) if got[at] != want[at]]
         assert not wrong, f"{len(wrong)} pixels, the first at {wrong[0]}: {pixels[wrong[0]]}"
+
+
+@cocotb.test()
+async def every_shade_over_every_shade(dut):
+    """All 256 x 256 pairs, for the functions that are cut off at 0 or 255 (the alpha, where it counts, is 255)."""
+    rng = random.Random(5)
+    bench = Bench(dut, 45)
+    await bench.start()
+    half = 0
+    # Three channels take a pair each.
+    pairs = [(s, d) for s in range(256) for d in range(256)]
+    rng.shuffle(pairs)
+    pairs += pairs[:-len(pairs) % 3]
+    for blend in (ADD, MULTIPLY2, SIGNED):
+        for first in range(0, len(pairs), 3 * 1024):
+            of = [pairs[n:n + 3] for n in range(first, min(first + 3 * 1024, len(pairs)), 3)]
+            of += [of[0]] * (1024 - len(of))
+            pixels = [(at, 0, 0, 0, 0, tuple(d for _, d in three), DRAWN) for at, three in enumerate(of)]
+            pixels += [(at, 1, blend, 255, 0, tuple(s for s, _ in three), DRAWN) for at, three in enumerate(of)]
+            # The lower bits are cut off on the way out: added signed once more, they come to where they are seen.
+            for low in ((None,) if blend == ADD else (None, 128 + 4)):
+                more = [] if low is None else [(at, 1, SIGNED, 0, 0, (low,) * 3, DRAWN) for at in range(1024)]
+                dut.half.value = half
+                await bench.draw(pixels + more, rng, 0.0)
+                half ^= 1
+                dut.half.value = half
+                got, want = await bench.read(rng, 0.0), expected(pixels + more)
+                wrong = [at for at in range(1024) if got[at] != want[at]]
+                assert not wrong, f"function {blend}: {len(wrong)} pixels, the first at {wrong[0]}: {of[wrong[0]]} (new, there)"
 
 
 @cocotb.test()

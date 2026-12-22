@@ -1037,6 +1037,65 @@ std::vector<Record> demo(unsigned tick_number, World& world, bool live) {
     return pb;
 }
 
+
+// A second texture as a second pass (OUT-19): a wall of bricks in perspective, and over it, at the same depth, a light map or a
+// detail texture; the lower half in fog, on both. Below, every shade from left to right over every shade from top to
+// bottom, for the functions that multiply, multiply twice and add signed: what is cut off at 0 and at 255. At the bottom heaps of
+// small triangles on the same pixels, with all six functions one right behind the other.
+std::vector<Record> scene_overlays(unsigned seed, World& world) {
+    Rng rng(seed);
+    world.fog_colour = rgb565(120, 140, 170);
+    for (int i = 0; i < 64; i++) world.fog[size_t(i)] = uint8_t(std::min(255, i * 5));
+    Texture brick = add_texture(world, 6, 6, true, [](int u, int v) {
+        return v % 16 < 2 || (u + (v / 16 % 2) * 16) % 32 < 2 ? rgb565(220, 220, 210) : rgb565(150 + u, 80 + v % 5 * 6, 60 + v);
+    });
+    Texture light = add_texture(world, 4, 4, false, [](int u, int v) {
+        int d = (2 * u - 15) * (2 * u - 15) + (2 * v - 11) * (2 * v - 11), c = std::max(20, 255 - d * 2 / 3);
+        return rgb565(c, c * 15 / 16, c * 3 / 4);
+    });
+    Texture grain = add_texture(world, 5, 5, true, [](int u, int v) {
+        int c = 128 + int((uint32_t(u * 37 + v * 101 + u * v * 7) * 2654435761u >> 26) % 64) * 3 - 96;
+        return rgb565(c, c, c);
+    });
+    std::vector<Record> pb;
+    const int functions[3] = {BLEND_MULTIPLY, BLEND_MULTIPLY2, BLEND_SIGNED};
+    for (int row = 0; row < 2; row++)
+        for (int n = 0; n < 6; n++) {
+            double x0 = 8 + 105 * n, y0 = 6 + 112 * row, near = 1, far = 1.6 + 0.3 * (n % 3), z0 = 0.3 + 0.05 * n, z1 = z0 + 0.2;
+            Material wall;
+            wall.texture = true, wall.tex = brick, wall.trilinear = n % 2, wall.fog = row == 1;
+            Material on = wall;
+            on.tex = n >= 3 ? grain : light, on.mip = n >= 3, on.trilinear = n == 4, on.wrap_u = on.wrap_v = n >= 3 ? WRAP_REPEAT : WRAP_CLAMP;
+            on.blend = functions[(n + int(seed) - 1) % 3], on.depth_func = DEPTH_EQUAL, on.depth_write = false, on.dither = n != 5;
+            auto quad = [&](double side, bool over, const Material& m) {
+                Vertex a{x0, y0, z0, 255, 255, 255, 0, 0, near}, b{x0 + 97, y0 + 12, z1, 255, 255, 255, side, 0, far};
+                Vertex c{x0 + 97, y0 + 92, z1, 255, 255, 255, side, side, far}, d{x0, y0 + 104, z0, 255, 255, 255, 0, side, near};
+                submit(pb, a, b, c, over, m), submit(pb, a, c, d, over, m);
+            };
+            quad(96, false, wall), quad(n >= 3 ? 200 : 16, true, on);
+        }
+    for (int n = 0; n < 3; n++) {
+        double x = 8 + 210 * n, y = 236, w = 200, h = 140;
+        Material plain, over;
+        plain.dither = over.dither = n == 2;
+        over.blend = functions[n], over.depth_write = false;
+        submit(pb, {x, y, 0.5, 0, 0, 255}, {x + w, y, 0.5, 0, 0, 255}, {x + w, y + h, 0.5, 255, 255, 0}, false, plain);
+        submit(pb, {x, y, 0.5, 0, 0, 255}, {x + w, y + h, 0.5, 255, 255, 0}, {x, y + h, 0.5, 255, 255, 0}, false, plain);
+        submit(pb, {x, y, 0.4, 0, 255, 0}, {x + w, y, 0.4, 255, 0, 255}, {x + w, y + h, 0.4, 255, 0, 255}, true, over);
+        submit(pb, {x, y, 0.4, 0, 255, 0}, {x + w, y + h, 0.4, 255, 0, 255}, {x, y + h, 0.4, 0, 255, 0}, true, over);
+    }
+    for (int heap = 0; heap < 30; heap++) {
+        double x = 20.5 + 20 * heap, y = 400.5 + 9 * (heap % 6), big = 0.7 + heap % 5;
+        for (int n = 0; n < 18; n++) {
+            Material m;
+            m.blend = heap < 20 ? (n + heap) % 6 : 4 + n % 2, m.alpha = 40 + 12 * n, m.depth_write = n % 4 == 0, m.dither = n % 3 == 0;
+            m.alpha_ref = heap % 5 == 4 ? 140 : 0;
+            double z = 0.4 - 0.001 * n, r = rng() % 256, g = rng() % 256, b = rng() % 256;
+            submit(pb, {x - big, y - big, z, r, g, b}, {x + big, y - big, z, g, b, r}, {x, y + big, z, b, r, g}, true, m);
+        }
+    }
+    return pb;
+}
 std::vector<Record> scene_demo(unsigned tick, World& world) { return demo(tick, world, false); }
 std::vector<Record> scene_live(unsigned tick, World& world) { return demo(tick, world, true); }
 
@@ -1057,6 +1116,7 @@ const std::vector<Scene>& scenes() {
         {"decals", "posters on a wall by the depth bias, and every depth function", scene_decals},
         {"wraps", "textures beyond their sides: repeated, their edge going on, mirrored", scene_wraps},
         {"glass", "translucent triangles: replacing, added, blended by an alpha, multiplied", scene_glass},
+        {"overlays", "light maps and detail textures as a second pass: multiplied, multiplied twice, added signed", scene_overlays},
         {"sprites", "textures with alpha: 1555 and 4444, filtered, with every way to blend", scene_sprites},
         {"leaves", "textures with holes by the alpha test, in any order, with everything else among them", scene_leaves},
         {"forest", "leaves over leaves over a ground, for timing; the seed says how many and in which order", scene_forest},

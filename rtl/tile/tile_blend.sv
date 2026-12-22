@@ -11,8 +11,11 @@
 //
 //   replace    s                  add        d + (s w >> 8), at most 255
 //   multiply   d (s + 1) >> 8     alpha      d + ((s - d) w >> 8)
+//   multiply twice   d (s + 1) >> 7, at most 255
+//   add signed       d + s - 128, within 0 .. 255
 //
-// all of them a sum and one product: base + (x * by >> 8).
+// all of them a sum and one product: base + (x * by >> 8). To multiply twice, x
+// is 2 d; to add signed, x is s - 128 and `by` is 256.
 //
 // The pixels come out of the pixel pipeline, which cannot wait, in the order
 // in which they are to be drawn. From reading a colour to writing it back
@@ -61,7 +64,7 @@ module tile_blend #(
     input  logic        in_valid,
     input  logic [9:0]  in_id,                  // where in the tile
     input  logic        in_over,                // it is translucent
-    input  logic [1:0]  in_blend,
+    input  logic [2:0]  in_blend,
     input  logic [7:0]  in_alpha,
     input  logic        in_dither,
     input  logic [23:0] in_rgb,
@@ -80,12 +83,12 @@ module tile_blend #(
     output logic [15:0] rd_color
 );
     localparam int unsigned CW = $clog2(DEPTH + 1);
-    localparam logic [1:0] ADD = 2'd1, ALPHA = 2'd2, MULTIPLY = 2'd3;       // 0: replace
+    localparam logic [2:0] ADD = 3'd1, ALPHA = 3'd2, MULTIPLY = 3'd3, MULTIPLY2 = 3'd4, SIGNED = 3'd5;      // else: replace
 
     typedef struct packed {
         logic [9:0]  id;
         logic        over;
-        logic [1:0]  blend;
+        logic [2:0]  blend;
         logic [7:0]  alpha;
         logic        dither;
         logic [23:0] rgb;
@@ -150,7 +153,7 @@ module tile_blend #(
     logic [9:0]         id_6;
     logic [24:0]        there_2, there_3;       // the colour there, with its dithering flag on top
     logic [7:0]         base_4 [3], base_5 [3];
-    logic signed [8:0]  x_4 [3];
+    logic signed [9:0]  x_4 [3];
     logic [8:0]         by_4 [3];
     logic signed [10:0] share_5 [3];
     logic [24:0]        word_6;
@@ -199,7 +202,7 @@ module tile_blend #(
         for (int i = 1; i <= 6; i++) if (v[i]) busy = 1'b1;
     end
 
-    function automatic logic signed [10:0] share(input logic signed [8:0] x, input logic [8:0] by);
+    function automatic logic signed [10:0] share(input logic signed [9:0] x, input logic [8:0] by);
         /* verilator lint_off UNUSEDSIGNAL */
         logic signed [18:0] product;
         /* verilator lint_on UNUSEDSIGNAL */
@@ -207,13 +210,13 @@ module tile_blend #(
         return product[18:8];
     endfunction
 
-    // The sum. Only what is added can be above 255, and nothing is below 0.
+    // The sum, -128 .. 510: below 0 only what is added signed, and there bit 8 is set too.
     function automatic logic [7:0] total(input logic [7:0] base, input logic signed [10:0] part);
         /* verilator lint_off UNUSEDSIGNAL */
         logic signed [10:0] sum;
         /* verilator lint_on UNUSEDSIGNAL */
         sum = $signed({3'b000, base}) + part;
-        return sum[8] ? 8'd255 : sum[7:0];
+        return sum[10] ? 8'd0 : sum[8] ? 8'd255 : sum[7:0];
     endfunction
 
     function automatic logic holds(input logic [1:0] func, input logic nearer, input logic same);
@@ -253,13 +256,15 @@ module tile_blend #(
             s = p[3].rgb[8*c +: 8];
             d = there_3[8*c +: 8];
             base_4[c] <= s;
-            x_4[c]    <= 9'sd0;
+            x_4[c]    <= 10'sd0;
             by_4[c]   <= weight_3;
             if (p[3].over) begin
                 unique case (p[3].blend)
-                    ADD:      begin base_4[c] <= d;    x_4[c] <= $signed({1'b0, s}); end
-                    ALPHA:    begin base_4[c] <= d;    x_4[c] <= $signed({1'b0, s}) - $signed({1'b0, d}); end
-                    MULTIPLY: begin base_4[c] <= 8'd0; x_4[c] <= $signed({1'b0, d}); by_4[c] <= 9'(s) + 9'd1; end
+                    ADD:       begin base_4[c] <= d;    x_4[c] <= $signed({2'b00, s}); end
+                    ALPHA:     begin base_4[c] <= d;    x_4[c] <= $signed({2'b00, s}) - $signed({2'b00, d}); end
+                    MULTIPLY:  begin base_4[c] <= 8'd0; x_4[c] <= $signed({2'b00, d});      by_4[c] <= 9'(s) + 9'd1; end
+                    MULTIPLY2: begin base_4[c] <= 8'd0; x_4[c] <= $signed({1'b0, d, 1'b0}); by_4[c] <= 9'(s) + 9'd1; end
+                    SIGNED:    begin base_4[c] <= d;    x_4[c] <= $signed({{3{!s[7]}}, s[6:0]}); by_4[c] <= 9'd256; end
                     default: ;
                 endcase
             end

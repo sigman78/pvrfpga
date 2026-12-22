@@ -765,23 +765,27 @@ void test_modes() {
 void test_glass() {
     // 1. Within a step of the exact value, never beyond 0 .. 255, and exact at both ends of the alpha.
     double worst = 0;
-    for (int blend = 0; blend < 4; blend++)
+    for (int blend = 0; blend < 6; blend++)
         for (int alpha : {0, 1, 63, 127, 128, 200, 254, 255})
             for (int s = 0; s < 256; s++)
                 for (int d = 0; d < 256; d++) {
                     double a = alpha / 255.0, want = blend == BLEND_ADD ? std::min(d + s * a, 255.0) : blend == BLEND_ALPHA ? d + (s - d) * a
-                                                    : blend == BLEND_MULTIPLY ? d * s / 255.0 : s;
+                                                    : blend == BLEND_MULTIPLY ? d * s / 255.0 : blend == BLEND_MULTIPLY2 ? std::min(2 * d * s / 255.0, 255.0)
+                                                    : blend == BLEND_SIGNED ? std::clamp(d + s - 127.5, 0.0, 255.0) : s;
                     Rgb c = over(blend, alpha, {s, d, s}, {d, s, d});
                     CHECK(c.r == c.b && c.r >= 0 && c.r <= 255 && std::abs(c.r - want) < 2, "blend %d, alpha %d, %d over %d: %d, exactly %.2f", blend, alpha, s, d, c.r, want);
                     worst = std::max(worst, std::abs(c.r - want));
                     // And to the bit: the specification's words (docs/gpu-spec.md, OUT-5), in whole and rounded down.
                     double w = (alpha + (alpha >= 128)) / 256.0;
                     int exact = blend == BLEND_ADD ? int(std::min(d + std::floor(s * w), 255.0)) : blend == BLEND_ALPHA ? int(std::floor(d + (s - d) * w))
-                                : blend == BLEND_MULTIPLY ? int(std::floor(d * (s + 1) / 256.0)) : s;
+                                : blend == BLEND_MULTIPLY ? int(std::floor(d * (s + 1) / 256.0)) : blend == BLEND_MULTIPLY2 ? int(std::min(std::floor(d * (s + 1) / 128.0), 255.0))
+                                : blend == BLEND_SIGNED ? std::max(0, std::min(255, d + s - 128)) : s;
                     CHECK(c.r == exact, "blend %d, alpha %d, %d over %d: %d, by the specification %d", blend, alpha, s, d, c.r, exact);
                     if (blend == BLEND_ALPHA && (alpha == 0 || alpha == 255)) CHECK(c.r == (alpha ? s : d), "alpha %d, %d over %d: %d", alpha, s, d, c.r);
                     if (blend == BLEND_ADD && alpha == 0) CHECK(c.r == d, "nothing of %d added to %d: %d", s, d, c.r);
                     if (blend == BLEND_MULTIPLY && s == 255) CHECK(c.r == d, "%d times white: %d", d, c.r);
+                    if ((blend == BLEND_MULTIPLY2 && s == 127) || (blend == BLEND_SIGNED && s == 128)) CHECK(c.r == d, "blend %d, what changes nothing over %d: %d", blend, d, c.r);
+                    if (blend >= BLEND_MULTIPLY2 && s == 128) CHECK(c.r - d <= 1 && c.r >= d, "blend %d, the fog's grey over %d: %d", blend, d, c.r);
                 }
 
     // 2. The order. Red and then blue at half over black is not blue and then red; what is opaque and farther, given
@@ -842,13 +846,35 @@ void test_glass() {
     // An opaque entry behind a translucent one is passed over: the image without it.
     bad.entries.push_back(0), bad.offset[TILES]++;
     CHECK((glass.entries.back() & ENTRY_TRANSLUCENT) && image == render_indexed(bad, world), "an opaque entry behind a translucent one");
-    for (int blend : {-1, 4}) {
+    for (int blend : {-1, 6, 7}) {
         bad = glass, bad.materials[0].blend = blend;
         CHECK(!bad.fits(), "blend %d fits", blend);
     }
     for (int alpha : {-1, 256}) {
         bad = glass, bad.materials[0].alpha = alpha;
         CHECK(!bad.fits(), "alpha %d fits", alpha);
+    }
+
+    // 4. "overlays": each of the two functions is needed, and is not another one; the fog on them too.
+    World w2;
+    SourceLog log2;
+    log_sources(&log2);
+    auto pb2 = find_scene("overlays")->make(1, w2);
+    log_sources(nullptr);
+    IndexedFrame overlays = build_indexed(pb2, log2);
+    CHECK(overlays.fits(), "overlays does not fit a frame");
+    Frame with = render_indexed(IndexedFrame::unpack(overlays.pack()), w2);
+    CHECK(with == render_indexed(overlays, w2), "overlays, packed and unpacked");
+    auto changed = [&](auto&& change) {
+        IndexedFrame f = overlays;
+        for (IndexedMaterial& m : f.materials) change(m);
+        return render_indexed(f, w2);
+    };
+    for (int blend : {BLEND_MULTIPLY2, BLEND_SIGNED}) {
+        for (int other = 0; other < 6; other++)
+            if (other != blend) CHECK(with != changed([&](IndexedMaterial& m) { if (m.blend == blend) m.blend = other; }), "blend %d for %d changes nothing", other, blend);
+        CHECK(with != changed([&](IndexedMaterial& m) { if (m.blend == blend) m.fog = false; }), "fog with blend %d changes nothing", blend);
+        CHECK(with == changed([&](IndexedMaterial& m) { if (m.blend == blend && !m.alpha_ref) m.alpha = 77; }), "the alpha changes something with blend %d", blend);
     }
     std::printf("translucent: the blender within %.2f of exact; the order; glass: %llu fragments, %llu quads, %.1f of 1024 pixels a tile\n", worst,
                 (unsigned long long)st.passes.shade.fragments, (unsigned long long)st.passes.hsr.quads_over, st.passes.shade.fragments / 300.0);
@@ -964,7 +990,7 @@ void test_alpha_test() {
                 const Place& p = places[rng() % 3];
                 Material m;
                 m.texture = rng() % 4, m.tex = holes, m.filter = rng() % 2;
-                m.blend = int(rng() % 4), m.alpha = rng() % 3 ? 255 : int(rng() % 256);
+                m.blend = int(rng() % 6), m.alpha = rng() % 3 ? 255 : int(rng() % 256);
                 m.alpha_ref = !any_cut_out || rng() % 2 ? 0 : 1 + int(rng() % 255);
                 m.depth_func = rng() % 3 ? int(rng() % 4) : DEPTH_LESS, m.depth_write = rng() % 4 && !(m.depth_func == DEPTH_ALWAYS && m.alpha_ref);
                 m.clip_w = 32 * (tile % TILES_X) + 32, m.clip_h = 32 * (tile / TILES_X) + 32;
@@ -1015,7 +1041,7 @@ void test_alpha_test() {
     // 2. The reference, to the unit: a pixel of alpha a is there if a >= ref, and leaves nothing, not even a depth, if not.
     for (int ref : {0, 1, 2, 127, 128, 254, 255})
         for (int alpha : {0, 1, 2, 126, 127, 128, 253, 254, 255})
-            for (int blend = 0; blend < 4; blend++) {
+            for (int blend = 0; blend < 6; blend++) {
                 World w;
                 w.background = 0;
                 SourceLog log;

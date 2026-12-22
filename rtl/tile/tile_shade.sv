@@ -96,14 +96,14 @@ module tile_shade #(
     input  logic [31:0]          pos_q,
     input  logic [95:0]          att_q,
     output logic [7:0]           look_raddr,
-    input  logic [87:0]          look_q,
+    input  logic [88:0]          look_q,
 
     // To the pixel pipeline.
     output logic                 px_valid,
     input  logic                 px_ready,
     output logic [9:0]           px_id,
     output logic                 px_over,       // translucent
-    output logic [1:0]           px_blend,      //   how it goes over what is there: 0 for an opaque one
+    output logic [2:0]           px_blend,      //   how it goes over what is there: 0 for an opaque one
     output logic [7:0]           px_alpha,      //   its material's; the texel's comes to it
     output logic [7:0]           px_alpha_ref,  //   for the test at the end (rtl/tile/tile_blend.sv): the reference,
     output logic [1:0]           px_func,       //   the depth function,
@@ -299,7 +299,7 @@ module tile_shade #(
     // P, and the queue.
     typedef struct packed {
         logic [11:0]     id;
-        logic [1:0]      blend;
+        logic [2:0]      blend;
         logic [7:0]      alpha, alpha_ref;
         logic [1:0]      func;
         logic            no_write;
@@ -483,7 +483,7 @@ module tile_shade #(
             p_valid <= v_valid;
             p.id    <= v_id;
             p.depth <= v_depth;
-            p.blend <= v_id[10] ? v_modes[65:64] : 2'd0;
+            p.blend <= v_id[10] ? {v_modes[69], v_modes[65:64]} : 3'd0;
             p.alpha <= v_modes[79:72];
             p.alpha_ref <= v_modes[87:80];
             p.func      <= v_modes[67:66];

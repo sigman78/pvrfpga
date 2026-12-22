@@ -56,8 +56,8 @@ module tile_load #(
     output logic [21:0]          mat_q,      // [1:0] the depth function (rtl/tile/tile_hsr.sv), [2] no depth write,
                                              // [4:3] culling, [20:5] the depth bias, signed, [21] an alpha test
     input  logic [7:0]           look_raddr,
-    output logic [87:0]          look_q,     // a material's first four words, the first lowest, 6 bits of the fifth, and of
-                                             // the seventh [71:70] the blend function, [79:72] the alpha,
+    output logic [88:0]          look_q,     // a material's first four words, the first lowest, 6 bits of the fifth, and of
+                                             // the seventh [88] and [71:70] the blend function, [79:72] the alpha,
                                              // [87:80] the alpha test's reference
     input  logic [8:0]           off_raddr,  // 0 .. 300
     output logic [15:0]          off_q,
@@ -79,7 +79,7 @@ module tile_load #(
     logic [AW-1:0] part_base;                // where the part to come starts
     logic [16:0]   len, asked, got;          // of the run: words in all, asked for, there
     logic [15:0]   item;                     // which vertex, triangle, ... the word belongs to
-    logic [9:0]    w6;                       // [1:0] and [15:8] of the seventh
+    logic [10:0]   w6;                       // [1:0], [15:8] and [2] of the seventh
     logic [2:0]    sub;                      // which of its words
     logic [15:0]   w0, w1, w2, w3, w4, w5;     // its words so far
 
@@ -125,7 +125,7 @@ module tile_load #(
     logic [43:0] tri_m, tri2_m;
     logic [31:0] att_pos_m;
     logic [21:0] mat_m;
-    logic [87:0] look_m;
+    logic [88:0] look_m;
     logic [12:0] list_m;
 
     ram_sync #(.WIDTH(44), .DEPTH(4096)) u_pos (
@@ -154,8 +154,8 @@ module tile_load #(
         .clk, .wr_en(mat_we), .wr_addr(item[7:0]), .wr_data({|rsp_rdata[7:0], w5, w0[11:10], w0[7], w0[12], w0[6]}),
         .rd_en(1'b1), .rd_addr(mat_raddr), .rd_data(mat_m)
     );
-    ram_sync #(.WIDTH(88), .DEPTH(256)) u_look (
-        .clk, .wr_en(look_we), .wr_addr(item[7:0]), .wr_data({rsp_rdata[7:0], w6, w4[5:0], w3, w2, w1, w0}),
+    ram_sync #(.WIDTH(89), .DEPTH(256)) u_look (
+        .clk, .wr_en(look_we), .wr_addr(item[7:0]), .wr_data({w6[10], rsp_rdata[7:0], w6[9:0], w4[5:0], w3, w2, w1, w0}),
         .rd_en(1'b1), .rd_addr(look_raddr), .rd_data(look_m)
     );
     ram_sync #(.WIDTH(16), .DEPTH(512)) u_off (
@@ -223,7 +223,7 @@ module tile_load #(
                     if (sub == 3'd3) w3 <= rsp_rdata;
                     if (sub == 3'd4) w4 <= rsp_rdata;
                     if (sub == 3'd5) w5 <= rsp_rdata;
-                    if (sub == 3'd6) w6 <= {rsp_rdata[15:8], rsp_rdata[1:0]};
+                    if (sub == 3'd6) w6 <= {rsp_rdata[2], rsp_rdata[15:8], rsp_rdata[1:0]};
                     if (sub == sub_last) begin
                         sub  <= 3'd0;
                         item <= item + 16'd1;

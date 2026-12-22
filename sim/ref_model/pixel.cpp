@@ -37,6 +37,8 @@ Rgb over(int blend, int alpha, Rgb s, Rgb d) {
             case BLEND_ADD: return std::min(there + (from * w >> 8), 255);
             case BLEND_ALPHA: return there + ((from - there) * w >> 8);
             case BLEND_MULTIPLY: return there * (from + 1) >> 8;
+            case BLEND_MULTIPLY2: return std::min(there * (from + 1) >> 7, 255);
+            case BLEND_SIGNED: return std::clamp(there + from - 128, 0, 255);
             default: return from;
         }
     };

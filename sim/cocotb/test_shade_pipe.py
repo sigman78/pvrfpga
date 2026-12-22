@@ -209,6 +209,28 @@ async def fading_to_black_and_to_white(dut):
         compare(group, await run_group(dut, k, group, random.Random(k), 0.0, fog_colour=0x5A3C))
 
 
+@cocotb.test()
+async def fading_to_grey(dut):
+    """What is multiplied twice or added signed fades to the grey 128, by the fog's formula (docs/gpu-spec.md, OUT-1)."""
+    await start(dut, 5, 0.0)
+    rng = random.Random(11)
+    k, group, want = 4, [], []
+    table = fog_table(k)
+    for _ in range(3000):
+        own, depth = [rng.choice([0, 127, 128, 255, rng.randrange(256)]) for _ in range(3)], rng.randrange(65536)
+        group.append(dict(mode=1 << 9, nu=3, nv=3, levels=0, base=0, x=0, y=0, depth=depth, r=own[0], g=own[1], b=own[2], q=1 << 28, s=0, t=0,
+                          address=0, fade=3))
+        here, after = table[depth >> 10], table[min((depth >> 10) + 1, 63)]
+        amount = here + ((after - here) * (depth >> 2 & 0xFF) >> 8)
+        amount += amount >> 7
+        out = [c + ((128 - c) * amount >> 8) for c in own]
+        want.append(out[0] << 16 | out[1] << 8 | out[2])
+    before = []
+    await run_group(dut, k, group, rng, 0.0, fog_colour=0x5A3C, before=before)
+    wrong = [n for n, (rgb, _) in enumerate(before) if rgb != want[n]]
+    assert not wrong, f"{len(wrong)} pixels, the first {before[wrong[0]][0]:#08x}, not {want[wrong[0]]:#08x}: {group[wrong[0]]}"
+
+
 def channels(form, word):
     """A texel's alpha, red, green, blue in 8 bits (docs/gpu-spec.md, TEX-2)."""
     if form == 1:

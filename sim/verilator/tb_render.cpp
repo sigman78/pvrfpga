@@ -199,6 +199,16 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
         }
     }
 
+    // "overlays" has blend functions on its opaque materials too, which must mean nothing there, not for the fog either.
+    if (name == "overlays") {
+        IndexedFrame& f = indexed.frame;
+        std::vector<bool> over_it(f.materials.size());
+        for (uint16_t e : f.entries)
+            if (e & ENTRY_TRANSLUCENT) over_it[f.triangles[e & 0xFFF].material] = true;
+        for (size_t i = 0; i < f.materials.size(); i++)
+            if (!over_it[i]) f.materials[i].blend = 1 + int(i % 5);
+    }
+
     // "leaves" has a reference on its opaque materials too, which must mean nothing there. (No scene can ask for that.)
     if (name == "leaves") {
         IndexedFrame& f = indexed.frame;

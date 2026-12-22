@@ -93,7 +93,7 @@ module shade_pipe #(
     input  logic                 in_trilinear,        // trilinear: a blend of two MIP levels
     input  logic                 in_trilinear_only,   // in_trilinear says it all: texture, levels and the rest are in it
     input  logic                 in_fog,
-    input  logic [1:0]           in_fade,       // what it fades to: 0 the fog's colour, [0] black, [1] white
+    input  logic [1:0]           in_fade,       // what it fades to: 0 the fog's colour, 1 black, 2 white, 3 the grey 128
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [AW-1:0]        in_tex_base,   // a multiple of 2**BLOCK
     /* verilator lint_on UNUSEDSIGNAL */
@@ -356,7 +356,8 @@ module shade_pipe #(
     logic [7:0]        a_37;
 
     // What the pixel in stage TEX + 1 fades to.
-    wire [23:0]        fog_wide = sa[TEX+1].fade[0] ? 24'd0 : sa[TEX+1].fade[1] ? 24'hFFFFFF : expand565(fog_color);
+    wire [23:0]        fog_wide = (sa[TEX+1].fade == 2'd3) ? 24'h808080 : (sa[TEX+1].fade == 2'd1) ? 24'd0
+                                : (sa[TEX+1].fade == 2'd2) ? 24'hFFFFFF : expand565(fog_color);
 
     // The amount of fog at the pixel's depth; none for a pixel without fog.
     rast_fog u_fog (
