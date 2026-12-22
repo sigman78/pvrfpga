@@ -1,0 +1,21 @@
+# Proof of rtl/common/leading_zeros.sv; the properties are at the end of that file.
+#   prove - for all 2**32 numbers, the count brings the first 1 to the top bit
+#   cover - no zeros at all, and the most there can be, for 0 and for 1
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+depth 2
+
+[engines]
+smtbmc yices
+
+[script]
+read_slang --top leading_zeros -D FORMAL leading_zeros.sv
+prep -top leading_zeros
+
+[files]
+rtl/common/leading_zeros.sv

@@ -182,7 +182,8 @@ def test_rast_persp():
     build_dir = ROOT / "build" / "cocotb" / "rast_persp"
     runner = get_runner("verilator")
     runner.build(
-        sources=[ROOT / "rtl" / "shade" / "rast_persp.sv", ROOT / "rtl" / "shade" / "rast_recip.sv"],
+        sources=[ROOT / "rtl" / "shade" / "rast_persp.sv", ROOT / "rtl" / "shade" / "rast_recip.sv",
+                 ROOT / "rtl" / "common" / "leading_zeros.sv"],
         hdl_toplevel="rast_persp",
         build_args=["-Wall"],
         timescale=("1ns", "1ps"),

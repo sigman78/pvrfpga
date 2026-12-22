@@ -440,6 +440,7 @@ def test_core():
             *sorted((rtl / "tile").glob("*.sv")),
             *sorted((rtl / "shade").glob("*.sv")),
             rtl / "common" / "delay_line.sv",
+            rtl / "common" / "leading_zeros.sv",
             rtl / "common" / "ram_sync.sv",
             rtl / "host" / "host_uart.sv",
             rtl / "host" / "host_bridge.sv",

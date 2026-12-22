@@ -351,7 +351,7 @@ def test_shade_pipe():
     runner = get_runner("verilator")
     runner.build(
         sources=[ROOT / "sim" / "cocotb" / "tb_shade.sv", rtl / "shade" / "shade_pipe.sv", rtl / "shade" / "dither.sv", rtl / "shade" / "rast_persp.sv",
-                 rtl / "shade" / "rast_recip.sv", rtl / "shade" / "rast_fog.sv", rtl / "shade" / "rast_queue.sv",
+                 rtl / "shade" / "rast_recip.sv", rtl / "common" / "leading_zeros.sv", rtl / "shade" / "rast_fog.sv", rtl / "shade" / "rast_queue.sv",
                  rtl / "shade" / "rast_cache.sv", rtl / "shade" / "rast_texram.sv", rtl / "common" / "delay_line.sv",
                  rtl / "common" / "ram_dual_clock.sv", rtl / "common" / "promise.sv"],
         hdl_toplevel="tb_shade",

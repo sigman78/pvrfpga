@@ -73,14 +73,6 @@ module rast_persp (
 );
     localparam int unsigned DIV = 16;   // clocks the reciprocal takes
 
-    // The number of zero bits above the first 1: 31 if there is none.
-    function automatic logic [4:0] leading_zeros(input logic [31:0] x);
-        logic [4:0] n;
-        n = 5'd31;
-        for (int i = 1; i < 32; i++) if (x[i]) n = 5'(31 - i);
-        return n;
-    endfunction
-
     // A signed 32-bit number shifted left by n, bits 32..15 of it.
     /* verilator lint_off UNUSEDSIGNAL */
     function automatic logic signed [17:0] window(input logic [31:0] x, input logic [4:0] n);
@@ -91,8 +83,14 @@ module rast_persp (
     /* verilator lint_on UNUSEDSIGNAL */
 
     // Clock 1.
+    logic [4:0]  zeros;
     logic [4:0]  n_1;
     logic [31:0] s_1, t_1, q_1;
+
+    leading_zeros u_zeros (
+        .x(q),
+        .n(zeros)
+    );
 
     // Clock 2.
     /* verilator lint_off UNUSEDSIGNAL */
@@ -135,7 +133,7 @@ module rast_persp (
     logic signed [17:0] u_19, v_19;
 
     always_ff @(posedge clk) begin
-        n_1 <= leading_zeros(q);
+        n_1 <= zeros;
         s_1 <= s;
         t_1 <= t;
         q_1 <= q;
