@@ -102,7 +102,7 @@ module tile_quads #(
     logic [$clog2(SHORT+1)-1:0] coming;         // quads in the stages and in the short queue
 
     for (genvar b = 0; b < 4; b++) begin : g_bank
-        ram_sync #(.WIDTH(17), .DEPTH(256)) u_landed (
+        ram_sync #(.WIDTH(17), .DEPTH(256), .BYPASS(1'b0)) u_landed (
             .clk,
             .wr_en(land_q && {land_id_q[5], land_id_q[0]} == 2'(b)), .wr_addr({land_id_q[9:6], land_id_q[4:1]}), .wr_data(land_depth_q),
             .rd_en(1'b1), .rd_addr(q[1].addr), .rd_data(there_2[b])

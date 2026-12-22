@@ -161,7 +161,7 @@ changes nothing (within a step).
 | `shade_pipe` | the second visit, the first's colour kept, the combining: 3 multipliers. As in the sibling, where it is on the board |
 | `tile_hsr`, `tile_quads` | nothing |
 
-**Clock.** The worst of 16 seeds has 0.9 MHz to spare after step 1 (84.22 MHz, from the blender's block RAM to the dither; the middle is 89.77). The sibling lost about 2 MHz to its second visit. So place and route
+**Clock.** The worst of 16 seeds has 2.9 MHz to spare after step 1 and the blender's memories (86.26 MHz, in the hidden-surface unit; the middle is 92.12). The sibling lost about 2 MHz to its second visit. So place and route
 comes right after each of the steps 2, 4 and 5.
 
 ## The prototype
@@ -181,7 +181,8 @@ In the RTL, the model and the scenes on the branch `multitexture`, to measure wi
 ## Steps
 
 1. **The two blend functions.** Spec, model, RTL, a scene. **Built** (`hist/2026-12-22-blend-functions.md`), not on the board. After it the
-   count of leading zeros in the perspective division, a slow path of long standing (`hist/2026-12-22-leading-zeros.md`): 16 of 16 seeds.
+   count of leading zeros in the perspective division, a slow path of long standing (`hist/2026-12-22-leading-zeros.md`), and the blender's
+   memories (`hist/2026-12-22-blender-memory.md`): 16 of 16 seeds.
 2. **The cache in two ways.** The model's count, RTL, its proof and tests, the town with 12 textures as a scene, 16 seeds. **Here it
    is decided** whether both at each pixel goes on.
 3. **Specification and model** of the rest: vertices, the second material, vertex alpha. The corridor in one pass, held to the

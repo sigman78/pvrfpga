@@ -280,7 +280,7 @@ module tile_blend #(
     logic [24:0] q [2];
     for (genvar h = 0; h < 2; h++) begin : g_half
         wire mine = (half == 1'(h));            // it is the one being drawn
-        ram_sync #(.WIDTH(25), .DEPTH(1024)) u_ram (
+        ram_sync #(.WIDTH(25), .DEPTH(1024), .BYPASS(1'b0)) u_ram (
             .clk, .wr_en(v[6] && mine), .wr_addr(id_6), .wr_data(word_6),
             .rd_en(mine || rd_en), .rd_addr(mine ? p[1].id : rd_id), .rd_data(q[h])
         );
@@ -292,7 +292,7 @@ module tile_blend #(
     assign land_depth = depth_6;
 
     // The depths, of the tile being drawn only.
-    ram_sync #(.WIDTH(17), .DEPTH(1024)) u_depth (
+    ram_sync #(.WIDTH(17), .DEPTH(1024), .BYPASS(1'b0)) u_depth (
         .clk, .wr_en(depth_we_6), .wr_addr(id_6), .wr_data(depth_6),
         .rd_en(1'b1), .rd_addr(p[1].id), .rd_data(last_2)
     );
