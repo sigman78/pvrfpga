@@ -393,3 +393,12 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
   8 of 8 seeds, but the worst at 84.00 MHz, 0.67 above what is needed. The two paths to cut
   before the design grows again: the MIP word's sums (`tile_attr`, `first` to `sum`) and the
   bounding box (`tile_setup`, `y` to `yhi`).
+- 2026-12-21: Translucent triangles (`hist/2026-12-21-translucent-triangles.md`; in
+  simulation). What they cost: a clock for each pixel that passes the depth test, beside
+  Pass 2A's usual work for a triangle. Pass 2A begins the next tile only when its second walk
+  is over, so in a tile that has any the two passes overlap less. The budget of 5,600 clocks a
+  tile leaves about four layers over a whole tile after its own 1,024 pixels. Frames without
+  any are up to 0.4% slower, for the way through the blender once a tile.
+- 2026-12-21: The clock's margin is back: 8 of 8 seeds at 87.67 to 93.46 MHz with the blending
+  in (84.00 at worst before). `first` to `sum` in `tile_attr` still ends three of the eight
+  worst paths, through the reset of `sum`; that is the next one to cut.

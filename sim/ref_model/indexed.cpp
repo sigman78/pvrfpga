@@ -65,7 +65,7 @@ bool IndexedFrame::fits() const {
             return false;
     for (const IndexedMaterial& m : materials)
         if (m.lod < -32768 || m.lod > 32767 || m.tex_base >= 1u << 24 || m.depth_bias < -32768 || m.depth_bias > 32767 ||
-            m.wrap_u < WRAP_REPEAT || m.wrap_u > WRAP_MIRROR || m.wrap_v < WRAP_REPEAT || m.wrap_v > WRAP_MIRROR)
+            m.blend < BLEND_REPLACE || m.blend > BLEND_MULTIPLY || m.alpha < 0 || m.alpha > 255 || m.wrap_u < WRAP_REPEAT || m.wrap_u > WRAP_MIRROR || m.wrap_v < WRAP_REPEAT || m.wrap_v > WRAP_MIRROR)
             return false;
     return true;
 }
@@ -106,7 +106,8 @@ std::vector<uint16_t> IndexedFrame::pack() const {
         p.put(m.tex_base, 24), p.put(uint32_t(m.tex_nu), 4), p.put(uint32_t(m.tex_nv), 4);
         p.put(uint32_t(m.wrap_u) | uint32_t(m.wrap_v) << 2, 16);
         p.put(uint32_t(m.depth_bias), 16);
-        p.put(0, 32);
+        p.put(uint32_t(m.blend) | uint32_t(m.alpha) << 8, 16);
+        p.put(0, 16);
     }
     for (uint32_t o : offset) p.put(o, 16);
     for (uint16_t e : entries) p.put(e, 16);
@@ -142,7 +143,9 @@ IndexedFrame IndexedFrame::unpack(const std::vector<uint16_t>& words) {
         w = u.get(16);
         m.wrap_u = int(w & 3), m.wrap_v = int(w >> 2 & 3);
         m.depth_bias = u.get_signed(16);
-        u.get(32);
+        w = u.get(16);
+        m.blend = int(w & 3), m.alpha = int(w >> 8);
+        u.get(16);
     }
     for (uint32_t& o : f.offset) o = u.get(16);
     for (uint16_t& e : f.entries) e = uint16_t(u.get(16));
@@ -246,6 +249,7 @@ std::optional<Record> board_setup(const IndexedFrame& frame, size_t n, IndexedSt
             stats->depth_errors++;
         }
 
+    r.shade[20] = uint32_t(m.blend) | uint32_t(m.alpha) << 8;
     uint32_t mode = uint32_t(m.fog) << 20 | uint32_t(m.dither) << 21;
     if (m.texture) {
         // Q, S and T on one scale: the nearest vertex's.
@@ -339,6 +343,10 @@ IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, 
         const Material& look = s->material;
         IndexedMaterial m;
         m.fog = look.fog, m.dither = look.dither, m.depth_func = look.depth_func, m.depth_bias = look.depth_bias, m.no_write = !look.depth_write;
+        if (s->translucent) {
+            m.blend = look.blend;
+            if (m.blend == BLEND_ADD || m.blend == BLEND_ALPHA) m.alpha = look.alpha;   // the others do not use it
+        }
         if (look.texture) {
             m.texture = true, m.filter = look.filter, m.mip = look.mip, m.trilinear = look.trilinear;
             m.tex_levels = look.tex.levels, m.tex_base = look.tex.base, m.tex_nu = look.tex.nu, m.tex_nv = look.tex.nv;
@@ -385,6 +393,8 @@ IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, 
                     lists[size_t(ty * TILES_X + tx)].push_back(uint16_t(n) | (sources[n]->translucent ? ENTRY_TRANSLUCENT : 0));
     }
     for (int tile = 0; tile < TILES; tile++) {
+        // The opaque ones first.
+        std::stable_partition(lists[size_t(tile)].begin(), lists[size_t(tile)].end(), [](uint16_t e) { return !(e & ENTRY_TRANSLUCENT); });
         f.offset[size_t(tile)] = uint32_t(f.entries.size());
         f.entries.insert(f.entries.end(), lists[size_t(tile)].begin(), lists[size_t(tile)].end());
     }
@@ -464,10 +474,13 @@ std::vector<Record> board_records(const IndexedFrame& frame, Lists* lists_out, I
     }
 
     for (int tile = 0; tile < TILES; tile++) {
+        bool over = false;   // among the translucent entries
         for (uint32_t i = frame.offset[size_t(tile)]; i < frame.offset[size_t(tile) + 1] && i < frame.entries.size(); i++) {
             uint16_t e = frame.entries[i];
             size_t n = e & 0xFFF;
-            if (n >= pb.size()) continue;   // the board passes over an entry that names no triangle
+            over |= (e & ENTRY_TRANSLUCENT) != 0;
+            // The board passes over an entry that names no triangle, and an opaque one behind a translucent one.
+            if (n >= pb.size() || (over && !(e & ENTRY_TRANSLUCENT))) continue;
             s.entries++;
             if (!drawn[n]) {
                 s.entries_culled++;

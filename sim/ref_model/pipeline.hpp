@@ -61,6 +61,9 @@ struct TexCache {
 // A pixel's colour from its triangle's record and the six plane values there
 // (red, green, blue, S, T, Q), its depth and its screen position. If
 // `caches` is given, every texel address is passed to each of them.
+Rgb shade_colour(const Record& r, const uint32_t value[Record::PLANES], int depth, bool translucent, const World& world,
+                 std::vector<TexCache>* caches = nullptr);
+// An opaque triangle's, as it goes to the framebuffer.
 uint16_t shade_pixel(const Record& r, const uint32_t value[Record::PLANES], int depth, int x, int y, const World& world,
                      std::vector<TexCache>* caches = nullptr);
 
@@ -73,6 +76,13 @@ struct Binner {
     uint64_t entries = 0;         // triangle numbers appended, over all lists
 
     Lists run(const std::vector<Record>& pb);
+};
+
+// A pixel of a translucent triangle that has passed the depth test.
+struct Fragment {
+    uint16_t number;     // the triangle
+    int x, y;            // in the tile
+    uint16_t depth;
 };
 
 struct Hsr {
@@ -91,6 +101,7 @@ struct Hsr {
     uint64_t triangles = 0;       // list entries worked through
     uint64_t words_read = 0;      // memory words read from the parameter buffer
     uint64_t quads = 0;           // quads visited: one clock each
+    uint64_t quads_over = 0;      // of those, translucent triangles'
     uint64_t blocks = 0;          // blocks looked at
     uint64_t blocks_hidden = 0;   // of those, left out because the triangle could not win a pixel there
     uint64_t quads_hit = 0;       // of those, with at least one pixel inside the triangle
@@ -98,8 +109,10 @@ struct Hsr {
     uint64_t pixels_won = 0;      // of those, nearer than what was there
 
     void clear();
-    // Works one triangle into the tile at (tx, ty); returns the quads visited.
-    int triangle(const Record& r, uint16_t number, int tx, int ty);
+    // Works one triangle into the tile at (tx, ty); returns the quads visited. A translucent one is tested
+    // against `depth` (and changes it, if it writes depth) as any other, but leaves tags and `shown` alone: the
+    // pixels it wins go to the end of `fragments`, in the order of the walk.
+    int triangle(const Record& r, uint16_t number, int tx, int ty, std::vector<Fragment>* fragments = nullptr);
 
     uint16_t depth_at(int x, int y) const { return shown[bank(x, y)][index(x, y)]; }
     uint16_t tag_at(int x, int y) const { return tag[bank(x, y)][index(x, y)]; }
@@ -136,10 +149,15 @@ struct Shade {
     // Returns the number of triangles that are visible.
     std::vector<TexCache> caches;             // the texture caches tried side by side
     uint64_t textured_pixels = 0;
+    uint64_t fragments = 0;                   // translucent pixels drawn
 
     Shade();
-    int tile(const std::vector<Record>& pb, const Hsr& hsr, int tx, int ty, const World& world,
-             std::vector<uint16_t>& frame);
+    // Then come the translucent `fragments`, one after the other, over the
+    // tile's colours, which have 8 bits a channel until the tile is whole: only
+    // then are they dithered (if the triangle that wrote the pixel last asks
+    // for it) and cut to 16 bits.
+    int tile(const std::vector<Record>& pb, const Hsr& hsr, const std::vector<Fragment>& fragments, int tx, int ty,
+             const World& world, std::vector<uint16_t>& frame);
 };
 
 inline constexpr int SHADE_FETCH_CLOCKS = 2 * SHADE_FIELDS;
@@ -172,8 +190,8 @@ inline constexpr int CLEAR_CLOCKS = 256;
 inline constexpr int FETCH_CLOCKS = 2 * HSR_FIELDS;
 inline constexpr int SETUP_CLOCKS = 4;
 
-// The whole frame through the passes. Translucent lists are made but not
-// drawn yet.
+// The whole frame through the passes: in each tile its opaque triangles, then
+// its translucent ones in the order they were given.
 // With `lists`, those are used and the binner is not run (indexed.hpp: the PC's lists).
 Frame render(const std::vector<Record>& pb, const World& world, Stats* stats = nullptr, const Lists* lists = nullptr);
 // One of world.before's passes by itself: the triangles through the passes, into the texture in world.mem.

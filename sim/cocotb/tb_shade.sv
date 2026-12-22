@@ -1,5 +1,7 @@
 // Test bench for rtl/shade/shade_pipe.sv: the pipeline with its texture
-// cache, as they stand in Pass 2B. The cache's memory side is the test's.
+// cache, as they stand in Pass 2B, and the dithering that in the renderer comes
+// after the tile (rtl/shade/dither.sv): the recorded cases are of 16-bit
+// colours. The cache's memory side is the test's.
 module tb_shade #(
     parameter int unsigned AW   = 24,
     parameter int unsigned IW   = 12,
@@ -33,9 +35,11 @@ module tb_shade #(
     input  logic [3:0]      in_tex_nv,
     input  logic            in_tex_levels,
     input  logic [3:0]      in_wrap,
+    input  logic [1:0]      in_fade,
     output logic            out_valid,
     output logic [IW-1:0]   out_id,
     output logic [15:0]     out_color,
+    output logic [23:0]     out_rgb,        // a clock before out_color, for a pixel in the clock before
     output logic            busy,
     output logic [31:0]     fetches,
     output logic            req_valid,
@@ -52,7 +56,19 @@ module tb_shade #(
     logic [3:0][BLOCK-3:0]    lk_word;
     logic [3:0][15:0]         lk_data;
 
-    shade_pipe #(.AW(AW), .IW(IW), .BLOCK(BLOCK)) u_pipe (.in_trilinear_only(1'b0), .*);
+    // What dithering needs goes along in the pixel's number.
+    logic          pipe_valid;
+    logic [IW+4:0] pipe_id;
+
+    shade_pipe #(.AW(AW), .IW(IW + 5), .BLOCK(BLOCK)) u_pipe (
+        .in_trilinear_only(1'b0), .in_id({in_dither, in_y, in_x, in_id}), .out_valid(pipe_valid), .out_id(pipe_id), .*);
+
+    dither u_dither (.clk, .en(1'b1), .rgb(out_rgb), .x(pipe_id[IW +: 2]), .y(pipe_id[IW + 2 +: 2]), .on(pipe_id[IW + 4]),
+                     .color(out_color));
+    always_ff @(posedge clk) begin
+        out_valid <= pipe_valid && !rst;
+        out_id    <= pipe_id[IW-1:0];
+    end
 
     /* verilator lint_off PINCONNECTEMPTY */
     rast_cache #(.AW(AW), .BLOCK(BLOCK), .SETS(SETS)) u_cache (

@@ -1,10 +1,10 @@
 // Pass 2B's pixel pipeline: a pixel's colour from what its triangle says
 // about it.
 //
-// What comes out is defined by sim/ref_model/pipeline.cpp, shade_pixel(),
+// What comes out is defined by sim/ref_model/pipeline.cpp, shade_colour(),
 // and that is the Voodoo-class project's arithmetic (sim/ref_model/pixel.hpp).
 // So is this: the stages below are that project's rast_engine.sv from the
-// division to the 16-bit colour, with its units as they are (rast_persp,
+// division to the fog, with its units as they are (rast_persp,
 // rast_fog, rast_queue, and rast_cache beside this module). What is different
 // here:
 //
@@ -15,6 +15,8 @@
 //     goes to its position in the tile (`id`, passed through).
 //   - A colour channel comes in with ten bits, signed, and is clamped to 0..255
 //     here (format.hpp, Record::channel).
+//   - The colour comes out with its 8 bits a channel. Dithering and the 16
+//     bits come after blending (rtl/tile/tile_blend.sv, rtl/shade/dither.sv).
 //   - Nothing waits at the end: who takes the pixels always can. So the
 //     count of pixels on their way only guards the queue.
 //
@@ -40,9 +42,7 @@
 //   37      times the pixel's own colour
 //   38      how far it is from the fog's colour; the amount of fog at its depth
 //   39      the two multiplied
-//   40      the colour moved that much towards the fog's
-//   41      the dithering pattern's number added
-//   42      truncated to 16 bits: out
+//   40      the colour moved that much towards the fog's: out
 //
 // (The sibling has one stage for each of the pairs here, and is done at 38:
 // at 100 MHz a difference, its multiplication and the addition after it do
@@ -76,8 +76,6 @@ module shade_pipe #(
     input  logic                 in_valid,
     output logic                 in_ready,
     input  logic [IW-1:0]        in_id,
-    input  logic [1:0]           in_x,          // the lowest bits of its screen position, for dithering
-    input  logic [1:0]           in_y,
     input  logic [15:0]          in_depth,
     input  logic [2:0][9:0]      in_rgb,        // blue, green, red (red highest); signed
     input  logic [31:0]          in_s,
@@ -90,7 +88,7 @@ module shade_pipe #(
     input  logic                 in_trilinear,        // trilinear: a blend of two MIP levels
     input  logic                 in_trilinear_only,   // in_trilinear says it all: texture, levels and the rest are in it
     input  logic                 in_fog,
-    input  logic                 in_dither,
+    input  logic [1:0]           in_fade,       // what it fades to: 0 the fog's colour, [0] black, [1] white
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [AW-1:0]        in_tex_base,   // a multiple of 2**BLOCK
     /* verilator lint_on UNUSEDSIGNAL */
@@ -102,7 +100,7 @@ module shade_pipe #(
 
     output logic                 out_valid,
     output logic [IW-1:0]        out_id,
-    output logic [15:0]          out_color,
+    output logic [23:0]          out_rgb,       // red highest
     output logic                 busy,          // pixels are on their way
 
     // To the texture cache (rast_cache.sv).
@@ -139,15 +137,6 @@ module shade_pipe #(
         return ch[9] ? 8'd0 : ch[8] ? 8'd255 : ch[7:0];
     endfunction
 
-    function automatic logic [3:0] bayer(input logic [1:0] row, input logic [1:0] col);
-        unique case ({row, col})
-            4'h0: return 4'd0;   4'h1: return 4'd8;   4'h2: return 4'd2;   4'h3: return 4'd10;
-            4'h4: return 4'd12;  4'h5: return 4'd4;   4'h6: return 4'd14;  4'h7: return 4'd6;
-            4'h8: return 4'd3;   4'h9: return 4'd11;  4'hA: return 4'd1;   4'hB: return 4'd9;
-            4'hC: return 4'd15;  4'hD: return 4'd7;   4'hE: return 4'd13;  4'hF: return 4'd5;
-        endcase
-    endfunction
-
     // ---- the texture coordinates ------------------------------------------------
     localparam int unsigned DIV = 20;
 
@@ -170,10 +159,6 @@ module shade_pipe #(
     );
 
     // ---- small sums (the sibling's) ---------------------------------------------
-    function automatic logic [7:0] dither_add(input logic [7:0] ch, input logic [2:0] less, input logic [2:0] little);
-        return ch - {5'd0, less} + {5'd0, little};
-    endfunction
-
     function automatic logic [23:0] expand565(input logic [15:0] c);
         return {c[15:11], c[15:13], c[10:5], c[10:9], c[4:0], c[4:2]};
     endfunction
@@ -235,15 +220,14 @@ module shade_pipe #(
     localparam int unsigned MIX = HIT + 5;    // 34: has the texture's colour, from one level
     localparam int unsigned TEX = MIX + 2;    // 36: has it from both
     localparam int unsigned FOG = TEX + 2;    // 38: has the amount of fog
-    localparam int unsigned OUT = FOG + 4;    // 42: the 16-bit colour
+    localparam int unsigned OUT = FOG + 2;    // 40: is in the fog
 
     // What goes with the pixel all the way, as one word.
     typedef struct packed {
         logic [15:0]    z;        // depth, for the fog
         logic [IW-1:0]  id;
         logic [23:0]    c;        // its own colour: red, green, blue
-        logic [2:0]     t;        // half the dithering pattern's number here
-        logic           dither;
+        logic [1:0]     fade;
         logic           h;        // with two levels: it is here for the first time
         logic           trilinear;      // it is of two levels
         logic           texture;
@@ -256,7 +240,7 @@ module shade_pipe #(
 
     along_t along_in, along_21;
     assign along_in = '{z: in_depth, id: in_id, c: {clamp8(in_rgb[2]), clamp8(in_rgb[1]), clamp8(in_rgb[0])},
-                        t: 3'(bayer(in_y, in_x) >> 1), dither: in_dither, h: trilinear && !again, trilinear: trilinear,
+                        fade: in_fade, h: trilinear && !again, trilinear: trilinear,
                         texture: in_texture, filter: in_filter, fog: in_fog, base: in_tex_base[AW-1:BLOCK],
                         nu: in_tex_nu, nv: in_tex_nv};
 
@@ -354,12 +338,9 @@ module shade_pipe #(
     logic [23:0]       c_36;
     logic signed [10:0] share_36 [3];   // the step's share, in whole parts
     logic [23:0]       c_37f;           // in the fog
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic [23:0]       c_37;
-    /* verilator lint_on UNUSEDSIGNAL */
-    logic [15:0]       c_38;
 
-    wire [23:0]        fog_wide = expand565(fog_color);
+    // What the pixel in stage TEX + 1 fades to.
+    wire [23:0]        fog_wide = sa[TEX+1].fade[0] ? 24'd0 : sa[TEX+1].fade[1] ? 24'hFFFFFF : expand565(fog_color);
 
     // The amount of fog at the pixel's depth; none for a pixel without fog.
     rast_fog u_fog (
@@ -546,17 +527,11 @@ module shade_pipe #(
             share_36[ch]     <= share_of(step_35[ch], weight_35);
             c_37f[8*ch +: 8] <= fog_blend(c_36[8*ch +: 8], share_36[ch]);
         end
-
-        // 38, 39
-        c_37 <= {dither_add(c_37f[23:16], sa[FOG+2].dither ? c_37f[23:21] : 3'd0,         sa[FOG+2].dither ? sa[FOG+2].t : 3'd0),
-                 dither_add(c_37f[15:8],  sa[FOG+2].dither ? {1'b0, c_37f[15:14]} : 3'd0, sa[FOG+2].dither ? {1'b0, sa[FOG+2].t[2:1]} : 3'd0),
-                 dither_add(c_37f[7:0],   sa[FOG+2].dither ? c_37f[7:5] : 3'd0,           sa[FOG+2].dither ? sa[FOG+2].t : 3'd0)};
-        c_38 <= {c_37[23:19], c_37[15:10], c_37[7:3]};
     end
 
     assign out_valid = sv[OUT];
     assign out_id    = sa[OUT].id;
-    assign out_color = c_38;
+    assign out_rgb   = c_37f;
 
     always_ff @(posedge clk) begin
         if (rst) begin

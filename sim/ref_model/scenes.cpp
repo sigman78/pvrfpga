@@ -231,6 +231,91 @@ std::vector<Record> scene_wraps(unsigned, World& world) {
     return pb;
 }
 
+// Translucent triangles (OUT-3 to OUT-6). Over a wall of coloured bands: a row of panels for each way to go over
+// it, the alpha growing to the right. Below, panes standing in front of, in and behind opaque boxes, given before
+// them as well as after. Then heaps of triangles of a few pixels on the same pixels, which come to the blender
+// one right behind the other; one tile under twenty layers; one where sixty hidden triangles come before the one
+// that is seen, so that the tile's own pixels are long done when it is found; and at the bottom everything at random.
+std::vector<Record> scene_glass(unsigned seed, World& world) {
+    Rng rng(seed);
+    world.fog_colour = rgb565(120, 140, 170);
+    for (int i = 0; i < 64; i++) world.fog[size_t(i)] = uint8_t(std::min(255, i * 5));
+    Texture brick = add_texture(world, 5, 5, true, [](int u, int v) {
+        return v % 8 == 0 || (u + (v / 8 % 2) * 8) % 16 == 0 ? rgb565(220, 220, 210) : rgb565(170 + u, 90, 60 + v);
+    });
+    std::vector<Record> pb;
+    auto panel = [&](double x0, double y0, double w, double h, double z, int r, int g, int b, bool translucent, const Material& m = {}) {
+        Vertex a{x0, y0, z, double(r), double(g), double(b)}, c = a, d = a, e = a;
+        c.x += w, d.x += w, d.y += h, e.y += h;
+        a.u = a.v = c.v = e.u = 0, c.u = d.u = w / 2, d.v = e.v = h / 2;
+        submit(pb, a, c, d, translucent, m);
+        submit(pb, a, d, e, translucent, m);
+    };
+    auto way = [](int blend, int alpha = 255, bool write = false) {
+        Material m;
+        m.blend = blend, m.alpha = alpha, m.depth_write = write;
+        return m;
+    };
+    // The wall, and the panels.
+    for (int i = 0; i < 20; i++) panel(32 * i, 0, 32, 210, 0.7, 255 * (i % 4) / 3, 255 * (i / 4 % 4) / 3, 60 + 40 * (i % 5), false);
+    for (int row = 0; row < 4; row++)
+        for (int n = 0; n < 9; n++) panel(10 + 70 * n, 8 + 50 * row, 60, 42, 0.5, 200, 120 + 15 * n, 60, true, way(row, row == 3 ? 255 : 255 * n / 8));
+
+    // Panes and boxes, by turns.
+    for (int n = 0; n < 6; n++) {
+        double x = 10 + 104 * n;
+        Material textured = way(1 + n % 3, 170);
+        textured.texture = true, textured.tex = brick, textured.fog = n >= 3;
+        panel(x, 220, 90, 60, 0.3 + 0.1 * n, 255, 255, 255, true, textured);           // before the box is given
+        panel(x + 20, 230, 50, 70, 0.55, 60, 200, 90, false);
+        panel(x + 40, 215, 50, 70, 0.5, 90, 90, 250, true, way(BLEND_ALPHA, 128, n % 2));   // may write depth
+        panel(x + 30, 240, 60, 50, 0.52, 250, 90, 60, true, way(BLEND_ALPHA, 128));    // behind that
+    }
+
+    // Heaps: triangles that cover from one pixel to a few, all on the same ones.
+    for (int heap = 0; heap < 30; heap++) {
+        double x = 20.5 + 20 * heap, y = 310.5 + 7 * (heap % 3), big = 0.7 + heap % 5;
+        int same = heap % 4;
+        for (int n = 0; n < 16; n++) {
+            Material m = way(heap < 15 ? 1 + n % 3 : same, 40 + 13 * n, n % 4 == 0);
+            m.dither = n % 3 == 0;
+            double z = 0.4 - (m.depth_write ? 0.001 * n : 0.05);
+            double r = rng() % 256, g = rng() % 256, b = rng() % 256;
+            submit(pb, {x - big, y - big, z, r, g, b}, {x + big, y - big, z, g, b, r}, {x, y + big, z, b, r, g}, true, m);
+        }
+    }
+
+    // Twenty layers over one tile, the second of a row.
+    for (int n = 0; n < 20; n++) panel(32, 352, 32, 32, 0.3, 40 + 10 * n, 255 - 10 * n, 90, true, way(n % 5 == 4 ? BLEND_ADD : BLEND_ALPHA, 30 + 5 * n));
+
+    // Sixty behind an opaque panel, then one in front of it.
+    panel(0, 416, 32, 32, 0.2, 70, 90, 110, false);
+    for (int n = 0; n < 60; n++) {
+        double x = 3 + n % 10 * 2.5, y = 420 + n / 10 * 4;
+        submit(pb, {x, y, 0.5, 255, 0, 0}, {x + 3, y, 0.5, 255, 0, 0}, {x, y + 4, 0.5, 255, 0, 0}, true, way(BLEND_ALPHA, 128));
+    }
+    panel(4, 420, 24, 24, 0.1, 250, 240, 90, true, way(BLEND_ALPHA, 128));
+
+    // Everything at random: every mode an opaque triangle has, in translucent ones. (A frame has 256 materials.)
+    std::vector<Material> looks;
+    for (int n = 0; n < 90; n++) {
+        Material m = way(int(rng() % 4), int(rng() % 256), rng() % 3 == 0);
+        m.depth_func = int(rng() % 4), m.fog = rng() % 2, m.dither = rng() % 2;
+        if (rng() % 2) m.texture = true, m.tex = brick, m.filter = rng() % 4 != 0, m.trilinear = rng() % 2;
+        looks.push_back(m);
+    }
+    for (int n = 0; n < 260; n++) {
+        double x = uniform(rng, 80, SCREEN_W), y = uniform(rng, 350, SCREEN_H), big = uniform(rng, 4, 70), z = 0.3 + 0.1 * int(rng() % 4);
+        size_t look = rng() % 90;
+        bool translucent = look >= 30;
+        const Material& m = looks[look];
+        double r = rng() % 256, g = rng() % 256, b = rng() % 256, s = uniform(rng, 0.3, 4);
+        submit(pb, {x, y - big, z, r, g, b, 0, 0, 1}, {x + big, y + big, z + 0.05, g, b, r, s * big, s * big, 1.5},
+               {x - big, y + big, z, b, r, g, -s * big, s * big, 1}, translucent, m);
+    }
+    return pb;
+}
+
 // No triangle at all: the background everywhere. (How the PC fills the screen: sw/host/hostlink.py, pvr_fill.)
 std::vector<Record> scene_empty(unsigned, World&) { return {}; }
 std::vector<Record> scene_small(unsigned seed, World&) { return random_triangles(seed, 4000, 12); }
@@ -755,6 +840,7 @@ const std::vector<Scene>& scenes() {
         {"blocks", "layers at equal depth and triangles without depth test under a layer in between: for the walk by blocks", scene_blocks},
         {"decals", "posters on a wall by the depth bias, and every depth function", scene_decals},
         {"wraps", "textures beyond their sides: repeated, their edge going on, mirrored", scene_wraps},
+        {"glass", "translucent triangles: replacing, added, blended by an alpha, multiplied", scene_glass},
         {"plain", "two triangles of one flat colour over the whole screen", scene_plain},
         {"sheet", "one layer of triangles over the whole screen, every pixel once", scene_sheet},
         {"layers", "four such layers through each other", scene_layers},

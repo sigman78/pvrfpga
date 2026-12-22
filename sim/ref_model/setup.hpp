@@ -35,6 +35,8 @@ struct Material {
     int depth_func = DEPTH_LESS;   // DEPTH_ALWAYS: drawn over whatever was given before it
     int depth_bias = 0;       // added to the depth of each vertex: below 0 is nearer (16 bits, signed)
     bool depth_write = true;  // without: what is given after it is tested as if it were not there
+    int blend = BLEND_REPLACE;   // of a translucent triangle: how it goes over what is there (pixel.hpp, over())
+    int alpha = 255;          // of the same: 0 .. 255, with BLEND_ADD and BLEND_ALPHA
     int clip_w = SCREEN_W, clip_h = SCREEN_H;   // the render target, if it is smaller than the screen
 };
 

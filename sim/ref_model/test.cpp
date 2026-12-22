@@ -440,10 +440,10 @@ void test_indexed() {
             CHECK(s.passes.hsr.quads <= box.passes.hsr.quads, "%s: the walk by blocks visits more quads", scene.name.c_str());
             for (const WalkCount* c : {&s.passes.walk.given, &s.passes.walk.sorted}) {
                 CHECK(c->wrong == 0, "%s: %llu blocks left out by depth that had a pixel to win", scene.name.c_str(), (unsigned long long)c->wrong);
-                CHECK(c->box == box.passes.hsr.quads && c->rows <= c->edges && c->exact <= c->cheap && c->cheap <= c->edges &&
+                CHECK(c->box == box.passes.hsr.quads - box.passes.hsr.quads_over && c->rows <= c->edges && c->exact <= c->cheap && c->cheap <= c->edges &&
                       c->edges <= c->box, "%s: the walk study's counts", scene.name.c_str());
             }
-            CHECK(s.passes.hsr.quads <= s.passes.walk.given.edges,
+            CHECK(s.passes.hsr.quads - s.passes.hsr.quads_over <= s.passes.walk.given.edges,
                   "%s: the walk visits more quads than the study's count for the edges alone", scene.name.c_str());
             const char* name = scene.name.c_str();
             CHECK(image == render_indexed(build_indexed(pb, log, {.exact = false, .by_tile = true}), world),
@@ -454,7 +454,8 @@ void test_indexed() {
             for (size_t n = 0; n < pb.size(); n++) {
                 auto r = board_setup(frame, n);
                 CHECK(r.has_value(), "%s: triangle %zu, which the PC drew, is not set up", name, n);
-                if (r) records[n] = *r;
+                // (Whether it is translucent the board has from the list entry, not in the record.)
+                if (r) r->geom[1] |= pb[n].geom[1] & 0x80000000u, records[n] = *r;
                 // The edges are whole numbers: the same as the PC's.
                 if (r) CHECK(std::equal(r->geom.begin(), r->geom.begin() + 8, pb[n].geom.begin()), "%s: triangle %zu's edges", name, n);
             }
@@ -625,7 +626,7 @@ void test_indexed() {
               (unsigned long long)st.lods, st.lod_off_max);
         long marked = 0;
         for (uint16_t e : frame.entries) marked += (e & ENTRY_TRANSLUCENT) != 0 && (e & 0xFFF) == opaque;
-        CHECK(marked >= 1 && image[size_t(310 * SCREEN_W + 310)] == world.background, "the translucent triangle: %ld entries marked", marked);
+        CHECK(marked >= 1 && image[size_t(310 * SCREEN_W + 310)] == 0xFFFF, "the translucent triangle: %ld entries marked, or it is not drawn", marked);
     }
 
     std::printf("indexed frames: %zu scenes, 2 seeds each, lists by the edge functions leave nothing out; %ld frames to words and back; "
@@ -757,6 +758,100 @@ void test_modes() {
     std::printf("modes: %ld places beyond a texture's sides by OpenGL's definitions, 3000 biased triangles, the panels and posters\n", looked);
 }
 
+// Translucent triangles: the blender against its formulas in floating point, the order things are drawn in, and that
+// each part of a material's word 6 is needed for the image of "glass".
+void test_glass() {
+    // 1. Within a step of the exact value, never beyond 0 .. 255, and exact at both ends of the alpha.
+    double worst = 0;
+    for (int blend = 0; blend < 4; blend++)
+        for (int alpha : {0, 1, 63, 127, 128, 200, 254, 255})
+            for (int s = 0; s < 256; s++)
+                for (int d = 0; d < 256; d++) {
+                    double a = alpha / 255.0, want = blend == BLEND_ADD ? std::min(d + s * a, 255.0) : blend == BLEND_ALPHA ? d + (s - d) * a
+                                                    : blend == BLEND_MULTIPLY ? d * s / 255.0 : s;
+                    Rgb c = over(blend, alpha, {s, d, s}, {d, s, d});
+                    CHECK(c.r == c.b && c.r >= 0 && c.r <= 255 && std::abs(c.r - want) < 2, "blend %d, alpha %d, %d over %d: %d, exactly %.2f", blend, alpha, s, d, c.r, want);
+                    worst = std::max(worst, std::abs(c.r - want));
+                    // And to the bit: the specification's words (docs/gpu-spec.md, OUT-5), in whole and rounded down.
+                    double w = (alpha + (alpha >= 128)) / 256.0;
+                    int exact = blend == BLEND_ADD ? int(std::min(d + std::floor(s * w), 255.0)) : blend == BLEND_ALPHA ? int(std::floor(d + (s - d) * w))
+                                : blend == BLEND_MULTIPLY ? int(std::floor(d * (s + 1) / 256.0)) : s;
+                    CHECK(c.r == exact, "blend %d, alpha %d, %d over %d: %d, by the specification %d", blend, alpha, s, d, c.r, exact);
+                    if (blend == BLEND_ALPHA && (alpha == 0 || alpha == 255)) CHECK(c.r == (alpha ? s : d), "alpha %d, %d over %d: %d", alpha, s, d, c.r);
+                    if (blend == BLEND_ADD && alpha == 0) CHECK(c.r == d, "nothing of %d added to %d: %d", s, d, c.r);
+                    if (blend == BLEND_MULTIPLY && s == 255) CHECK(c.r == d, "%d times white: %d", d, c.r);
+                }
+
+    // 2. The order. Red and then blue at half over black is not blue and then red; what is opaque and farther, given
+    //    last, lies under both; what is opaque and nearer hides them.
+    auto drawn = [](const std::vector<int>& order) {
+        World world;
+        world.background = 0;
+        SourceLog log;
+        log_sources(&log);
+        std::vector<Record> pb;
+        for (int k : order) {
+            Material m;
+            m.dither = false, m.depth_write = k >= 2, m.blend = BLEND_ALPHA, m.alpha = 128;
+            double z = k == 2 ? 0.8 : k == 3 ? 0.1 : 0.5, r = k == 0 ? 255 : 0, g = k == 2 ? 255 : 0, b = k == 1 || k == 3 ? 255 : 0;
+            submit(pb, {10, 10, z, r, g, b}, {90, 10, z, r, g, b}, {10, 90, z, r, g, b}, k < 2, m);
+        }
+        log_sources(nullptr);
+        IndexedFrame f = build_indexed(pb, log);
+        Frame image = render_indexed(f, world);
+        CHECK(image == immediate(pb, world), "the order: passes and immediate mode differ");
+        Rgb c = expand565(image[size_t(20 * SCREEN_W + 20)]);
+        return std::array<int, 3>{c.r, c.g, c.b};
+    };
+    auto near = [](std::array<int, 3> c, int r, int g, int b) { return std::abs(c[0] - r) < 10 && std::abs(c[1] - g) < 10 && std::abs(c[2] - b) < 10; };
+    CHECK(near(drawn({0, 1}), 64, 0, 128), "red, then blue over it");
+    CHECK(near(drawn({1, 0}), 128, 0, 64), "blue, then red over it");
+    CHECK(near(drawn({0, 1, 2}), 64, 64, 128), "green under both, though given last");
+    CHECK(near(drawn({3, 0, 1}), 0, 0, 255) && near(drawn({0, 1, 3}), 0, 0, 255), "blue in front of both");
+
+    // 3. "glass", with something left out.
+    World world;
+    SourceLog log;
+    log_sources(&log);
+    auto pb = find_scene("glass")->make(1, world);
+    log_sources(nullptr);
+    IndexedFrame glass = build_indexed(pb, log);
+    CHECK(glass.fits(), "glass does not fit a frame: %zu vertices, %zu materials", glass.vertices.size(), glass.materials.size());
+    IndexedStats st;
+    Frame image = render_indexed(glass, world, &st);
+    for (int tile = 0; tile < TILES; tile++) {
+        bool behind = false;
+        for (uint32_t i = glass.offset[size_t(tile)]; i < glass.offset[size_t(tile) + 1]; i++) {
+            bool over_it = glass.entries[i] & ENTRY_TRANSLUCENT;
+            CHECK(over_it || !behind, "tile %d: an opaque entry behind a translucent one", tile);
+            behind = over_it;
+        }
+    }
+    auto without = [&](auto&& change) {
+        IndexedFrame f = glass;
+        for (IndexedMaterial& m : f.materials) change(m);
+        return render_indexed(f, world);
+    };
+    for (int blend = 0; blend < 4; blend++)
+        CHECK(image != without([&](IndexedMaterial& m) { if (m.blend == blend) m.blend = blend ^ 1; }), "blend %d changes nothing", blend);
+    CHECK(image != without([](IndexedMaterial& m) { m.alpha = 255; }), "the alpha changes nothing");
+    CHECK(image != without([](IndexedMaterial& m) { m.no_write = true; }), "depth write changes nothing");
+    IndexedFrame bad = glass;
+    // An opaque entry behind a translucent one is passed over: the image without it.
+    bad.entries.push_back(0), bad.offset[TILES]++;
+    CHECK((glass.entries.back() & ENTRY_TRANSLUCENT) && image == render_indexed(bad, world), "an opaque entry behind a translucent one");
+    for (int blend : {-1, 4}) {
+        bad = glass, bad.materials[0].blend = blend;
+        CHECK(!bad.fits(), "blend %d fits", blend);
+    }
+    for (int alpha : {-1, 256}) {
+        bad = glass, bad.materials[0].alpha = alpha;
+        CHECK(!bad.fits(), "alpha %d fits", alpha);
+    }
+    std::printf("translucent: the blender within %.2f of exact; the order; glass: %llu fragments, %llu quads, %.1f of 1024 pixels a tile\n", worst,
+                (unsigned long long)st.passes.shade.fragments, (unsigned long long)st.passes.hsr.quads_over, st.passes.shade.fragments / 300.0);
+}
+
 }  // namespace
 
 int run_tests(const std::string& golden) {
@@ -769,6 +864,7 @@ int run_tests(const std::string& golden) {
     test_passes();
     test_indexed();
     test_modes();
+    test_glass();
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

@@ -24,8 +24,9 @@ import sys
 
 KEEP_FREE = 6
 PLAN = {
-    # Pass 2A's side: the two sets of depth and tag memories, and what its set-up reads.
-    0: [r"u_hsr\.g_set\[(\d+)\]\.g_bank\[(\d+)\]\.u_ram\.mem\.0\.(\d+)$", r"u_load\.u_tri\.mem\.0\.(\d+)$",
+    # Pass 2A's side: the depths it tests against, the two sets of depth and tag memories, and what its set-up reads.
+    0: [r"u_hsr\.g_test\[(\d+)\]\.u_ram\.mem\.0\.(\d+)$",
+        r"u_hsr\.g_set\[(\d+)\]\.g_bank\[(\d+)\]\.u_ram\.mem\.0\.(\d+)$", r"u_load\.u_tri\.mem\.0\.(\d+)$",
         r"u_load\.u_pos\.mem\.0\.(\d+)$"],
     # Pass 2B's side: what the shading's set-up reads.
     1: [r"u_load\.u_tri2\.mem\.0\.(\d+)$", r"u_load\.u_att\.mem\.0\.(\d+)$", r"u_load\.u_pos2\.mem\.0\.(\d+)$"],

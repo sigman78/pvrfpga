@@ -15,6 +15,7 @@
 // say what a frame costs on the board's memory: without the display's reads,
 // or with -load 1 with reads like them (2: with three quarters of the
 // memory's time taken by another reader). See tb_render.sv.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -141,8 +142,9 @@ struct Bench {
 
 bool run(Bench& b, const std::string& name, unsigned seed, const std::string& out_dir) {
     // "odd" is the mesh with what no scene has: two of every five triangles culled by a material of their own
-    // (one by each sign of the area), every seventh list entry translucent, and three entries at the end of
-    // the last tile's list that name no triangle.
+    // (one by each sign of the area), every seventh list entry translucent (moved behind its tile's opaque ones,
+    // as the format wants it), and at the end of the last tile's list five entries to be passed over: three that
+    // name no triangle, one of them translucent, and then an opaque triangle behind a translucent one.
     bool odd = name == "odd";
     const Scene* scene = find_scene(odd ? "mesh" : name);
     if (!scene) {
@@ -165,10 +167,14 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
         for (size_t n = 0; n < f.triangles.size(); n++)
             if (n % 5 == 1 || n % 5 == 2) f.triangles[n].material = uint8_t(n % 5);
         for (size_t i = 0; i < f.entries.size(); i += 7) f.entries[i] |= ENTRY_TRANSLUCENT;
-        for (uint16_t n : {uint16_t(f.triangles.size()), uint16_t(0xFFF), uint16_t(f.triangles.size() + 1)}) {
-            f.entries.push_back(n);
+        for (size_t tile = 0; tile < TILES; tile++)
+            std::stable_partition(f.entries.begin() + f.offset[tile], f.entries.begin() + f.offset[tile + 1],
+                                  [](uint16_t e) { return !(e & ENTRY_TRANSLUCENT); });
+        const uint16_t none = uint16_t(f.triangles.size()), over = ENTRY_TRANSLUCENT;
+        for (uint16_t e : {uint16_t(over | (none - 1)), none, uint16_t(0xFFF), uint16_t(over | (none + 1)), uint16_t(1), uint16_t(2)}) {
+            f.entries.push_back(e);
             f.offset[TILES]++;
-            passed_over++;
+            passed_over += e != (over | (none - 1));
         }
     }
 
@@ -257,7 +263,7 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
                     "cache busy %u, asks %u; hsr busy %u\n", RN(a_state) * 10 + RN(b_state), RN(tile), RN(written), RN(u_shade__DOT__a_valid),
                     RN(u_shade__DOT__t_valid), RN(u_shade__DOT__w_valid), RN(u_shade__DOT__w_ok), RN(u_shade__DOT__r_valid),
                     RN(u_shade__DOT__m_valid), RN(u_shade__DOT__s_valid), RN(px_valid), RN(px_ready), RN(u_shade__DOT__fill),
-                    RN(u_shade__DOT__todo), RN(u_shade__DOT__span), RN(u_pipe__DOT__on_the_way),
+                    RN(u_shade__DOT__todo), RN(u_shade__DOT__span), RN(u_blend__DOT__out),
                     RN(cache_busy), RN(tex_req_valid), RN(hsr_busy));
         return false;
     }

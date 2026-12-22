@@ -114,14 +114,15 @@ def give(dut, n, case):
     dut.in_tex_nv.value = case["nv"]
     dut.in_tex_levels.value = case["levels"]
     dut.in_wrap.value = case.get("wrap", 0)
+    dut.in_fade.value = case.get("fade", 0)
 
 
-async def run_group(dut, k, group, rng, gaps):
+async def run_group(dut, k, group, rng, gaps, fog_colour=None):
     """One fog table's cases through the pipeline; what came out."""
     await FallingEdge(dut.clk)
     while int(dut.busy.value):
         await FallingEdge(dut.clk)
-    dut.fog_color.value = FOG_COLOURS[k]
+    dut.fog_color.value = FOG_COLOURS[k] if fog_colour is None else fog_colour
     for at, amount in enumerate(fog_table(k)):
         dut.fog_we.value = 1
         dut.fog_at.value = at
@@ -182,6 +183,17 @@ async def with_pauses_and_a_slow_memory(dut):
     await start(dut, 2, 0.4)
     for k, group in sorted(cases().items()):
         compare(group[:300], await run_group(dut, k, group[:300], random.Random(10 + k), 0.3))
+
+
+@cocotb.test()
+async def fading_to_black_and_to_white(dut):
+    """What is added over the tile fades to black, what is multiplied to white, whatever the fog's colour is: the
+    colours are those of the cases whose fog is black, and white."""
+    await start(dut, 4, 0.0)
+    for k, fade in ((0, 1), (1, 2)):
+        assert FOG_COLOURS[k] == (0x0000 if fade == 1 else 0xFFFF)
+        group = [dict(case, fade=fade) for case in cases()[k]]
+        compare(group, await run_group(dut, k, group, random.Random(k), 0.0, fog_colour=0x5A3C))
 
 
 REPEAT, CLAMP, MIRROR = 0, 1, 2
@@ -245,7 +257,7 @@ def test_shade_pipe():
     rtl = ROOT / "rtl"
     runner = get_runner("verilator")
     runner.build(
-        sources=[ROOT / "sim" / "cocotb" / "tb_shade.sv", rtl / "shade" / "shade_pipe.sv", rtl / "shade" / "rast_persp.sv",
+        sources=[ROOT / "sim" / "cocotb" / "tb_shade.sv", rtl / "shade" / "shade_pipe.sv", rtl / "shade" / "dither.sv", rtl / "shade" / "rast_persp.sv",
                  rtl / "shade" / "rast_recip.sv", rtl / "shade" / "rast_fog.sv", rtl / "shade" / "rast_queue.sv",
                  rtl / "shade" / "rast_cache.sv", rtl / "shade" / "rast_texram.sv", rtl / "common" / "delay_line.sv",
                  rtl / "common" / "ram_dual_clock.sv", rtl / "common" / "promise.sv"],

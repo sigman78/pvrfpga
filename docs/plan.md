@@ -86,6 +86,7 @@ The block diagram is in `README.md` beside this file.
 | its demo: 320x240, 59.5 frames a second | 640x480, 59.5 frames a second | on the board, 3,600 frames |
 | vertices or values worked out in the FPGA (bits 11, 12) | always: a frame is vertices, and the board sets up edges, depth, colour, texture and MIP word | every scene; each set-up compared with the model's word for word |
 | - | depth functions LEQUAL and EQUAL, a depth bias (Glide's), textures clamped or mirrored at their sides (`hist/2026-12-21-material-modes.md`) | `decals`, `wraps` |
+| - | translucent triangles: added, blended by an alpha, multiplied (`hist/2026-12-21-translucent-triangles.md`; not on the board yet) | `glass` |
 | 2D fills, outlines, copies (`rtl/blit/`) | not here: not the rasteriser | - |
 
 
@@ -93,7 +94,7 @@ The block diagram is in `README.md` beside this file.
 
 | What | Notes |
 | --- | --- |
-| Translucent triangles | Not drawn: the board passes their list entries over. To do: a second list a tile, drawn in order over the shaded tile in block RAM |
+| Alpha in textures | Translucent triangles are drawn (`hist/2026-12-21-translucent-triangles.md`; in simulation, not on the board yet), with one alpha a material. To do: ARGB4444 and 1555 texels |
 | How 4,095 triangles a frame reach the board | The 3 Mbaud UART carries 5,000 bytes in a 60th of a second: about 100 triangles as vertices and lists, so larger moving scenes are loaded whole and played from the board's memory. Ways out: the ESP32 over SPI, a soft processor |
 | Double buffering: front and back buffer swapped at vsync by the hardware | The PC swaps now |
 | 100 MHz with the renderer in | Decision 1 |

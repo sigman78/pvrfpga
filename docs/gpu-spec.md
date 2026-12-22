@@ -1,7 +1,8 @@
 # pvrfpga GPU specification
 
 Revision of 2026-12-21, describing the hardware with the material modes
-(`hist/2026-12-21-material-modes.md`), as run on the board that day.
+(`hist/2026-12-21-material-modes.md`), as run on the board that day, and translucent triangles
+(`hist/2026-12-21-translucent-triangles.md`), which are built but have not run on the board.
 
 This document specifies the GPU as a programmer or a hardware engineer needs it: numeric
 formats, limits, the order of operations on a pixel, every piece of state and what it
@@ -10,7 +11,7 @@ selects. It is also the checklist of the project: each numbered item carries a s
 | Status | Meaning |
 | --- | --- |
 | `OK` | Implemented. Bit-exact against the reference model in simulation, and run on the board |
-| `PLAN` | Not implemented; decided, with a plan document named |
+| `PLAN` | Decided, with a document named; not implemented, or, where the item says so, in simulation only |
 | `?` | Open. A missing part, a gap or a finding of this revision's author: something a GPU of this class would be expected to have, or a question the design has not answered. Not decided |
 | `NO` | Not supported, by decision or as a consequence of the architecture |
 | `NO?` | Proposed as not supported; not yet confirmed |
@@ -29,7 +30,8 @@ pvrfpga is a fixed-function, single-texture, tile-based deferred renderer for th
   it. There is no immediate drawing command, and no state changes during a frame other
   than the material a triangle names.
 - **Deferred shading.** Visibility is resolved for a tile of 32 x 32 pixels before any
-  pixel of it is shaded; each pixel is shaded once.
+  pixel of it is shaded; each opaque pixel is shaded once. A tile's translucent triangles
+  are drawn over it afterwards, in the host's order (OUT-3).
 - **Division of work.** The host transforms, lights, clips, snaps vertices to the
   sub-pixel grid, shares vertices, and sorts triangles into tiles. The device does
   triangle set-up, culling, hidden surface removal, attribute interpolation, texturing,
@@ -40,7 +42,7 @@ Per-pixel order of operations (section 7 to 10):
 ```
 coverage -> depth test -> [visible triangle per pixel] -> colour and S,T,Q planes
   -> perspective division -> MIP level -> texel fetch and filter -> modulate
-  -> fog -> dither -> RGB565 -> tile -> framebuffer
+  -> fog -> [translucent: blend] -> tile, 8 bits a channel -> dither -> RGB565 -> framebuffer
 ```
 
 ## 2. Implementation limits
@@ -50,7 +52,7 @@ coverage -> depth test -> [visible triangle per pixel] -> colour and S,T,Q plane
 | LIM-1 | Display mode | 640 x 480, 59.5 Hz, DVI | `OK` |
 | LIM-2 | Other display modes | fixed: 300 tiles in the format and the tile loop | `NO` |
 | LIM-3 | Colour buffer format | RGB565; line pitch 1,024 words; base address by register | `OK` |
-| LIM-4 | Colour buffer with alpha, or 8 bits a channel | the memory word is 16 bits | `NO?` |
+| LIM-4 | Colour buffer with alpha, or 8 bits a channel | the memory word is 16 bits. Within a tile the colours have 8 bits a channel (OUT-15) | `NO?` |
 | LIM-5 | `MAX_TRIANGLES` | 4,095 a frame (12-bit tag, `0xFFF` reserved) | `OK` |
 | LIM-6 | 14-bit tags (16,383 triangles) | `goal-10k-tri.md`, idea 9 | `PLAN` |
 | LIM-7 | `MAX_VERTICES` | 4,096 a frame (12-bit index) | `OK` |
@@ -70,7 +72,7 @@ coverage -> depth test -> [visible triangle per pixel] -> colour and S,T,Q plane
 
 Exceeding a limit: the host tool refuses to build the frame. The device clamps the counts
 in the header to the limits and skips list entries that name a triangle beyond the count
-(counted in `PASSED`). No other input is validated by the device (section 13).
+or stand out of order (FRM-9), and counts them in `PASSED`. No other input is validated by the device (section 13).
 
 ## 3. Coordinate systems and numeric formats
 
@@ -103,9 +105,9 @@ A frame is one block of 16-bit words at `FRAME_BASE`:
 | Positions | 3 a vertex | x[13:0], y[27:14], z[43:28], e[47:44] |
 | Attributes | 6 a vertex | q[23:0], s[47:24], t[71:48], R[79:72], G[87:80], B[95:88] |
 | Triangles | 3 a triangle | three 12-bit vertex indices, an 8-bit material index |
-| Materials | 8 a material | mode word, LOD word, texture address and size (2), sampler word, depth bias, 2 reserved (section 6) |
+| Materials | 8 a material | mode word, LOD word, texture address and size (2), sampler word, depth bias, blend word (OUT-5), 1 reserved (section 6) |
 | Offsets | 301 | start of each tile's list in the entries; the last is the end |
-| Entries | 1 an entry | triangle index [11:0], translucent [15] |
+| Entries | 1 an entry | triangle index [11:0], translucent [15]; a tile's opaque entries first (FRM-9) |
 
 | ID | Item | Status |
 | --- | --- | --- |
@@ -115,8 +117,9 @@ A frame is one block of 16-bit words at `FRAME_BASE`:
 | FRM-4 | Tile lists built by the host, by the triangles' edges | `OK` |
 | FRM-5 | Tile lists built by the device | `NO?` |
 | FRM-6 | Draw order: a tile's list order. Observable only with depth test or depth write off | `OK` |
-| FRM-7 | Reserved bits: 3 in the mode word, 12 in the sampler word, a material's last 2 words, 4 in a triangle's third word, 3 in an entry. The device ignores them; the host writes zeros | `OK` |
+| FRM-7 | Reserved bits: 3 in the mode word, 12 in the sampler word, 6 in the blend word, a material's last word, 4 in a triangle's third word, 3 in an entry. The device ignores them; the host writes zeros | `OK` |
 | FRM-8 | Frame format version field in the frame | `NO`: the device names the format it reads in a register (CTL-10), and scene files carry a version of their own |
+| FRM-9 | A tile's list has its opaque entries first, then its translucent ones in the order they are drawn. An opaque entry behind a translucent one is skipped and counted in `PASSED` | `PLAN`: in the model and in simulation, not yet run on the board (`hist/2026-12-21-translucent-triangles.md`) |
 
 ## 5. Primitives and rasterisation
 
@@ -182,8 +185,8 @@ depth bias (RAS-13), words 6 and 7 are reserved (zero). Mode word:
 | DEP-7 | Depth of a pixel won without depth write | later triangles test against the old depth; fog uses the visible pixel's own depth (both are kept) | `OK` |
 | DEP-8 | Depth buffer persistent across frames, or readable | does not exist outside the tile | `NO` |
 | DEP-9 | Stencil | none | `NO?` |
-| DEP-10 | Alpha test | none (no alpha anywhere, section 10) | `?` |
-| DEP-11 | Early rejection of hidden work | shading is deferred: once a pixel | `OK` |
+| DEP-10 | Alpha test | none (no alpha in textures, OUT-4) | `?` |
+| DEP-11 | Early rejection of hidden work | shading is deferred: once a pixel for opaque triangles; translucent ones are tested before they are shaded | `OK` |
 | DEP-12 | Block rejection in the visibility pass (8 x 8, by edges and by depth) | `step5-walk.md`; a block's depth is lowered only by a triangle that covers it | `OK` |
 
 ## 8. Shading
@@ -236,10 +239,13 @@ depth bias (RAS-13), words 6 and 7 are reserved (zero). Mode word:
 | --- | --- | --- | --- |
 | OUT-1 | Fog | per material; factor from a table of 64 entries indexed by depth, interpolated; one fog colour a frame | `OK` |
 | OUT-2 | Fog by w or a vertex coordinate; linear / exponential modes | the table holds any curve over z | `NO?` |
-| OUT-3 | Translucent triangles | the entry bit exists; the device skips such entries: they are not drawn | `PLAN` (`plan.md`, Open: a second list a tile, in the host's order) |
-| OUT-4 | Alpha: at the vertex, in the texel, as a constant | none anywhere in the pipeline | `?` |
-| OUT-5 | Blend functions | none. Minimum useful set: SRC_ALPHA / ONE_MINUS_SRC_ALPHA, ONE / ONE | `?` |
-| OUT-6 | Order of blended fragments | the host's, with OUT-3 | `PLAN` |
+| OUT-3 | Translucent triangles | by the entry's bit 15. In each tile all opaque triangles are drawn, then the translucent ones. These are tested against the depths the opaque ones left, with every depth function and bias; they write depth unless the material says otherwise, as opaque ones do | `PLAN`: in the model and in simulation, not yet run on the board (`hist/2026-12-21-translucent-triangles.md`) |
+| OUT-4 | Alpha as a constant of the material | blend word [15:8] | `PLAN`: as OUT-3 |
+| OUT-16 | Alpha at the vertex, in the texel | none | `?` (texel: TEX-2) |
+| OUT-5 | Blend functions | blend word [1:0], for translucent entries only. With w = alpha + (alpha >> 7), per channel: 0 replace: s; 1 add: min(255, d + (s w >> 8)) (SRC_ALPHA / ONE; with alpha 255 ONE / ONE); 2 blend: d + ((s - d) w >> 8), rounded down (SRC_ALPHA / ONE_MINUS_SRC_ALPHA); 3 multiply: d (s + 1) >> 8 (DST_COLOR / ZERO) | `PLAN`: as OUT-3 |
+| OUT-6 | Order of blended fragments | the order of the tile's list: the host's. The device does not sort | `PLAN`: as OUT-3 |
+| OUT-15 | Precision while blending | 8 bits a channel in the tile. A pixel is dithered once, when the tile is written out, if the triangle that wrote it last asks for it | `PLAN`: as OUT-3 |
+| OUT-17 | Fog on blended fragments | towards the fog's colour, but added fragments towards black and multiplied ones towards white: the pixel below has the fog already | `PLAN`: as OUT-3 |
 | OUT-7 | Per-pixel sorted translucency on the device | none | `NO?` |
 | OUT-8 | Destination alpha | none | `NO?` |
 | OUT-9 | Colour mask, logic operations | none | `NO?` |
@@ -279,7 +285,7 @@ Registers at `0x0400` (32 bits):
 | CTL-7 | Floor: 4.6 ms a frame for the framebuffer write | `OK` |
 | CTL-8 | Interrupts | `NO?` |
 | CTL-9 | Reading a register that does not exist returns 0 | `OK` |
-| CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words). A device without it reads as 0 | `OK` |
+| CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words; 2, in simulation: translucent triangles are drawn). A device without it reads as 0 | `OK` |
 
 ## 12. Host interface
 
@@ -312,9 +318,12 @@ Registers at `0x0400` (32 bits):
 Every `?` above, grouped by what would close it. This list is the input for the next
 planning round; nothing in it is decided.
 
-**A. Alpha (one block of work).** OUT-3, OUT-4, OUT-5, OUT-6, TEX-2, DEP-10, and LIM-4 for
-the question of destination alpha. A device without any blending is the largest functional
-hole. Mode bits needed: blend enable, blend function (1 to 2 bits), alpha test.
+**A. The rest of alpha.** TEX-2 (texels with alpha), OUT-16, DEP-10 (alpha test). Blending
+itself is there (OUT-3 to OUT-6). Texel alpha needs a format bit, an alpha channel through
+the filter, and takes the place of the constant, or multiplies it, in front of the blender.
+The alpha test does not fit deferred shading as it is: which pixel is visible would depend
+on a texel. Drawn as translucent triangles, texels of alpha 0 change nothing, except that
+they write depth.
 
 **B. Small independent modes.** Each is a mode bit, a few gates in one module, a scene in
 the model:
@@ -327,7 +336,7 @@ the model:
 | TEX-9, TEX-14 filter and LOD controls | pixel pipeline | 1 to 2 |
 
 The material has room for these and for group A since it is 8 words: 3 bits in the mode
-word, 12 in the sampler word, 2 words not used (FRM-7).
+word, 12 in the sampler word, 6 in the blend word, 1 word not used (FRM-7).
 
 Left out of the depth bias: a part that goes with the triangle's slope (OpenGL's `factor`).
 It would sit in a reserved word; it needs a cap for triangles thinner than a pixel.

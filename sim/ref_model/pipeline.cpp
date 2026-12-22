@@ -28,7 +28,7 @@ void Hsr::clear() {
     farthest.fill(DEPTH_FAR);
 }
 
-int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty) {
+int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty, std::vector<Fragment>* fragments) {
     triangles++;
     words_read += 2 * HSR_FIELDS;
 
@@ -121,8 +121,12 @@ int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty) {
                         // unless the triangle's depth function says otherwise.
                         if (r.wins(d, depth[k][index(x, y)])) {
                             if (!r.no_write()) depth[k][index(x, y)] = d;
-                            shown[k][index(x, y)] = d;
-                            tag[k][index(x, y)] = number;
+                            if (fragments) {
+                                fragments->push_back({number, x, y, d});
+                            } else {
+                                shown[k][index(x, y)] = d;
+                                tag[k][index(x, y)] = number;
+                            }
                             pixels_won++;
                         }
                     }
@@ -132,11 +136,12 @@ int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty) {
         }
     }
     quads += visited;
+    if (fragments) quads_over += visited;
     return visited;
 }
 
-uint16_t shade_pixel(const Record& r, const uint32_t value[Record::PLANES], int depth, int x, int y, const World& world,
-                     std::vector<TexCache>* caches) {
+Rgb shade_colour(const Record& r, const uint32_t value[Record::PLANES], int depth, bool translucent, const World& world,
+                 std::vector<TexCache>* caches) {
     Rgb c = {Record::channel(value[0]), Record::channel(value[1]), Record::channel(value[2])};
     if (r.textured()) {
         Texture tex{r.tex_base(), r.tex_nu(), r.tex_nv(), r.tex_levels(), r.wrap_u(), r.wrap_v()};
@@ -176,10 +181,17 @@ uint16_t shade_pixel(const Record& r, const uint32_t value[Record::PLANES], int 
     }
     if (r.fog()) {
         int w = fog_weight(world.fog, depth);
-        Rgb f = expand565(world.fog_colour);
+        // What is added or multiplied fades to what changes nothing: the fog itself is on the pixel below already.
+        int blend = translucent ? r.blend() : BLEND_REPLACE;
+        Rgb f = blend == BLEND_ADD ? Rgb{0, 0, 0} : blend == BLEND_MULTIPLY ? Rgb{255, 255, 255} : expand565(world.fog_colour);
         c = {c.r + (((f.r - c.r) * w) >> 8), c.g + (((f.g - c.g) * w) >> 8), c.b + (((f.b - c.b) * w) >> 8)};
     }
-    return to565(c, x, y, r.dither());
+    return c;
+}
+
+uint16_t shade_pixel(const Record& r, const uint32_t value[Record::PLANES], int depth, int x, int y, const World& world,
+                     std::vector<TexCache>* caches) {
+    return to565(shade_colour(r, value, depth, false, world, caches), x, y, r.dither());
 }
 
 Shade::Shade() {
@@ -188,8 +200,8 @@ Shade::Shade() {
     caches = {TexCache(64, 256), TexCache(64, 512), TexCache(16, 1024), TexCache(16, 2048)};
 }
 
-int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, int tx, int ty, const World& world,
-                std::vector<uint16_t>& frame) {
+int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, const std::vector<Fragment>& over_it, int tx, int ty,
+                const World& world, std::vector<uint16_t>& frame) {
     // A triangle's planes with their start moved to the tile's origin.
     struct Moved {
         uint32_t start[Record::PLANES], dx[Record::PLANES], dy[Record::PLANES];
@@ -203,12 +215,24 @@ int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, int tx, int ty, c
         }
         return m;
     };
-    auto colour = [&](const Record& r, const Moved& m, int x, int y) {
+    auto colour = [&](const Record& r, const Moved& m, int x, int y, int depth, bool translucent) {
         uint32_t value[Record::PLANES];
         for (int i = 0; i < Record::PLANES; i++) value[i] = m.start[i] + m.dx[i] * uint32_t(x) + m.dy[i] * uint32_t(y);
         textured_pixels += r.textured();
-        return shade_pixel(r, value, hsr.depth_at(x, y), TILE * tx + x, TILE * ty + y, world, &caches);
+        return shade_colour(r, value, depth, translucent, world, &caches);
     };
+    auto fetch = [&](uint16_t t) {
+        if (std::find(hw_kept.begin(), hw_kept.end(), t) != hw_kept.end()) return;
+        hw_fetches++;
+        hw_log.push_back(t);
+        if (hw_kept.size() == 16) hw_kept.erase(hw_kept.begin());
+        hw_kept.push_back(t);
+    };
+    struct Kept {
+        Rgb c;
+        bool dither;
+    };
+    std::array<Kept, TILE * TILE> kept;
 
     // Way B draws the image; its record caches are only counted (a record is the
     // same wherever it is kept).
@@ -217,16 +241,12 @@ int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, int tx, int ty, c
     for (int y = 0; y < TILE; y++) {
         for (int x = 0; x < TILE; x++) {
             uint16_t t = hsr.tag_at(x, y);
-            uint16_t c = world.background;
+            Kept& c = kept[size_t(y * TILE + x)];
+            c = {expand565(world.background), false};
             if (t != TAG_NONE) {
-                c = colour(pb[t], move(pb[t]), x, y);
+                c = {colour(pb[t], move(pb[t]), x, y, hsr.depth_at(x, y), false), pb[t].dither()};
                 visible.insert(t);
-                if (std::find(hw_kept.begin(), hw_kept.end(), t) == hw_kept.end()) {
-                    hw_fetches++;
-                    hw_log.push_back(t);
-                    if (hw_kept.size() == 16) hw_kept.erase(hw_kept.begin());
-                    hw_kept.push_back(t);
-                }
+                fetch(t);
                 for (int k = 0; k < RECORD_CACHES; k++) {
                     auto& st = cache[k];
                     auto at = std::find(st.begin(), st.end(), t);
@@ -239,9 +259,20 @@ int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, int tx, int ty, c
                     st.push_back(t);
                 }
             }
-            frame[(ty * TILE + y) * SCREEN_W + tx * TILE + x] = c;
         }
     }
+    for (const Fragment& f : over_it) {
+        const Record& r = pb[f.number];
+        Kept& c = kept[size_t(f.y * TILE + f.x)];
+        fetch(f.number);
+        fragments++;
+        c = {over(r.blend(), r.alpha(), colour(r, move(r), f.x, f.y, f.depth, true), c.c), r.dither()};
+    }
+    for (int y = 0; y < TILE; y++)
+        for (int x = 0; x < TILE; x++) {
+            const Kept& c = kept[size_t(y * TILE + x)];
+            frame[size_t((ty * TILE + y) * SCREEN_W + tx * TILE + x)] = to565(c.c, tx * TILE + x, ty * TILE + y, c.dither);
+        }
 
     // Way A, counted: the bounding box's part in the tile, for each
     // triangle that is visible.
@@ -287,11 +318,14 @@ Frame render_tiles(const std::vector<Record>& pb, const World& world, Stats* sta
                     before = n >> (3 + k);
                 }
             }
+            std::vector<Fragment> fragments;
+            for (uint16_t n : lists.translucent[tile])
+                clocks += FETCH_CLOCKS + SETUP_CLOCKS + hsr.triangle(pb[n], n, tx, ty, &fragments);
             s.list_length[tile] = int(list.size());
             s.hsr_clocks[tile] = clocks;
 
             // Pass 2B
-            int visible = shade.tile(pb, hsr, tx, ty, world, frame);
+            int visible = shade.tile(pb, hsr, fragments, tx, ty, world, frame);
             std::set<uint16_t> seen;
             for (int y = 0; y < TILE; y++)
                 for (int x = 0; x < TILE; x++)
@@ -350,27 +384,42 @@ Frame immediate(const std::vector<Record>& pb, const World& world) {
 namespace {
 
 Frame immediate_frame(const std::vector<Record>& pb, const World& world) {
-    Frame frame(SCREEN_W * SCREEN_H, world.background);
+    struct Kept {
+        Rgb c;
+        bool dither;
+    };
+    std::vector<Kept> kept(SCREEN_W * SCREEN_H, Kept{expand565(world.background), false});
     std::vector<uint16_t> depth(SCREEN_W * SCREEN_H, DEPTH_FAR);
-    for (const Record& r : pb) {
-        if (r.translucent()) continue;
-        for (int y = r.ymin(); y <= r.ymax(); y++) {
-            for (int x = r.xmin(); x <= r.xmax(); x++) {
-                bool inside = true;
-                for (int i = 0; i < 3; i++)
-                    inside &= int64_t(r.e0(i)) + int64_t(16 * r.a(i)) * x + int64_t(16 * r.b(i)) * y >= 0;
-                if (!inside) continue;
-                uint16_t d = uint16_t((r.z0() + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
-                if (r.wins(d, depth[y * SCREEN_W + x])) {
-                    if (!r.no_write()) depth[y * SCREEN_W + x] = d;
-                    uint32_t value[Record::PLANES];
-                    for (int i = 0; i < Record::PLANES; i++)
-                        value[i] = r.shade[3 * i] + r.shade[3 * i + 1] * uint32_t(x) + r.shade[3 * i + 2] * uint32_t(y);
-                    frame[y * SCREEN_W + x] = shade_pixel(r, value, d, x, y, world);
+    // Everything opaque, then everything translucent, each in the order given.
+    for (bool translucent : {false, true}) {
+        for (const Record& r : pb) {
+            if (r.translucent() != translucent) continue;
+            for (int y = r.ymin(); y <= r.ymax(); y++) {
+                for (int x = r.xmin(); x <= r.xmax(); x++) {
+                    bool inside = true;
+                    for (int i = 0; i < 3; i++)
+                        inside &= int64_t(r.e0(i)) + int64_t(16 * r.a(i)) * x + int64_t(16 * r.b(i)) * y >= 0;
+                    if (!inside) continue;
+                    uint16_t d = uint16_t((r.z0() + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
+                    if (r.wins(d, depth[y * SCREEN_W + x])) {
+                        if (!r.no_write()) depth[y * SCREEN_W + x] = d;
+                        uint32_t value[Record::PLANES];
+                        for (int i = 0; i < Record::PLANES; i++)
+                            value[i] = r.shade[3 * i] + r.shade[3 * i + 1] * uint32_t(x) + r.shade[3 * i + 2] * uint32_t(y);
+                        Kept& c = kept[size_t(y * SCREEN_W + x)];
+                        Rgb s = shade_colour(r, value, d, translucent, world);
+                        c = {translucent ? over(r.blend(), r.alpha(), s, c.c) : s, r.dither()};
+                    }
                 }
             }
         }
     }
+    Frame frame(SCREEN_W * SCREEN_H);
+    for (int y = 0; y < SCREEN_H; y++)
+        for (int x = 0; x < SCREEN_W; x++) {
+            const Kept& c = kept[size_t(y * SCREEN_W + x)];
+            frame[size_t(y * SCREEN_W + x)] = to565(c.c, x, y, c.dither);
+        }
     return frame;
 }
 

@@ -22,6 +22,19 @@ uint16_t to565(Rgb c, int x, int y, bool dither) {
     return uint16_t((c.r >> 3) << 11 | (c.g >> 2) << 5 | (c.b >> 3));
 }
 
+Rgb over(int blend, int alpha, Rgb s, Rgb d) {
+    int w = alpha + (alpha >> 7);
+    auto channel = [&](int from, int there) {
+        switch (blend) {
+            case BLEND_ADD: return std::min(there + (from * w >> 8), 255);
+            case BLEND_ALPHA: return there + ((from - there) * w >> 8);
+            case BLEND_MULTIPLY: return there * (from + 1) >> 8;
+            default: return from;
+        }
+    };
+    return {channel(s.r, d.r), channel(s.g, d.g), channel(s.b, d.b)};
+}
+
 int fog_weight(const FogTable& table, int depth) {
     int i = depth >> 10;
     int here = table[i], after = table[std::min(i + 1, 63)];

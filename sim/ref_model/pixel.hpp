@@ -37,6 +37,14 @@ struct Rgb {
 Rgb expand565(uint16_t word);
 uint16_t to565(Rgb c, int x, int y, bool dither);
 
+// A translucent pixel `s` over the colour `d` of the tile, a channel at a time, 8 bits each. With
+// w = alpha + (alpha >> 7), 0 .. 256:
+//   replace    s
+//   add        d + (s w >> 8), at most 255
+//   alpha      d + ((s - d) w >> 8), rounded down
+//   multiply   d (s + 1) >> 8
+Rgb over(int blend, int alpha, Rgb s, Rgb d);
+
 using FogTable = std::array<uint8_t, 64>;
 int fog_weight(const FogTable& table, int depth);   // 0 .. 256
 

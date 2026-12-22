@@ -42,10 +42,16 @@
 //                mirrored);
 //                then 16 bits, signed: added to the depth of each vertex, the
 //                sum kept within 1 .. 65534;
-//                then two words of zeros
+//                then, for its translucent triangles, [1:0] how they go over
+//                what is there (0 in its place, 1 added, 2 blended by the
+//                alpha, 3 multiplied), [15:8] the alpha;
+//                then a word of zeros
 //   301          where each tile's list starts among the entries; the last
 //                is where they end
-//   1 an entry   [11:0] the triangle, [15] it is translucent
+//   1 an entry   [11:0] the triangle, [15] it is translucent; a tile's opaque
+//                entries come first, then its translucent ones in the order in
+//                which they are to be drawn (an opaque entry behind a
+//                translucent one is passed over)
 //
 // Positions and attributes are two tables so that a pass can have one
 // without the other: Pass 2A needs positions only.
@@ -109,7 +115,7 @@ inline constexpr int MAX_ENTRIES = 16384;      // over all the lists
 inline constexpr int CULL_NONE = 0, CULL_NEGATIVE = 1, CULL_POSITIVE = 2;
 inline constexpr uint16_t ENTRY_TRANSLUCENT = 0x8000;
 inline constexpr int POSITION_WORDS = 3, ATTRIBUTE_WORDS = 6, TRIANGLE_WORDS = 3, MATERIAL_WORDS = 8;
-inline constexpr int FRAME_FORMAT = 1;          // the renderer's register ID says which one it reads
+inline constexpr int FRAME_FORMAT = 2;          // the renderer's register ID says which one it reads
 
 struct IndexedVertex {
     int x = 0, y = 0;          // sixteenths of a pixel, 14 bits
@@ -136,6 +142,7 @@ struct IndexedMaterial {
     int tex_nu = 0, tex_nv = 0;
     int wrap_u = WRAP_REPEAT, wrap_v = WRAP_REPEAT;
     int depth_bias = 0;        // 16 bits, signed
+    int blend = BLEND_REPLACE, alpha = 0;   // for translucent triangles
     auto operator<=>(const IndexedMaterial&) const = default;
 };
 

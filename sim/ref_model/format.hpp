@@ -85,9 +85,11 @@
 //               (0 it repeats, 1 its edge goes on, 2 it is mirrored)
 //   19     [23:0] the texture's address  [27:24], [31:28] logarithms of its
 //          width and height
-//   20-31  0
+//   20     for a triangle in a translucent list: [1:0] how it goes over what is there
+//          (0 in its place, 1 added, 2 blended by the alpha, 3 multiplied), [15:8] the alpha
+//   21-31  0
 //
-// Pass 2B reads fields 0 to 19 (40 memory words).
+// Pass 2B reads fields 0 to 20.
 #pragma once
 #include <array>
 #include <cstdint>
@@ -110,13 +112,16 @@ inline constexpr int DEPTH_LESS = 0, DEPTH_ALWAYS = 1, DEPTH_LEQUAL = 2, DEPTH_E
 // What is seen beyond a texture's sides.
 inline constexpr int WRAP_REPEAT = 0, WRAP_CLAMP = 1, WRAP_MIRROR = 2;
 
+// How a translucent triangle's pixel goes over the colour that is there (pixel.hpp, over()).
+inline constexpr int BLEND_REPLACE = 0, BLEND_ADD = 1, BLEND_ALPHA = 2, BLEND_MULTIPLY = 3;
+
 inline constexpr int SUB = 16;                       // vertex units a pixel
 inline constexpr int COORD_MAX = 1024 * SUB - 1;     // largest vertex coordinate
 
 inline constexpr int GEOM_RECORD_FIELDS = 16;
 inline constexpr int HSR_FIELDS = 11;                // what Pass 2A reads
 inline constexpr int SHADE_RECORD_FIELDS = 32;
-inline constexpr int SHADE_FIELDS = 20;              // what Pass 2B reads
+inline constexpr int SHADE_FIELDS = 21;              // what Pass 2B reads
 
 struct Record {
     std::array<uint32_t, GEOM_RECORD_FIELDS> geom{};    // the geometry record
@@ -169,6 +174,8 @@ struct Record {
     uint32_t tex_base() const { return shade[19] & 0xFFFFFF; }
     int tex_nu() const { return shade[19] >> 24 & 15; }
     int tex_nv() const { return shade[19] >> 28 & 15; }
+    int blend() const { return int(shade[20] & 3); }
+    int alpha() const { return int(shade[20] >> 8 & 255); }
 };
 
 }  // namespace pvr

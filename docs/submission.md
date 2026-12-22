@@ -57,9 +57,9 @@ words, in this order from `FRAME_BASE` (the fields bit by bit are in the header 
 | Positions | 3 a vertex | x and y in sixteenths of a pixel, depth, the exponent of 1/w |
 | Attributes | 6 a vertex | 1/w, u/w, v/w and the colour |
 | Triangles | 3 a triangle | three vertex numbers and a material number |
-| Materials | 8 a material | the switches (texture, filter, MIP, fog, depth function and write, culling), the MIP offset, the texture's address and size, what is seen beyond its sides, the depth bias; 2 words of zeros |
+| Materials | 8 a material | the switches (texture, filter, MIP, fog, depth function and write, culling), the MIP offset, the texture's address and size, what is seen beyond its sides, the depth bias, how a translucent triangle goes over what is there and its alpha; a word of zeros |
 | Offsets | 301 | where each of the 300 tiles' lists begins among the entries, and where the last ends |
-| Entries | 1 an entry | a triangle number; bit 15 says it is translucent |
+| Entries | 1 an entry | a triangle number; bit 15 says it is translucent. In each tile the opaque ones first |
 
 The PC transforms, lights, clips and snaps the vertices, shares them between triangles, and
 says which triangles each tile has to look at (by the triangles' edges, not only their
@@ -74,12 +74,14 @@ When `CTRL` is written the board copies the whole frame from the SDRAM into bloc
 (40,000 to 50,000 clocks for a full frame, 3 to 4% of a 60th of a second), and the passes work from there. The SDRAM's copy is not read again in that
 frame; of the SDRAM the passes read only textures.
 
-Triangles are drawn in the order of a tile's list, which matters only for those with the
-depth test or the depth write off.
+Triangles are drawn in the order of a tile's list. For opaque ones that matters only with the
+depth test or the depth write off. Translucent ones come after all opaque ones of the tile,
+and each goes over what the ones before it have left: the PC sends them farthest first. They
+are usually given a material without depth write.
 
 Limits: 4,095 triangles, 4,096 vertices, 256 materials and 16,384 list entries a frame;
 textures up to 256 texels a side. A list entry that names a triangle the frame does not
-have is passed over and counted in `PASSED`.
+have, or an opaque one behind a translucent one, is passed over and counted in `PASSED`.
 
 ### The renderer's registers
 
@@ -93,7 +95,7 @@ Offsets from `0x0400`; all 32 bits wide.
 | `18` | `BACKGROUND` | the colour where no triangle is |
 | `1C`, `20` | `FOG_COLOR`, `FOG_TABLE` | the fog's colour; a write to `FOG_TABLE` sets one of 64 entries: `[13:8]` which, `[7:0]` the amount at depth 1,024 x entry |
 | `24` to `2C` | `CLOCKS`, `LOAD_CLOCKS`, `TILE_CLOCKS` | of the last frame: clocks it took, of them the copy into block RAM, the longest tile |
-| `30` | `PASSED` | since reset: list entries that named no triangle |
+| `30` | `PASSED` | since reset: list entries that named no triangle, or stood out of order |
 | `34` to `3C` | `QUADS`, `RECORDS`, `TEX_BLOCKS` | since reset: quads visited, triangles set up for shading, texture blocks fetched |
 | `40` | `OVER` | of the last frame: tiles that took more than a 60th of a second's share |
 | `44` | `TARGET` | bit 8: render to texture, `2^[3:0]` wide and `2^[7:4]` high, at `FB_BASE`, written in Morton order |

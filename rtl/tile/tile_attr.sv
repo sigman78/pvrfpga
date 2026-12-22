@@ -2,9 +2,9 @@
 // record, out of the vertices in block RAM (rtl/tile/tile_load.sv).
 //
 // What comes out is sim/ref_model/indexed.cpp, board_setup, word for word:
-// the 40 words that Pass 2B used to fetch (sim/ref_model/format.hpp: six
-// planes of start, step across and step down for red, green, blue, S, T, Q;
-// the modes with the MIP word; the texture). It is only asked for triangles
+// the shading record (sim/ref_model/format.hpp: six planes of start, step
+// across and step down for red, green, blue, S, T, Q; the modes with the MIP
+// word; the texture; the blending). It is only asked for triangles
 // that Pass 2A found visible, so nothing is culled here.
 //
 //   area    as in tile_setup; below 0: vertices 1 and 2 change places
@@ -38,7 +38,7 @@ module tile_attr (
     input  logic [11:0]   triangle,
     output logic          busy,
     output logic          done,       // one clock: `record` is there
-    output logic [639:0]  record,     // holds until the next `start`
+    output logic [655:0]  record,     // holds until the next `start`
 
     // The memories.
     output logic [11:0]   tri_raddr,
@@ -47,7 +47,7 @@ module tile_attr (
     input  logic [31:0]   pos_q,      // [13:0] x, [27:14] y, [31:28] e
     input  logic [95:0]   att_q,
     output logic [7:0]    look_raddr,
-    input  logic [67:0]   look_q
+    input  logic [77:0]   look_q
 );
     logic [6:0] step;                 // the clock within a triangle; 0: idle
 
@@ -59,7 +59,7 @@ module tile_attr (
     logic [23:0] q24 [3];
     logic signed [23:0] s24 [3], t24 [3];
     /* verilator lint_off UNUSEDSIGNAL */
-    logic [67:0] look;                // the material
+    logic [77:0] look;                // the material
     /* verilator lint_on UNUSEDSIGNAL */
 
     wire textured = look[0];
@@ -236,7 +236,7 @@ module tile_attr (
     logic [67:0]        gu, gv, larger, smaller, part, cand, best, most;
     logic [6:0]         first;
     logic [3:0]         below;
-    logic signed [17:0] sum;
+    logic signed [17:0] sum, sum_part;   // the sum, and it without the table's number
     logic [15:0]        lod;
 
     wire [67:0] g_abs = g[68] ? 68'(-g) : 68'(g);
@@ -306,7 +306,7 @@ module tile_attr (
     logic [43:0] tri_r;
     logic [31:0] pos_r;
     logic [95:0] att_r;
-    logic [67:0] look_r;
+    logic [77:0] look_r;
 
     always_ff @(posedge clk) begin
         tri_r  <= tri_q;
@@ -422,8 +422,11 @@ module tile_attr (
                 quarter_at  <= quarter_at_c;
             end
             7'd66: first <= first_c;
-            7'd67: below <= under[3:0];
-            7'd68: sum <= 18'({first, 4'd0}) + 18'(log_table(below)) - 18'sd819 + 18'($signed(lod));
+            7'd67: begin
+                below    <= under[3:0];
+                sum_part <= 18'({first, 4'd0}) - 18'sd819 + 18'($signed(lod));
+            end
+            7'd68: sum <= sum_part + 18'(log_table(below));
             7'd69: begin
                 if (most == '0)            lod <= 16'h8000;
                 else if (sum > 18'sd32767) lod <= 16'h7FFF;
@@ -448,11 +451,12 @@ module tile_attr (
         end
     end
 
-    // The record as Pass 2B reads it (sim/ref_model/format.hpp, fields 0 to 19).
+    // The record as Pass 2B reads it (sim/ref_model/format.hpp, fields 0 to 20).
     always_comb begin
         for (int i = 0; i < 6; i++) record[96 * i +: 96] = plane[i];
         record[32 * 18 +: 32] = textured ? {5'd0, look[67:64], look[8], look[5], look[4], look[3], look[2], look[1], 1'b1, lod}
                                          : {10'd0, look[5], look[4], 20'd0};
         record[32 * 19 +: 32] = textured ? look[63:32] : 32'd0;
+        record[32 * 20 +: 16] = {look[77:70], 6'd0, look[69:68]};
     end
 endmodule

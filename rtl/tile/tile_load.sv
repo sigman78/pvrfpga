@@ -10,7 +10,8 @@
 //                [87:80] green, [95:88] blue
 //   3 a triangle [11:0] a vertex, [15:12] four bits of the material
 //   8 a material modes, the MIP word's bias, the texture (2), what is beyond
-//                its sides, the depth bias, 2 words of nothing; of the first word
+//                its sides, the depth bias, how a translucent triangle goes
+//                over what is there, a word of nothing; of the first word
 //                [6] no depth test, [7] no depth write, [11:10] culling are
 //                kept a second time, for Pass 2A
 //   301          where each tile's list starts among the entries
@@ -55,7 +56,8 @@ module tile_load #(
     output logic [20:0]          mat_q,      // [1:0] the depth function (rtl/tile/tile_hsr.sv), [2] no depth write,
                                              // [4:3] culling, [20:5] the depth bias, signed
     input  logic [7:0]           look_raddr,
-    output logic [67:0]          look_q,     // a material's first four words, the first lowest, and 4 bits of the fifth
+    output logic [77:0]          look_q,     // a material's first four words, the first lowest, 4 bits of the fifth, and of
+                                             // the seventh [69:68] the blend function, [77:70] the alpha
     input  logic [8:0]           off_raddr,  // 0 .. 300
     output logic [15:0]          off_q,
     input  logic [LIST_AW-1:0]   list_raddr,
@@ -103,7 +105,7 @@ module tile_load #(
     end
 
     assign busy      = (state != L_IDLE);
-    assign triangles = 13'(at_most(17'(n_triangles), 17'd4096));
+    always_ff @(posedge clk) triangles <= 13'(at_most(17'(n_triangles), 17'd4096));   // (there long before the first tile)
 
     // ---- the memories ---------------------------------------------------------------
     logic        pos_we, att_we, tri_we, mat_we, look_we, off_we, list_we;
@@ -112,7 +114,7 @@ module tile_load #(
     assign att_we  = (state == L_RUN) && rsp_valid && part == P_ATT && sub == 3'd5;
     assign tri_we  = (state == L_RUN) && rsp_valid && part == P_TRI && sub == 3'd2;
     assign mat_we  = (state == L_RUN) && rsp_valid && part == P_MAT && sub == 3'd5;
-    assign look_we = (state == L_RUN) && rsp_valid && part == P_MAT && sub == 3'd4;
+    assign look_we = (state == L_RUN) && rsp_valid && part == P_MAT && sub == 3'd6;
     assign off_we  = (state == L_RUN) && rsp_valid && part == P_OFF;
     assign list_we = (state == L_RUN) && rsp_valid && part == P_ENT;
 
@@ -121,7 +123,7 @@ module tile_load #(
     logic [43:0] tri_m, tri2_m;
     logic [31:0] att_pos_m;
     logic [20:0] mat_m;
-    logic [67:0] look_m;
+    logic [77:0] look_m;
     logic [12:0] list_m;
 
     ram_sync #(.WIDTH(44), .DEPTH(4096)) u_pos (
@@ -150,8 +152,8 @@ module tile_load #(
         .clk, .wr_en(mat_we), .wr_addr(item[7:0]), .wr_data({rsp_rdata, w0[11:10], w0[7], w0[12], w0[6]}),
         .rd_en(1'b1), .rd_addr(mat_raddr), .rd_data(mat_m)
     );
-    ram_sync #(.WIDTH(68), .DEPTH(256)) u_look (
-        .clk, .wr_en(look_we), .wr_addr(item[7:0]), .wr_data({rsp_rdata[3:0], w3, w2, w1, w0}),
+    ram_sync #(.WIDTH(78), .DEPTH(256)) u_look (
+        .clk, .wr_en(look_we), .wr_addr(item[7:0]), .wr_data({rsp_rdata[15:8], rsp_rdata[1:0], w4[3:0], w3, w2, w1, w0}),
         .rd_en(1'b1), .rd_addr(look_raddr), .rd_data(look_m)
     );
     ram_sync #(.WIDTH(16), .DEPTH(512)) u_off (

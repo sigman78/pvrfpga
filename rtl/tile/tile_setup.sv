@@ -67,14 +67,18 @@ module tile_setup (
     logic [31:0]        area_abs;
 
     function automatic logic [13:0] least(input logic [13:0] a, input logic [13:0] b, input logic [13:0] c);
-        logic [13:0] m;
-        m = (a < b) ? a : b;
-        return (m < c) ? m : c;
+        logic ab, ac, bc;                // side by side: the choice then waits for one comparison, not two
+        ab = a < b;
+        ac = a < c;
+        bc = b < c;
+        return (ab && ac) ? a : (!ab && bc) ? b : c;
     endfunction
     function automatic logic [13:0] most(input logic [13:0] a, input logic [13:0] b, input logic [13:0] c);
-        logic [13:0] m;
-        m = (a > b) ? a : b;
-        return (m > c) ? m : c;
+        logic ab, ac, bc;
+        ab = a > b;
+        ac = a > c;
+        bc = b > c;
+        return (ab && ac) ? a : (!ab && bc) ? b : c;
     endfunction
 
     // A pixel's centre is at 16 p + 8: the first at or after the smallest

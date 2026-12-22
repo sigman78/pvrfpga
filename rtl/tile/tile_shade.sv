@@ -32,6 +32,12 @@
 // A pixel that no triangle covers goes the same way with the background's
 // colour and no modes.
 //
+// The tile's translucent pixels come behind the 1,024: not out of Pass 2A's
+// memories but from a queue (rtl/tile/tile_quads.sv), each with its tag and
+// depth, straight into T. From there on they are pixels like the others, with
+// `over` set as the top bit of their number. While `fr_more` is high the tile
+// is not over.
+//
 // Stages, each with a pixel for a clock. Only W waits (for its record, or
 // while the pipeline is full). Before it the pixels collect in a queue, and A
 // sends a new one only while that queue has room for all that are on their
@@ -74,6 +80,14 @@ module tile_shade #(
     input  logic [11:0]          rd_tag,
     input  logic [15:0]          rd_depth,
 
+    // The translucent pixels.
+    input  logic                 fr_valid,
+    output logic                 fr_ready,
+    input  logic [9:0]           fr_id,
+    input  logic [11:0]          fr_tag,
+    input  logic [15:0]          fr_depth,
+    input  logic                 fr_more,       // there are some, or some may still come
+
     // The frame's memories (rtl/tile/tile_load.sv).
     output logic [11:0]          tri_raddr,
     input  logic [43:0]          tri_q,
@@ -81,14 +95,15 @@ module tile_shade #(
     input  logic [31:0]          pos_q,
     input  logic [95:0]          att_q,
     output logic [7:0]           look_raddr,
-    input  logic [67:0]          look_q,
+    input  logic [77:0]          look_q,
 
     // To the pixel pipeline.
     output logic                 px_valid,
     input  logic                 px_ready,
     output logic [9:0]           px_id,
-    output logic [1:0]           px_x,
-    output logic [1:0]           px_y,
+    output logic                 px_over,       // translucent
+    output logic [1:0]           px_blend,      //   how it goes over what is there: 0 for an opaque one
+    output logic [7:0]           px_alpha,
     output logic [15:0]          px_depth,
     output logic [2:0][9:0]      px_rgb,
     output logic [31:0]          px_s,
@@ -107,8 +122,7 @@ module tile_shade #(
     output logic                 px_tex_levels,
     output logic [3:0]           px_wrap
 );
-    localparam int unsigned FIELDS = 20;            // of a record, 32 bits each
-    localparam int unsigned RW     = 32 * FIELDS;
+    localparam int unsigned RW     = 32 * 20 + 16;  // a record: 20 fields of 32 bits, and half a one
     localparam int unsigned KEPT   = 16;            // keys
     localparam int unsigned PLACES = 32;            // records
 
@@ -150,13 +164,13 @@ module tile_shade #(
     logic        c_valid;          // C: the memories' registers hold the pixel's
     logic [9:0]  c_id;
 
-    logic        t_valid;          // T
-    logic [9:0]  t_id;
+    logic        t_valid;          // T: from here a pixel's number has `over` on top
+    logic [10:0] t_id;
     logic [11:0] t_tag;
     logic [15:0] t_depth;
 
     logic            x_valid;      // X
-    logic [9:0]      x_id;
+    logic [10:0]     x_id;
     logic [11:0]     x_tag;
     logic [15:0]     x_depth;
     logic            x_none;       // no triangle covers it
@@ -165,21 +179,21 @@ module tile_shade #(
     logic            x_same;       // its tag is that of the pixel in front
 
     logic        y_valid;          // Y
-    logic [9:0]  y_id;
+    logic [10:0] y_id;
     logic [11:0] y_tag;
     logic [15:0] y_depth;
     logic        y_none, y_new;
     logic [4:0]  y_place;
 
     logic        f_valid;          // the queue's pixel
-    logic [9:0]  f_id;
+    logic [10:0] f_id;
     logic [11:0] f_tag;
     logic [15:0] f_depth;
     logic        f_none, f_new;
     logic [4:0]  f_place;
 
     logic        w_valid;          // W
-    logic [9:0]  w_id;
+    logic [10:0] w_id;
     logic [11:0] w_tag;
     logic [15:0] w_depth;
     logic        w_none, w_new;
@@ -187,7 +201,7 @@ module tile_shade #(
     logic        w_ok;             // it needs no record, or its record is there
 
     logic        r_valid;          // R: which record
-    logic [9:0]  r_id;
+    logic [10:0] r_id;
     /* verilator lint_off UNUSEDSIGNAL */
     logic [11:0] r_tag;            // (for the assertion below)
     /* verilator lint_on UNUSEDSIGNAL */
@@ -196,7 +210,7 @@ module tile_shade #(
     logic [4:0]  r_which;
 
     logic          m_valid;        // M: the record
-    logic [9:0]    m_id;
+    logic [10:0]   m_id;
     logic [15:0]   m_depth;
     logic          m_none;
     /* verilator lint_off UNUSEDSIGNAL */
@@ -204,7 +218,7 @@ module tile_shade #(
     /* verilator lint_on UNUSEDSIGNAL */
 
     logic          s_valid;        // S: the products
-    logic [9:0]    s_id;
+    logic [10:0]   s_id;
     logic [15:0]   s_depth;
     logic          s_none;
     logic [31:0]   s_start [6];
@@ -212,16 +226,16 @@ module tile_shade #(
     logic [15:0]   s_xh [6], s_yh [6];     // the upper 16 bits' products, as far as they count
 
     logic          v_valid;        // V
-    logic [9:0]    v_id;
+    logic [10:0]   v_id;
     logic [15:0]   v_depth;
     logic          v_none;
     logic [31:0]   v_start [6];
     logic [31:0]   v_px [6], v_py [6];
     /* verilator lint_off UNUSEDSIGNAL */
-    logic [63:0]   v_modes;
+    logic [79:0]   v_modes;
     /* verilator lint_on UNUSEDSIGNAL */
     /* verilator lint_off UNUSEDSIGNAL */
-    logic [63:0]   s_modes;        // fields 18 and 19
+    logic [79:0]   s_modes;        // fields 18 to 20
     /* verilator lint_on UNUSEDSIGNAL */
 
     // T's tag against the keys.
@@ -257,7 +271,7 @@ module tile_shade #(
     logic [6:0]  ahead;                     // pixels sent by A that W has not taken
 
     /* verilator lint_off PINCONNECTEMPTY */
-    fifo_sync #(.WIDTH(10 + 12 + 16 + 2 + 5), .DEPTH(FRONT)) u_front (
+    fifo_sync #(.WIDTH(11 + 12 + 16 + 2 + 5), .DEPTH(FRONT)) u_front (
         .clk, .rst,
         .in_data  ({y_id, y_tag, y_depth, y_none, y_new, y_place}),
         .in_valid (y_valid),
@@ -270,9 +284,17 @@ module tile_shade #(
 
     wire send = !a_next[10] && ahead != 7'(FRONT) && span_ok;
 
+    // The translucent pixels' turn: the 1,024 are all past C. (In a register: it goes a long way. So
+    // there must be room for the pixels of the clocks in between.)
+    always_ff @(posedge clk)
+        fr_ready <= a_next[10] && !a_valid && !b_valid && !start && !rst && ahead <= 7'(FRONT - 4) && span_ok;
+    wire   fr_take  = fr_valid && fr_ready;
+
     // P, and the queue.
     typedef struct packed {
-        logic [9:0]      id;
+        logic [10:0]     id;
+        logic [1:0]      blend;
+        logic [7:0]      alpha;
         logic [15:0]     depth;
         logic [2:0][9:0] rgb;
         logic [31:0]     s, t, q;
@@ -298,9 +320,10 @@ module tile_shade #(
     );
     /* verilator lint_on PINCONNECTEMPTY */
 
-    assign px_id         = px.id;
-    assign px_x          = px.id[1:0];
-    assign px_y          = px.id[6:5];
+    assign px_id         = px.id[9:0];
+    assign px_over       = px.id[10];
+    assign px_blend      = px.blend;
+    assign px_alpha      = px.alpha;
     assign px_depth      = px.depth;
     assign px_rgb        = px.rgb;
     assign px_s          = px.s;
@@ -351,11 +374,11 @@ module tile_shade #(
         b_id    <= a_id;
         c_valid <= b_valid;
         c_id    <= b_id;
-        t_valid <= c_valid;
-        t_id    <= c_id;
-        t_tag   <= rd_tag;
-        t_depth <= rd_depth;
-        ahead   <= ahead + 7'(send) - 7'(f_valid && w_load);
+        t_valid <= c_valid || fr_take;
+        t_id    <= c_valid ? {1'b0, c_id} : {1'b1, fr_id};
+        t_tag   <= c_valid ? rd_tag : fr_tag;
+        t_depth <= c_valid ? rd_depth : fr_depth;
+        ahead   <= ahead + 7'(send || fr_take) - 7'(f_valid && w_load);
         // X
         x_valid <= t_valid;
         x_id    <= t_id;
@@ -426,7 +449,7 @@ module tile_shade #(
                 s_yl[i]    <= m_rec[96 * i + 64 +: 16] * 26'(screen_y);
                 s_yh[i]    <= 16'(m_rec[96 * i + 80 +: 16] * 26'(screen_y));
             end
-            s_modes <= m_rec[32 * 18 +: 64];
+            s_modes <= m_rec[32 * 18 +: 80];
         end
         // V
         v_valid <= s_valid;
@@ -446,6 +469,8 @@ module tile_shade #(
             p_valid <= v_valid;
             p.id    <= v_id;
             p.depth <= v_depth;
+            p.blend <= v_id[10] ? v_modes[65:64] : 2'd0;
+            p.alpha <= v_modes[79:72];
             if (v_none) begin
                 p.rgb     <= {{2'b00, background[15:11], background[15:13]}, {2'b00, background[10:5], background[10:9]},
                               {2'b00, background[4:0], background[4:2]}};
@@ -518,7 +543,7 @@ module tile_shade #(
         end
     end
 
-    assign busy = !a_next[10] || (ahead != 7'd0) || w_valid || r_valid || m_valid || s_valid || v_valid || p_valid || px_valid || taken
+    assign busy = !a_next[10] || fr_more || (ahead != 7'd0) || w_valid || r_valid || m_valid || s_valid || v_valid || p_valid || px_valid || taken
                   || (on_the_way != 5'd0) || (todo != fill) || su_run || su_busy;
 `ifndef SYNTHESIS
     always_ff @(posedge clk) begin
@@ -527,6 +552,10 @@ module tile_shade #(
                 else $error("tile_shade: a pixel reads a record that is not its triangle's");
             assert (!(su_done && r_valid && !r_none && r_which == todo))
                 else $error("tile_shade: a record written while a pixel reads it");
+            assert (!(c_valid && fr_take))
+                else $error("tile_shade: a translucent pixel before the tile's own are through");
+            assert (ahead <= 7'(FRONT))
+                else $error("tile_shade: more pixels in front of W than the queue holds");
             assert (span <= 5'd16)
                 else $error("tile_shade: more new triangles on the way than places to spare");
         end

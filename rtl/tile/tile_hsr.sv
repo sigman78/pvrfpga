@@ -5,9 +5,10 @@
 // sim/ref_model/indexed.cpp's board_records gives a tile. The tile's depths
 // and tags (a triangle's number; 0xFFF: none) are kept in four memories of
 // 256 entries, one for each of the four pixels of a 2 x 2 quad: a quad's
-// pixels are then read, compared and written in one clock. There are two
-// sets of the four: this pass fills one (`set`) while Pass 2B reads the tile
-// before out of the other.
+// pixels are then read, compared and written in one clock. What Pass 2B
+// needs, a pixel's tag and the depth of what is visible, is there in two
+// sets: this pass fills one (`set`) while Pass 2B reads the tile before out of
+// the other. The depths that triangles are tested against are this pass's own.
 //
 //   1. The depths are set to the farthest and the tags to "none" (256
 //      clocks).
@@ -15,9 +16,10 @@
 //      (rtl/tile/tile_load.sv), from `first` up to `stop`. For each entry the
 //      triangle is set up from its vertices (rtl/tile/tile_setup.sv): three
 //      edge functions, the depth plane, the bounding box. The next triangle
-//      is set up while the one before is walked. An entry that is
-//      translucent, names no triangle of the frame, or whose triangle is not
-//      drawn (no area, culled) is passed over.
+//      is set up while the one before is walked. An entry that names no
+//      triangle of the frame, or whose triangle is not drawn (no area,
+//      culled) is passed over. The first translucent entry ends the pass, and
+//      `more` says that there is one.
 //   3. The walk: the part of the bounding box in this tile, by blocks of
 //      8 x 8 pixels. A block is left out if the triangle has no pixel in it
 //      (an edge function negative at all its corners) or cannot win one
@@ -38,6 +40,15 @@
 // read meets a write on its way.
 //
 // Pass 2B reads the other set through `rd_*`, at any time.
+//
+// The translucent triangles of the tile come in a second pass (`start_over`,
+// when the first is done and `more` is high; tx, ty, first, stop still hold).
+// It goes on in the list where the first stopped, against the depths the
+// first has left, and walks the same way; but the pixels a triangle wins are
+// not written into a set, which has gone to Pass 2B with the tile. They go out
+// as quads (`qd_*`, to rtl/tile/tile_quads.sv), one after the other, and the
+// walk stands still while `qd_room` is low. An opaque entry behind a
+// translucent one is passed over and counted.
 module tile_hsr #(
     parameter int unsigned LIST_AW = 14      // the lists have 2**LIST_AW entries in all
 ) (
@@ -45,10 +56,12 @@ module tile_hsr #(
     input  logic                 rst,        // synchronous, active high
 
     input  logic                 start,      // one clock, not while busy
+    input  logic                 start_over, // the same, for the tile's translucent triangles
     output logic                 busy,
+    output logic                 more,       // when done: there are some
     input  logic [4:0]           tx,         // the tile; these hold while busy
     input  logic [3:0]           ty,
-    input  logic                 set,        // the set of memories it goes into
+    input  logic                 set,        // the set of memories it goes into (not in the second pass)
     input  logic [LIST_AW:0]     first,      // its list: from this entry
     input  logic [LIST_AW:0]     stop,       // up to this one, which is not its own
     input  logic [12:0]          triangles,  // how many the frame has
@@ -61,8 +74,16 @@ module tile_hsr #(
     output logic [11:0]          rd_tag,
     output logic [15:0]          rd_depth,
 
+    // The second pass's pixels.
+    output logic                 qd_valid,
+    output logic [3:0]           qd_mask,
+    output logic [7:0]           qd_addr,
+    output logic [11:0]          qd_tag,
+    output logic [3:0][15:0]     qd_depth,
+    input  logic                 qd_room,    // for those already on their way
+
     output logic [31:0]          quads,      // quads visited, since reset: for the counters
-    output logic [15:0]          passed,     // entries passed over because they name no triangle, since reset
+    output logic [15:0]          passed,     // entries passed over: no triangle, or out of order; since reset
 
     // The frame's memories.
     output logic [LIST_AW-1:0]   list_raddr,
@@ -75,23 +96,35 @@ module tile_hsr #(
     input  logic [20:0]          mat_q
 );
     // ---- the four memories --------------------------------------------------------
-    // A pixel's word: the depth of what is visible there (fog goes by it), the
-    // depth later triangles are tested against (another one where a triangle
-    // without depth write has won), the tag.
-    logic [43:0] bank_q [2][4];
+    // A pixel's word in a set: the depth of what is visible there (fog goes by
+    // it), the tag. Beside them the depth later triangles are tested against
+    // (another one where a triangle without depth write has won).
+    logic [27:0] bank_q [2][4];
     logic [7:0]  bank_raddr [2];
     logic [3:0]  bank_we [2];
     logic [7:0]  bank_waddr;
-    logic [43:0] bank_wdata [4];
+    logic [27:0] bank_wdata [4];
+    logic [15:0] test_q [4], test_wdata [4];
+    logic [3:0]  test_we;
+    logic [7:0]  walk_addr;
 
     for (genvar s = 0; s < 2; s++) begin : g_set
         for (genvar k = 0; k < 4; k++) begin : g_bank
-            ram_sync #(.WIDTH(44), .DEPTH(256)) u_ram (
+            ram_sync #(.WIDTH(28), .DEPTH(256)) u_ram (
                 .clk, .wr_en(bank_we[s][k]), .wr_addr(bank_waddr), .wr_data(bank_wdata[k]),
                 .rd_en(1'b1), .rd_addr(bank_raddr[s]), .rd_data(bank_q[s][k])
             );
         end
     end
+
+    for (genvar k = 0; k < 4; k++) begin : g_test
+        ram_sync #(.WIDTH(16), .DEPTH(256)) u_ram (
+            .clk, .wr_en(test_we[k]), .wr_addr(bank_waddr), .wr_data(test_wdata[k]),
+            .rd_en(1'b1), .rd_addr(walk_addr), .rd_data(test_q[k])
+        );
+    end
+
+    logic over;                              // the second pass
 
     // ---- the triangles, one after the other -----------------------------------------
     localparam int unsigned WORDS = 22;      // of a record: fields 0 to 10
@@ -139,8 +172,11 @@ module tile_hsr #(
                 fstate         <= F_ADDR;
             end
             F_ADDR: begin
-                if (in_translucent || {1'b0, in_tag} >= triangles) begin
-                    if (!in_translucent) passed <= passed + 16'd1;
+                if (in_translucent && !over) begin           // the first pass's end
+                    more   <= 1'b1;
+                    fstate <= F_IDLE;
+                end else if (in_translucent != over || {1'b0, in_tag} >= triangles) begin
+                    passed <= passed + 16'd1;
                     entry  <= entry + (LIST_AW + 1)'(1);
                     fstate <= F_ENTRY;
                 end else begin
@@ -176,6 +212,12 @@ module tile_hsr #(
             entry      <= first;
             next_valid <= 1'b0;
             fstate     <= F_ENTRY;
+            over       <= 1'b0;
+            more       <= 1'b0;
+        end
+        if (start_over) begin                // from the entry where the first pass stopped
+            fstate     <= F_ENTRY;
+            over       <= 1'b1;
         end
 
         if (rst) begin
@@ -183,6 +225,8 @@ module tile_hsr #(
             next_valid <= 1'b0;
             su_start   <= 1'b0;
             passed     <= 16'd0;
+            over       <= 1'b0;
+            more       <= 1'b0;
         end
     end
 
@@ -321,7 +365,9 @@ module tile_hsr #(
     logic [2:0]  qx, qy;                     // the quad it is at (its upper left pixel)
     logic signed [31:0] e_row [3], e_cur [3];  // the edge functions at the row's first quad, and at this one
     logic [31:0]        z_row, z_cur;
-    wire [7:0]   walk_addr = {w_by, qy[2:1], w_bx, qx[2:1]};
+    assign walk_addr = {w_by, qy[2:1], w_bx, qx[2:1]};
+    logic        hold;                       // no room for the second pass's quads: the walk stands still
+    always_ff @(posedge clk) hold <= over && !qd_room;
 
     // A quad's four pixels: k[0] is "the right one", k[1] "the lower one".
     logic [3:0]  inside_c;
@@ -350,7 +396,8 @@ module tile_hsr #(
     logic [15:0] b_depth [4];
     logic [7:0]  b_addr;
     logic [11:0] b_tag;
-    logic [43:0] bank_r [2][4];  // the memories' words, in registers
+    logic [27:0] bank_r [2][4];  // the memories' words, in registers
+    logic [15:0] test_r [4];
     logic        a_no_write, b_no_write;
     logic [1:0]  a_func, b_func;
     logic        a_valid;
@@ -369,7 +416,7 @@ module tile_hsr #(
 
     // The walk takes the block waiting in P2 when it is free, or at its last
     // quad; then the blocks behind move up.
-    wire w_free  = !walking || last;
+    wire w_free  = !walking || (last && !hold);
     wire advance = !p2_valid || w_free;
 
     function automatic logic wins(input logic [1:0] how, input logic [15:0] depth, input logic [15:0] there);
@@ -379,20 +426,25 @@ module tile_hsr #(
         return (how == ALWAYS) || (how != EQUAL && nearer) || (how[1] && same);
     endfunction
 
-    // (Each set's comparison is with its own registers: which set it is
-    // only says whose result counts.)
+    logic [3:0] won;
     always_comb begin
         bank_waddr = b_addr;
         for (int k = 0; k < 4; k++) begin
-            bank_wdata[k] = {b_depth[k], !b_no_write ? b_depth[k] : set ? bank_r[1][k][27:12] : bank_r[0][k][27:12], b_tag};
-            for (int s = 0; s < 2; s++)
-                bank_we[s][k] = b_valid && b_inside[k] && set == 1'(s) && wins(b_func, b_depth[k], bank_r[s][k][27:12]);
+            won[k]        = b_valid && b_inside[k] && wins(b_func, b_depth[k], test_r[k]);
+            bank_wdata[k] = {b_depth[k], b_tag};
+            test_wdata[k] = b_depth[k];
+            test_we[k]    = won[k] && !b_no_write;
+            for (int s = 0; s < 2; s++) bank_we[s][k] = won[k] && !over && set == 1'(s);
         end
         if (wstate == W_CLEAR) begin
             bank_we[0] = {4{!set}};
             bank_we[1] = {4{set}};
+            test_we    = 4'b1111;
             bank_waddr = clear_at;
-            for (int k = 0; k < 4; k++) bank_wdata[k] = {16'hFFFF, 16'hFFFF, 12'hFFF};
+            for (int k = 0; k < 4; k++) begin
+                bank_wdata[k] = {16'hFFFF, 12'hFFF};
+                test_wdata[k] = 16'hFFFF;
+            end
         end
         // Read: the walk's quad in its set, Pass 2B's pixel in the other.
         for (int s = 0; s < 2; s++) bank_raddr[s] = (set == 1'(s)) ? walk_addr : {rd_y[4:1], rd_x[4:1]};
@@ -403,13 +455,20 @@ module tile_hsr #(
         rd_which   <= {rd_y[0], rd_x[0]};
         rd_which_r <= rd_which;
         bank_r     <= bank_q;
+        test_r     <= test_q;
+        // The second pass's pixels.
+        qd_valid   <= over && |won && !rst;
+        qd_mask    <= won;
+        qd_addr    <= b_addr;
+        qd_tag     <= b_tag;
+        for (int k = 0; k < 4; k++) qd_depth[k] <= b_depth[k];
     end
-    assign rd_depth = bank_r[!set][rd_which_r][43:28];
+    assign rd_depth = bank_r[!set][rd_which_r][27:12];
     assign rd_tag   = bank_r[!set][rd_which_r][11:0];
 
     logic walked_all;      // nothing left to fetch or walk
     assign walked_all = (fstate == F_IDLE) && !next_valid;
-    assign busy = (wstate != W_IDLE) || (fstate != F_IDLE) || a_valid || b_valid;
+    assign busy = (wstate != W_IDLE) || (fstate != F_IDLE) || a_valid || b_valid || qd_valid;
 
     always_ff @(posedge clk) begin
         a_valid  <= 1'b0;
@@ -556,7 +615,7 @@ module tile_hsr #(
                 end
 
                 // The quads.
-                if (walking) begin
+                if (walking && !hold) begin
                     a_valid  <= 1'b1;
                     a_inside <= inside_c;
                     a_depth  <= depth_c;
@@ -611,6 +670,7 @@ module tile_hsr #(
             clear_at <= 8'd0;
             wstate   <= W_CLEAR;
         end
+        if (start_over) wstate <= W_READY;   // the depths and the blocks' words stay as they are
 
         if (rst) begin
             wstate   <= W_IDLE;
