@@ -1,6 +1,6 @@
 // The division for perspective: a pixel's texture coordinates, u = S / Q
-// and v = T / Q, for a new pixel in every clock; and which of the texture's
-// MIP levels the pixel is drawn from.
+// and v = T / Q, for a new pixel in every clock, in texels of the MIP level
+// that the pixel is drawn from.
 //
 // S, T and Q are what the rasteriser steps across a triangle: u/w, v/w and
 // 1/w, which change evenly on the screen where u and v themselves do not
@@ -24,32 +24,14 @@
 //                 32768 .. 65536
 //   clock 19      S's and T's 18 bits times r, one multiplier block each.
 //                 Bits 33..16 of the products are u and v.
-//   clock 20      u and v shifted right by the level (below): from here on
+//   clock 20      u and v shifted right by the level: from here on
 //                 they count in texels of that level
 //
 // Shifting Q and S by the same n changes nothing about S / Q, which is why
 // that is free. It is also what a floating point number does: n is the
 // exponent, the 16 bits are the mantissa.
 //
-// The level. A texture drawn small is drawn from a smaller MIP level of itself
-// ("MIP level": level 1 is half as wide, level 2 a quarter), the one whose
-// texels are about a pixel large on the screen. How many texels a pixel
-// covers goes with 1 / Q**2 across a triangle, so the level is minus twice
-// the log2 of Q, plus a number for the whole triangle that the PC works
-// out (`lod_base`). And log2 of Q is nearly there: n is its whole part (31 - n
-// is), and the mantissa's bits below the first are close to its fraction.
-// In sixteenths of a level, while the reciprocal is being divided out:
-//
-//   clock 3       32 * n less the 5 bits below the mantissa's first
-//   clock 4       plus `lod_base`
-//   clock 5       the whole levels of that, but at least 0 and at most `last_level`
-//
-// For a trilinear pixel, a blend of two levels, its own and the next, the
-// rasteriser sends it through here twice, the second time with `next_level`: that
-// gives the level after its own. Both times `lod_frac` is how far the pixel is
-// from its own level towards the next, the sixteenths that the whole levels
-// leave over; 0 where there is no next level (at the last one, and below
-// level 0), and then `next_level` changes nothing.
+// The level comes with the pixel (rtl/shade/rast_level.sv works it out, before the pixel is here) and waits for the division.
 //
 // How good: exact when Q is a power of two (r is then 65536, everything
 // else is shifts), which is so for every triangle without perspective, as
@@ -62,14 +44,11 @@ module rast_persp (
     input  logic [31:0] s,          // signed
     input  logic [31:0] t,          // signed
     input  logic [31:0] q,          // not signed; 0 is taken as 1
-    input  logic [15:0] lod_base,   // signed, sixteenths of a level: the level where Q is 2**31
-    input  logic [3:0]  last_level, // the last level there is; 0: there are no further MIP levels
-    input  logic        next_level, // the level after the pixel's own, if there is one
+    input  logic [3:0]  level_in,   // the texture's MIP level to draw from
 
     output logic signed [17:0] u,   // 20 clocks later: sixteenths of a texel of the level
     output logic signed [17:0] v,
-    output logic [3:0]  level,      // with them: 0 .. last_level
-    output logic [3:0]  lod_frac    // sixteenths of the way from the pixel's own level to the next
+    output logic [3:0]  level       // with them: level_in
 );
     localparam int unsigned DIV = 16;   // clocks the reciprocal takes
 
@@ -97,21 +76,10 @@ module rast_persp (
     wire  [31:0] q_shifted = q_1 << n_1;     // its top bit is 1, unless Q is 0: taken as 1 either way
     /* verilator lint_on UNUSEDSIGNAL */
     logic [14:0] mantissa_2;
-    logic [4:0]  n_2;
 
-    // Clocks 3 to 5: the level; then it waits for the division, [k] in clock k.
-    // `lod_base` and `last_level` go along with their pixel until they are used.
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic [15:0]        base_w [1:3];
-    /* verilator lint_on UNUSEDSIGNAL */
-    logic [3:0]         last_w [1:4];
-    logic               up_w [1:4];
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic signed [10:0] far_3;    // -31 .. 992
-    logic signed [16:0] lod_4;
-    /* verilator lint_on UNUSEDSIGNAL */
-    logic [3:0]         lw [5:19];
-    logic [3:0]         fw [5:19];
+    // The level waits for the division: [19] is 19 clocks after it came in.
+    logic [3:0]  level_19;
+    delay_line #(.WIDTH(4), .DELAY(19)) u_level (.clk, .in(level_in), .out(level_19));
 
     // S and T wait for the reciprocal: [k] is k clocks after clock 2.
     logic signed [17:0] sw [0:DIV];
@@ -146,38 +114,11 @@ module rast_persp (
             tw[k] <= tw[k-1];
         end
 
-        n_2   <= n_1;
-        far_3 <= $signed({1'b0, n_2, 5'd0}) - $signed({6'd0, mantissa_2[14:10]});
-        base_w[1] <= lod_base;
-        last_w[1] <= last_level;
-        up_w[1]   <= next_level;
-        for (int k = 2; k <= 3; k++) base_w[k] <= base_w[k-1];
-        for (int k = 2; k <= 4; k++) begin
-            last_w[k] <= last_w[k-1];
-            up_w[k]   <= up_w[k-1];
-        end
-        lod_4 <= $signed({base_w[3][15], base_w[3]}) + 17'(far_3);
-        if (lod_4[16]) begin                                 // below 0
-            lw[5] <= 4'd0;
-            fw[5] <= 4'd0;
-        end else if (lod_4[15:4] >= 12'(last_w[4])) begin    // the last level, or beyond it
-            lw[5] <= last_w[4];
-            fw[5] <= 4'd0;
-        end else begin
-            lw[5] <= lod_4[7:4] + 4'(up_w[4]);
-            fw[5] <= lod_4[3:0];
-        end
-        for (int k = 6; k <= 19; k++) begin
-            lw[k] <= lw[k-1];
-            fw[k] <= fw[k-1];
-        end
-
         u_19 <= su[33:16];
         v_19 <= tv[33:16];
 
-        u     <= u_19 >>> lw[19];
-        v     <= v_19 >>> lw[19];
-        level <= lw[19];
-        lod_frac  <= fw[19];
+        u     <= u_19 >>> level_19;
+        v     <= v_19 >>> level_19;
+        level <= level_19;
     end
 endmodule

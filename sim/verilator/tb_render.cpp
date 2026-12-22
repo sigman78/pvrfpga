@@ -185,7 +185,8 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     // "odd" is the mesh with what no scene has: two of every five triangles culled by a material of their own
     // (one by each sign of the area), every seventh list entry translucent (moved behind its tile's opaque ones,
     // as the format wants it), and at the end of the last tile's list five entries to be passed over: three that
-    // name no triangle, one of them translucent, and then an opaque triangle behind a translucent one.
+    // name no triangle, one of them translucent, and then an opaque triangle behind a translucent one. And its materials
+    // have no texture, but every switch for one: MIP levels, two of them, a size.
     bool odd = name == "odd";
     const Scene* scene = find_scene(odd ? "mesh" : name);
     if (!scene) {
@@ -202,6 +203,7 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     uint32_t passed_over = 0;
     if (odd) {
         IndexedFrame& f = indexed.frame;
+        for (IndexedMaterial& each : f.materials) each.mip = each.trilinear = each.tex_levels = true, each.tex_nu = each.tex_nv = 6;
         IndexedMaterial m = f.materials[0];
         m.cull = CULL_NEGATIVE, f.materials.push_back(m);
         m.cull = CULL_POSITIVE, f.materials.push_back(m);

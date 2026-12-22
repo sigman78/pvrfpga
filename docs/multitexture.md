@@ -110,6 +110,9 @@ It helps with one texture too. Town with 12 different wall textures, seeds 1 to 
 
 ## A level with light maps
 
+(Measured before the second MIP level was left out where it does not count. With that, trilinear frames of the design as it is, a light map as a second pass, take 14% fewer clocks
+and without light maps 19%: `hist/2026-12-22-second-level.md`. The prototype was not measured again.)
+
 The scenes above have one light map with made-up places. `halls` (`sim/ref_model/halls.cpp`) is made as Quake's levels are: corridors and a hall at a texel to a unit,
 25 textures, a light map for each surface with a texel every 16 units and shadows, those of the whole level packed by GLQuake's rule into pages of 128 x 128, and what can be
 seen from eight places, 95 to 308 triangles before the light maps. Measured in simulation of the prototype (12-word vertices in every column) with the cache of
@@ -178,7 +181,7 @@ unless they say otherwise. Nothing here is decided.
 
 | | saving, trilinear / bilinear, clocks | cost | state |
 | --- | --- | --- | --- |
-| The second MIP level only if it counts (idea 19 of `goal-10k-tri.md`) | 154,263 / -1,539 for both at each pixel. The second pass gains as much (checked: 14.2% / -0.2%) | 162 LUT4, 384 registers | tried; not placed |
+| The second MIP level only if it counts (idea 19 of `goal-10k-tri.md`) | 154,263 / -1,539 for both at each pixel. The second pass gains as much (checked: 14.2% / -0.2%) | 162 LUT4, 384 registers | **built** for the design as it is (`hist/2026-12-22-second-level.md`); the prototype does not have it |
 | The light maps put where they collide least with the walls (20 blocks further in `halls`) | 4,704 / 2,082 | none; the PC looks for the place | tried; for one level |
 | **A second sampler for the light map alone**, bilinear, with a cache of 128 blocks in two ways, at work in the same clock | about 290,000 to 300,000 / 270,000 to 280,000 (estimate) | 3,000 to 5,000 LUT4, 16 to 22 block RAMs, 19 to 22 multipliers (estimate); coordinates, misses and results of two paths to be kept together | estimate only; high risk |
 | A cache of 1,024 blocks in two ways | 22,155 / 13,855 | 36 block RAMs: 10 would be left with the prototype's 162 | tried |

@@ -332,8 +332,8 @@ module tile_render #(
     logic [15:0]        px_depth;
     logic [2:0][9:0]    px_rgb;
     logic [31:0]        px_s, px_t, px_q;
-    logic [15:0]        px_lod;
-    logic               px_texture, px_filter, px_mip, px_trilinear, px_fog, px_dither, px_tex_levels;
+    logic [3:0]         px_level, px_frac;
+    logic               px_texture, px_filter, px_trilinear, px_fog, px_dither;
     logic [3:0]         px_wrap;
     logic [1:0]         px_tex_format;
     logic [AW-1:0]      px_tex_base;
@@ -350,9 +350,9 @@ module tile_render #(
         .rd_x, .rd_y, .rd_tag, .rd_depth,
         .fr_valid, .fr_ready, .fr_id, .fr_won, .fr_tag, .fr_depth, .fr_more(b_over || !qd_empty),
         .tri_raddr(sh_tri_raddr), .tri_q(sh_tri_q), .vtx_raddr(sh_vtx_raddr), .pos_q(sh_pos_q), .att_q, .look_raddr, .look_q,
-        .px_valid, .px_ready, .px_id, .px_over, .px_blend, .px_alpha, .px_alpha_ref, .px_func, .px_no_write, .px_won, .px_depth, .px_rgb, .px_s, .px_t, .px_q, .px_lod,
-        .px_texture, .px_filter, .px_mip, .px_trilinear, .px_fog, .px_dither, .px_tex_base, .px_tex_nu, .px_tex_nv,
-        .px_tex_levels, .px_wrap, .px_tex_format
+        .px_valid, .px_ready, .px_id, .px_over, .px_blend, .px_alpha, .px_alpha_ref, .px_func, .px_no_write, .px_won, .px_depth, .px_rgb, .px_s, .px_t, .px_q, .px_level, .px_frac,
+        .px_texture, .px_filter, .px_trilinear, .px_fog, .px_dither, .px_tex_base, .px_tex_nu, .px_tex_nv,
+        .px_wrap, .px_tex_format
     );
 
     // What the blender needs of a pixel goes through the pipeline as its number.
@@ -390,19 +390,17 @@ module tile_render #(
         .in_s         (px_s),
         .in_t         (px_t),
         .in_q         (px_q),
-        .in_lod       (px_lod),
+        .in_level     (px_level),
+        .in_frac      (px_frac),
         .in_texture   (px_texture),
         .in_filter    (px_filter),
-        .in_mip       (px_mip),
-        .in_trilinear       (px_trilinear),
-        .in_trilinear_only  (1'b1),
+        .in_trilinear (px_trilinear),
         .in_fog       (px_fog),
         // Multiplied: to white; added: to black; the two for a second texture (4, 5): to grey.
         .in_fade      ({px_blend[2] || px_blend[1:0] == 2'd3, px_blend[2] || px_blend[1:0] == 2'd1}),
         .in_tex_base  (px_tex_base),
         .in_tex_nu    (px_tex_nu),
         .in_tex_nv    (px_tex_nv),
-        .in_tex_levels(px_tex_levels),
         .in_wrap      (px_wrap),
         .in_tex_format(px_tex_format),
         .out_valid, .out_id, .out_rgb, .out_alpha,

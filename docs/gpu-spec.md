@@ -220,7 +220,7 @@ Mode word:
 | TEX-7 | Affine mapping | equal 1/w at the three vertices | `OK` |
 | TEX-8 | Magnification and minification filter | NEAREST or LINEAR (4 fraction bits each way), one bit for both | `OK` |
 | TEX-9 | Separate min and mag filters | none | `?` |
-| TEX-10 | MIP filter | none, NEAREST level, or LINEAR between two levels | `OK` |
+| TEX-10 | MIP filter | none, NEAREST level, or LINEAR between two levels. LINEAR takes a pixel a second clock, but only where the second level has a weight | `OK` |
 | TEX-11 | LOD selection | once a triangle from the planes' steps, then per pixel by 1/w | `OK` |
 | TEX-12 | LOD bias | per material | `OK` |
 | TEX-13 | Fixed level | per material. **Suspected defect:** `rast_persp` adds the term that depends on 1/w to a named level as well, so with perspective other levels are used than the one named. Right only where all three vertices are at one distance, as the comment at `Material::level` (`setup.hpp`) says. The model does the same, so no test shows it. Candidate: a flag "named" carried to `rast_persp`, which then leaves the term out; model first | `?` with perspective; `OK` without |

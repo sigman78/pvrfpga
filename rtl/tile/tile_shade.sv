@@ -59,7 +59,8 @@
 //   M   the multiplications
 //   S   the products, in halves of 16 bits
 //   V   the halves put together
-//   P   the sums: what the pixel pipeline takes, into the queue
+//   P   the sums: what the pixel pipeline takes, into the queue; and in the four clocks after that
+//       the pixel's MIP level (rtl/shade/rast_level.sv), into the same queue
 module tile_shade #(
     parameter int unsigned AW = 24
 ) (
@@ -114,17 +115,16 @@ module tile_shade #(
     output logic [31:0]          px_s,
     output logic [31:0]          px_t,
     output logic [31:0]          px_q,
-    output logic [15:0]          px_lod,
+    output logic [3:0]           px_level,      // the MIP level,
+    output logic [3:0]           px_frac,       //   and the sixteenths from there to the next
     output logic                 px_texture,
     output logic                 px_filter,
-    output logic                 px_mip,
-    output logic                 px_trilinear,
+    output logic                 px_trilinear,  // the next one counts too
     output logic                 px_fog,
     output logic                 px_dither,
     output logic [AW-1:0]        px_tex_base,
     output logic [3:0]           px_tex_nu,
     output logic [3:0]           px_tex_nv,
-    output logic                 px_tex_levels,
     output logic [3:0]           px_wrap,
     output logic [1:0]           px_tex_format
 );
@@ -306,8 +306,7 @@ module tile_shade #(
         logic [15:0]     depth;
         logic [2:0][9:0] rgb;
         logic [31:0]     s, t, q;
-        logic [15:0]     lod;
-        logic            texture, filter, mip, trilinear, fog, dither, tex_levels;
+        logic            texture, filter, fog, dither;
         logic [3:0]      wrap;
         logic [1:0]      tex_format;
         logic [AW-1:0]   tex_base;
@@ -317,17 +316,37 @@ module tile_shade #(
     logic   p_valid;
     pixel_t p, px;
 
-    /* verilator lint_off PINCONNECTEMPTY */
-    fifo_sync #(.WIDTH($bits(pixel_t)), .DEPTH(QUEUE)) u_queue (
-        .clk, .rst,
-        .in_data  (p),
-        .in_valid (p_valid),
-        .in_ready (),                       // always, by `room`
-        .out_data (px),
-        .out_valid(px_valid),
-        .out_ready(px_ready)
+    // The pixel's MIP level comes four clocks after P, straight into the queue: the pixel is in it by then, and is offered
+    // when it has its level.
+    logic [15:0] p_lod;
+    logic [3:0]  p_last;                    // the texture's last level, or 0
+    logic        p_trilinear;
+    logic [3:0]  l_valid;                   // P's pixel, one to four clocks later
+    logic [3:0]  l_level, l_frac;
+    logic        l_two;
+
+    rast_level u_level (
+        .clk,
+        .q         (p.q),
+        .lod_base  (p_lod),
+        .last_level(p_last),
+        .trilinear (p_trilinear),
+        .level     (l_level),
+        .frac      (l_frac),
+        .two       (l_two)
     );
-    /* verilator lint_on PINCONNECTEMPTY */
+
+    fifo_late #(.EARLY($bits(pixel_t)), .LATE(9), .DEPTH(QUEUE)) u_queue (
+        .clk, .rst,
+        .early_data (p),
+        .early_valid(p_valid),              // there is room, by `on_the_way`
+        .late_data  ({l_two, l_level, l_frac}),
+        .late_valid (l_valid[3]),
+        .out_early  (px),
+        .out_late   ({px_trilinear, px_level, px_frac}),
+        .out_valid  (px_valid),
+        .out_ready  (px_ready)
+    );
 
     assign px_id         = px.id[9:0];
     assign px_over       = px.id[10];
@@ -342,14 +361,10 @@ module tile_shade #(
     assign px_s          = px.s;
     assign px_t          = px.t;
     assign px_q          = px.q;
-    assign px_lod        = px.lod;
     assign px_texture    = px.texture;
     assign px_filter     = px.filter;
-    assign px_mip        = px.mip;
-    assign px_trilinear  = px.trilinear;
     assign px_fog        = px.fog;
     assign px_dither     = px.dither;
-    assign px_tex_levels = px.tex_levels;
     assign px_wrap       = px.wrap;
     assign px_tex_format = px.tex_format;
     assign px_tex_base   = px.tex_base;
@@ -503,17 +518,18 @@ module tile_shade #(
             p.s          <= value[3];
             p.t          <= value[4];
             p.q          <= value[5];
-            p.lod        <= v_modes[15:0];
+            p_lod        <= v_modes[15:0];
             p.filter     <= v_modes[17];
-            p.mip        <= v_modes[18];
-            p.trilinear        <= v_modes[19] && v_modes[16] && v_modes[18] && v_modes[22] && !v_none;   // as the pipeline asks
-            p.tex_levels <= v_modes[22];
+            p_last       <= !(v_modes[18] && v_modes[22]) ? 4'd0 : (v_modes[56 +: 4] > v_modes[60 +: 4]) ? v_modes[56 +: 4] : v_modes[60 +: 4];
+            p_trilinear  <= v_modes[19] && v_modes[16] && !v_none;     // (with p_last 0 there is no second level)
             p.wrap       <= v_modes[26:23];
             p.tex_format <= v_modes[28:27];
             p.tex_base   <= v_modes[32 +: AW];
             p.tex_nu     <= v_modes[56 +: 4];
             p.tex_nv     <= v_modes[60 +: 4];
         end
+
+        l_valid <= {l_valid[2:0], p_valid};
 
         // The set-ups, in the order the places were given.
         su_start <= 1'b0;
@@ -549,6 +565,7 @@ module tile_shade #(
             s_valid   <= 1'b0;
             v_valid   <= 1'b0;
             p_valid   <= 1'b0;
+            l_valid   <= '0;
             there     <= '0;
             ready     <= '0;
             fill      <= 5'd0;

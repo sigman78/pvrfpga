@@ -23,17 +23,16 @@ module tb_shade #(
     input  logic [31:0]     in_s,
     input  logic [31:0]     in_t,
     input  logic [31:0]     in_q,
-    input  logic [15:0]     in_lod,
+    input  logic [3:0]      in_level,
+    input  logic [3:0]      in_frac,
     input  logic            in_texture,
     input  logic            in_filter,
-    input  logic            in_mip,
     input  logic            in_trilinear,
     input  logic            in_fog,
     input  logic            in_dither,
     input  logic [AW-1:0]   in_tex_base,
     input  logic [3:0]      in_tex_nu,
     input  logic [3:0]      in_tex_nv,
-    input  logic            in_tex_levels,
     input  logic [3:0]      in_wrap,
     input  logic [1:0]      in_fade,
     input  logic [7:0]      in_alpha,
@@ -64,7 +63,7 @@ module tb_shade #(
     logic [IW+4:0] pipe_id;
 
     shade_pipe #(.AW(AW), .IW(IW + 5), .BLOCK(BLOCK)) u_pipe (
-        .in_trilinear_only(1'b0), .in_id({in_dither, in_y, in_x, in_id}), .out_valid(pipe_valid), .out_id(pipe_id), .*);
+        .in_id({in_dither, in_y, in_x, in_id}), .out_valid(pipe_valid), .out_id(pipe_id), .*);
 
     dither u_dither (.clk, .en(1'b1), .rgb(out_rgb), .x(pipe_id[IW +: 2]), .y(pipe_id[IW + 2 +: 2]), .on(pipe_id[IW + 4]),
                      .color(out_color));

@@ -11,6 +11,7 @@ the fog tables.
 """
 
 import random
+import sys
 from collections import deque
 from pathlib import Path
 
@@ -20,6 +21,10 @@ from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 from cocotb_tools.runner import get_runner
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "sim" / "models"))
+
+import raster_model as rm  # noqa: E402
+
 GOLDEN = ROOT / "sim" / "ref_model" / "golden" / "pixel_vectors.txt"
 FOG_COLOURS = [0x0000, 0xFFFF, 0x9D58, 0xF81F, 0x2DEB]
 
@@ -109,17 +114,18 @@ def give(dut, n, case):
     dut.in_s.value = case["s"]
     dut.in_t.value = case["t"]
     dut.in_q.value = case["q"]
-    dut.in_lod.value = case["base"]
+    # The level is worked out before the pipeline (rtl/shade/rast_level.sv, test_rast_level.py).
+    last = max(case["nu"], case["nv"]) if mode >> 7 & 1 and case["levels"] else 0
+    level, _, frac = rm.mip_levels(case["q"], case["base"], last)
+    dut.in_level.value, dut.in_frac.value = level, frac
     dut.in_dither.value = mode >> 3 & 1
     dut.in_texture.value = mode >> 4 & 1
     dut.in_filter.value = mode >> 5 & 1
-    dut.in_mip.value = mode >> 7 & 1
     dut.in_fog.value = mode >> 9 & 1
-    dut.in_trilinear.value = mode >> 10 & 1
+    dut.in_trilinear.value = int(mode >> 10 & 1 and mode >> 4 & 1 and frac != 0)
     dut.in_tex_base.value = case["address"]
     dut.in_tex_nu.value = case["nu"]
     dut.in_tex_nv.value = case["nv"]
-    dut.in_tex_levels.value = case["levels"]
     dut.in_wrap.value = case.get("wrap", 0)
     dut.in_fade.value = case.get("fade", 0)
     dut.in_alpha.value = case.get("alpha", 0)

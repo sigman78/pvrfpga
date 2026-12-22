@@ -448,6 +448,7 @@ def test_core():
             rtl / "uart" / "uart_rx.sv",
             rtl / "uart" / "uart_tx.sv",
             rtl / "common" / "fifo_sync.sv",
+            rtl / "common" / "fifo_late.sv",
             rtl / "common" / "pipe_reg.sv",
             rtl / "common" / "promise.sv",
             rtl / "common" / "sync_ff.sv",

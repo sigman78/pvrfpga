@@ -53,8 +53,9 @@
 // not fit into one clock. The registers' names below still carry the
 // sibling's numbers.)
 //
-// Trilinear: such a pixel goes through twice, one clock after the other;
-// `in_ready` is low for its first clock. The first time it leaves its own
+// Trilinear: a pixel of two levels goes through twice, one clock after the other;
+// `in_ready` is low for its first clock. (Where the second level has no weight the pixel comes as one of
+// a single level: rast_level.sv.) The first time it leaves its own
 // level's colour at stage 33 and ends there; the second time it brings the
 // next level's and is blended.
 //
@@ -86,12 +87,11 @@ module shade_pipe #(
     input  logic [31:0]          in_s,
     input  logic [31:0]          in_t,
     input  logic [31:0]          in_q,
-    input  logic [15:0]          in_lod,        // where among the texture's MIP levels
+    input  logic [3:0]           in_level,      // the texture's MIP level it is drawn from
+    input  logic [3:0]           in_frac,       // and how far it is from there to the next, in sixteenths
     input  logic                 in_texture,
     input  logic                 in_filter,
-    input  logic                 in_mip,
-    input  logic                 in_trilinear,        // trilinear: a blend of two MIP levels
-    input  logic                 in_trilinear_only,   // in_trilinear says it all: texture, levels and the rest are in it
+    input  logic                 in_trilinear,  // a blend of that level and the next: there is one, and in_frac is not 0
     input  logic                 in_fog,
     input  logic [1:0]           in_fade,       // what it fades to: 0 the fog's colour, 1 black, 2 white, 3 the grey 128
     /* verilator lint_off UNUSEDSIGNAL */
@@ -99,7 +99,6 @@ module shade_pipe #(
     /* verilator lint_on UNUSEDSIGNAL */
     input  logic [3:0]           in_tex_nu,
     input  logic [3:0]           in_tex_nv,
-    input  logic                 in_tex_levels,
     input  logic [3:0]           in_wrap,       // beyond the texture's sides, [1:0] across, [3:2] down:
                                                 // 0 it repeats, 1 its edge goes on, 2 it is mirrored
     input  logic [1:0]           in_tex_format, // a texel's word: 0 RGB565, 1 ARGB1555, 2 ARGB4444
@@ -128,15 +127,14 @@ module shade_pipe #(
     logic          room;              // on_the_way != DEPTH, in a register of its own:
                                       // it goes a long way, to whoever sends the pixels
 
-    wire  trilinear = in_trilinear && (in_trilinear_only || (in_texture && in_mip && in_tex_levels));
     logic again;                      // a pixel of two levels has gone in once
 
     wire  emit = in_valid && room;
-    assign in_ready = room && (!trilinear || again);
+    assign in_ready = room && (!in_trilinear || again);
 
     always_ff @(posedge clk) begin
         if (rst)       again <= 1'b0;
-        else if (emit) again <= trilinear && !again;
+        else if (emit) again <= in_trilinear && !again;
     end
 
     // A colour channel clamped to 0..255.
@@ -149,20 +147,16 @@ module shade_pipe #(
 
     logic signed [17:0] u_div, v_div;
     logic [3:0]  level_div;
-    logic [3:0]  frac_div;
 
     rast_persp u_persp (
         .clk        (clk),
         .s          (in_s),
         .t          (in_t),
         .q          (in_q),
-        .lod_base   (in_lod),
-        .last_level ((in_mip && in_tex_levels) ? ((in_tex_nu > in_tex_nv) ? in_tex_nu : in_tex_nv) : 4'd0),
-        .next_level (again),
+        .level_in   (in_level + 4'(again)),
         .u          (u_div),
         .v          (v_div),
-        .level      (level_div),
-        .lod_frac   (frac_div)
+        .level      (level_div)
     );
 
     // ---- small sums (the sibling's) ---------------------------------------------
@@ -243,7 +237,8 @@ module shade_pipe #(
         logic [31:0]    c;        // its own colour: alpha, red, green, blue
         logic [1:0]     fade;
         logic           h;        // with two levels: it is here for the first time
-        logic           trilinear;      // it is of two levels
+        logic           trilinear;      // it is of two levels,
+        logic [3:0]     frac;     //   this far from the first to the second
         logic           texture;
         logic           filter;
         logic           fog;
@@ -255,7 +250,7 @@ module shade_pipe #(
 
     along_t along_in, along_21;
     assign along_in = '{z: in_depth, id: in_id, c: {in_alpha, clamp8(in_rgb[2]), clamp8(in_rgb[1]), clamp8(in_rgb[0])},
-                        fade: in_fade, h: trilinear && !again, trilinear: trilinear,
+                        fade: in_fade, h: in_trilinear && !again, trilinear: in_trilinear, frac: in_frac,
                         texture: in_texture, filter: in_filter, fog: in_fog, how: in_tex_format, base: in_tex_base[AW-1:BLOCK],
                         nu: in_tex_nu, nv: in_tex_nv};
 
@@ -304,18 +299,16 @@ module shade_pipe #(
     place_t         pu_21, pv_21, pu_24, pv_24;
     logic [3:0]     ku_21, kv_21;
     logic [3:0]     turns_21;
-    logic [3:0]     fl_20, fl_21;
     logic [3:0]     fu_21, fv_21;
 
     wire [3:0]      ku_div = (nu_19 > level_div) ? nu_19 - level_div : 4'd0;
     wire [3:0]      kv_div = (nv_19 > level_div) ? nv_19 - level_div : 4'd0;
 
     // The queue, and what comes out of it.
-    localparam int unsigned QW = $bits(along_t) + 4 + 12 + 2 * $bits(place_t) + 8;
+    localparam int unsigned QW = $bits(along_t) + 12 + 2 * $bits(place_t) + 8;
 
     logic           v_24;
     along_t         along_24;
-    logic [3:0]     fl_24;
     logic [3:0]     ku_24, kv_24, turns_24;
     logic [3:0]     fu_24, fv_24;
 
@@ -325,7 +318,6 @@ module shade_pipe #(
     along_t         sa [QO+1:OUT];     // what goes with it (each part is used as far as it is needed,
                                        //   and the registers after that are left out by the tools)
     /* verilator lint_on UNUSEDSIGNAL */
-    logic [3:0]     fl [QO+1:MIX];
     logic [3:0]     fu [QO+1:HIT+2];
     logic [3:0]     fv [QO+1:HIT+4];
 
@@ -374,11 +366,11 @@ module shade_pipe #(
         .clk      (clk),
         .rst      (rst),
         .in_valid (pv[QIN]),
-        .in_data  ({along_21, fl_21, ku_21, kv_21, turns_21, pu_21, pv_21, fu_21, fv_21}),
+        .in_data  ({along_21, ku_21, kv_21, turns_21, pu_21, pv_21, fu_21, fv_21}),
         .hold     (cache_busy),
         .back     (lk_miss),
         .out_valid(v_24),
-        .out_data ({along_24, fl_24, ku_24, kv_24, turns_24, pu_24, pv_24, fu_24, fv_24}),
+        .out_data ({along_24, ku_24, kv_24, turns_24, pu_24, pv_24, fu_24, fv_24}),
         .done     (sv[HIT] && lk_hit)
     );
 
@@ -450,7 +442,6 @@ module shade_pipe #(
         wrap_20   <= wrap_19;
         ku_20     <= ku_div;
         kv_20     <= kv_div;
-        fl_20     <= frac_div;
         wide_20   <= (TB + 1)'(1) << ku_div;
         high_20   <= (TB + 1)'(1) << kv_div;
 
@@ -458,7 +449,6 @@ module shade_pipe #(
         ku_21    <= ku_20;
         kv_21    <= kv_20;
         turns_21 <= (ku_20 < kv_20) ? ku_20 : kv_20;
-        fl_21    <= fl_20;
         pu_21    <= place(uq_20[18:4], wide_20, wrap_20[1:0]);
         pv_21    <= place(vq_20[18:4], high_20, wrap_20[3:2]);
         fu_21    <= filter_20 ? uq_20[3:0] : 4'd0;
@@ -468,7 +458,6 @@ module shade_pipe #(
         // those pixels again.
         sv[QO+1] <= v_24 && !lk_miss && !rst;
         sa[QO+1] <= along_24;
-        fl[QO+1] <= fl_24;
         fu[QO+1] <= fu_24;
         fv[QO+1] <= fv_24;
         for (int i = QO + 2; i <= OUT; i++) begin
@@ -478,7 +467,6 @@ module shade_pipe #(
             else                   sv[i] <= sv[i-1] && !rst;
             sa[i] <= sa[i-1];
         end
-        for (int i = QO + 2; i <= MIX; i++)     fl[i] <= fl[i-1];
         for (int i = QO + 2; i <= HIT + 2; i++) fu[i] <= fu[i-1];
         for (int i = QO + 2; i <= HIT + 4; i++) fv[i] <= fv[i-1];
 
@@ -523,7 +511,7 @@ module shade_pipe #(
         // colour less that share, the second adds its own share to what was
         // kept. (One stage in the sibling; at 100 MHz it is two.)
         for (int ch = 0; ch < 4; ch++) begin
-            share_33[ch] <= share16(tex_32[ch], fl[MIX]);
+            share_33[ch] <= share16(tex_32[ch], sa[MIX].frac);
             t_33[ch]     <= tex_32[ch];
             if (sv[TEX-1] && sa[TEX-1].h) own_33[ch] <= {t_33[ch], 4'd0} - share_33[ch];
             tex_33[ch] <= sa[TEX-1].trilinear ? 8'((own_33[ch] + share_33[ch]) >> 4) : t_33[ch];
@@ -567,12 +555,14 @@ module shade_pipe #(
     // ---- the pipeline's own claims, checked in simulation -------------------------
 `ifndef SYNTHESIS
     logic [3:0] f_first;
-    always_ff @(posedge clk) if (sv[MIX] && sa[MIX].h) f_first <= fl[MIX];
+    always_ff @(posedge clk) if (sv[MIX] && sa[MIX].h) f_first <= sa[MIX].frac;
 
     always_ff @(posedge clk) begin
         if (!rst) begin
-            assert (!(sv[MIX] && sa[MIX].trilinear && !sa[MIX].h && fl[MIX] != f_first))
+            assert (!(sv[MIX] && sa[MIX].trilinear && !sa[MIX].h && sa[MIX].frac != f_first))
                 else $error("with trilinear levels, a pixel's second visit has another fraction than its first");
+            assert (!(emit && in_trilinear && !(in_texture && in_frac != 4'd0)))
+                else $error("shade_pipe: a pixel of two levels without a texture, or whose second level has no weight");
         end
     end
 `endif

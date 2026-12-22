@@ -1,0 +1,23 @@
+# Proof of rtl/shade/rast_level.sv; the properties are at the end of that file.
+#   prove - for every Q, base and last level: the level, the fraction and whether a second level counts
+#           are what the definition says, and a second level is asked for only if there is one
+#   cover - a pixel of two levels, and one that lies exactly on a level
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+depth 8
+
+[engines]
+smtbmc yices
+
+[script]
+read_slang --top rast_level -D FORMAL rast_level.sv leading_zeros.sv
+prep -top rast_level
+
+[files]
+rtl/shade/rast_level.sv
+rtl/common/leading_zeros.sv

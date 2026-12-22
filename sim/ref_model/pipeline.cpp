@@ -177,7 +177,7 @@ Rgba shade_colour(const Record& r, const uint32_t value[Record::PLANES], int dep
             Levels l = mip_levels(q, r.lod_base(), tex.last_level());
             Rgba own = look(l.own);
             t = own;
-            if (l.next != l.own) {
+            if (l.frac) {            // (0: at the last level, nearer than the first, or exactly on one)
                 Rgba next = look(l.next);
                 t = {{own.r + (((next.r - own.r) * l.frac) >> 4), own.g + (((next.g - own.g) * l.frac) >> 4),
                       own.b + (((next.b - own.b) * l.frac) >> 4)}, own.a + (((next.a - own.a) * l.frac) >> 4)};

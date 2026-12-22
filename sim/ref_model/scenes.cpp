@@ -188,6 +188,34 @@ std::vector<Record> scene_decals(unsigned seed, World&) {
     return pb;
 }
 
+// What decides a pixel's MIP level: 24 strips that go away from the eye, from texels larger than a pixel to texels far
+// smaller. Across: square textures, wide ones and tall ones, each with MIP levels and without. Down: the nearest level or two of them, with
+// the material's MIP switch on and off. (A texture without levels may have the switch on: it is drawn from what it has.)
+std::vector<Record> scene_levels(unsigned, World& world) {
+    auto paint = [](int u, int v) {
+        bool check = ((u >> 2) ^ (v >> 2)) & 1;
+        return rgb565(check ? 240 : 30, 40 + (u * 5 & 127), 60 + (v * 7 & 127));
+    };
+    std::vector<Texture> kinds;
+    for (bool levels : {true, false})
+        for (auto [nu, nv] : {std::pair{6, 6}, std::pair{6, 3}, std::pair{3, 6}}) kinds.push_back(add_texture(world, nu, nv, levels, paint));
+    std::vector<Record> pb;
+    for (int row = 0; row < 4; row++) {
+        for (int k = 0; k < 6; k++) {
+            Material m;
+            m.texture = true, m.tex = kinds[size_t(k)], m.mip = row < 2, m.trilinear = row & 1, m.filter = true;
+            double x = 6 + 106 * k, y = 6 + 119 * row, w = 98, h = 111, far = 12;
+            auto at = [&](double cx, double cy, double z, double u, double v, double away) {
+                return Vertex{x + cx * w, y + cy * h, z, 255, 255, 255, u, v, away};
+            };
+            Vertex a = at(0.3, 0, 0.8, 0, 700, far), b = at(0.7, 0, 0.8, 200, 700, far), c = at(1, 1, 0.3, 60, 0, 1), d = at(0, 1, 0.3, 0, 0, 1);
+            submit(pb, a, b, c, false, m);
+            submit(pb, a, c, d, false, m);
+        }
+    }
+    return pb;
+}
+
 // Beyond a texture's sides (TEX-16): every pair of ways across and down, for a texture that is nowhere the same as
 // its mirror image; from the nearest texel, filtered, and drawn small from its MIP levels.
 // Then a wide, a tall and a one texel wide texture, and a floor of the first one in perspective.
@@ -1135,6 +1163,7 @@ const std::vector<Scene>& scenes() {
         {"blocks", "layers at equal depth and triangles without depth test under a layer in between: for the walk by blocks", scene_blocks},
         {"decals", "posters on a wall by the depth bias, and every depth function", scene_decals},
         {"wraps", "textures beyond their sides: repeated, their edge going on, mirrored", scene_wraps},
+        {"levels", "strips of floor with every setting of the MIP switches, on textures with levels and without", scene_levels},
         {"glass", "translucent triangles: replacing, added, blended by an alpha, multiplied", scene_glass},
         {"overlays", "light maps and detail textures as a second pass: multiplied, multiplied twice, added signed", scene_overlays},
         {"sprites", "textures with alpha: 1555 and 4444, filtered, with every way to blend", scene_sprites},
