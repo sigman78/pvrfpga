@@ -32,6 +32,7 @@ module tb_shade #(
     input  logic [3:0]      in_tex_nu,
     input  logic [3:0]      in_tex_nv,
     input  logic            in_tex_levels,
+    input  logic [3:0]      in_wrap,
     output logic            out_valid,
     output logic [IW-1:0]   out_id,
     output logic [15:0]     out_color,

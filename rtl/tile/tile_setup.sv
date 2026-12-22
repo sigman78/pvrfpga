@@ -15,6 +15,8 @@
 //          a step is 2**20 across / area, done as a product with the
 //          reciprocal of the area's upper 16 bits (rast_recip, the one the
 //          perspective division has) and a shift, rounded; 36 bits are kept;
+//          (The depths are the vertices' with the material's bias added, kept
+//          within 1 .. 65534.)
 //          the start is depth0 + 1/2 + (step_x (8 - x0) + step_y (8 - y0)) / 16
 //
 // One triangle at a time, 41 clocks from `start` to `done`, of which 16 are
@@ -37,7 +39,7 @@ module tile_setup (
     output logic [11:0]   pos_raddr,
     input  logic [43:0]   pos_q,
     output logic [7:0]    mat_raddr,
-    input  logic [3:0]    mat_q
+    input  logic [20:0]   mat_q
 );
     logic [5:0] step;                 // the clock within a triangle; 0: idle
 
@@ -45,8 +47,15 @@ module tile_setup (
     logic [11:0] v1, v2;
     logic [13:0] x [3], y [3];
     logic [15:0] z [3];
-    logic        no_test, no_write;
+    logic [1:0]  func;                // the depth function
+    logic        no_write;
+    logic [15:0] z_in, bias;          // a vertex's depth as it is in the memory; what is added to it
     logic [1:0]  cull;
+
+    /* verilator lint_off UNUSEDSIGNAL */
+    wire signed [17:0] z_sum = $signed({2'b00, z_in}) + 18'($signed(bias));
+    /* verilator lint_on UNUSEDSIGNAL */
+    wire [15:0]        z_biased = (z_sum < 18'sd1) ? 16'd1 : (z_sum > 18'sd65534) ? 16'd65534 : z_sum[15:0];
 
     // ---- differences, the bounding box, the area ------------------------------------
     logic signed [14:0] dx1, dx2, dy1, dy2;
@@ -124,7 +133,7 @@ module tile_setup (
     assign busy = (step != 6'd0);
 
     logic [43:0] tri_r, pos_r;
-    logic [3:0]  mat_r;
+    logic [20:0] mat_r;
 
     always_ff @(posedge clk) begin
         tri_r <= tri_q;
@@ -145,24 +154,32 @@ module tile_setup (
             6'd5: pos_raddr <= v1;
             6'd6: pos_raddr <= v2;
             6'd8: begin
-                {z[0], y[0], x[0]}        <= pos_r;
-                {cull, no_write, no_test} <= mat_r;
+                {z_in, y[0], x[0]}           <= pos_r;
+                {bias, cull, no_write, func} <= mat_r;
             end
-            6'd9: {z[1], y[1], x[1]} <= pos_r;
-            6'd10: {z[2], y[2], x[2]} <= pos_r;
+            // A vertex's depth gets its bias a clock after its place.
+            6'd9: begin
+                {z_in, y[1], x[1]} <= pos_r;
+                z[0]               <= z_biased;
+            end
+            6'd10: begin
+                {z_in, y[2], x[2]} <= pos_r;
+                z[1]               <= z_biased;
+            end
             6'd11: begin
+                z[2] <= z_biased;
                 dx1 <= $signed({1'b0, x[1]}) - $signed({1'b0, x[0]});
                 dx2 <= $signed({1'b0, x[2]}) - $signed({1'b0, x[0]});
                 dy1 <= $signed({1'b0, y[1]}) - $signed({1'b0, y[0]});
                 dy2 <= $signed({1'b0, y[2]}) - $signed({1'b0, y[0]});
-                dz1 <= $signed({1'b0, z[1]}) - $signed({1'b0, z[0]});
-                dz2 <= $signed({1'b0, z[2]}) - $signed({1'b0, z[0]});
                 xlo <= least(x[0], x[1], x[2]);
                 xhi <= most(x[0], x[1], x[2]);
                 ylo <= least(y[0], y[1], y[2]);
                 yhi <= most(y[0], y[1], y[2]);
             end
             6'd12: begin
+                dz1 <= $signed({1'b0, z[1]}) - $signed({1'b0, z[0]});
+                dz2 <= $signed({1'b0, z[2]}) - $signed({1'b0, z[0]});
                 m1   <= dx1 * dy2;
                 m2   <= dx2 * dy1;
                 xmin <= xmin_c;
@@ -271,7 +288,7 @@ module tile_setup (
     always_comb begin
         record = '0;
         record[0 +: 32]  = {6'd0, xmax[9:0], 6'd0, xmin[9:0]};
-        record[32 +: 32] = {1'b0, no_test, no_write, 3'd0, ymax[9:0], 6'd0, ymin[9:0]};
+        record[32 +: 32] = {1'b0, func[0], no_write, func[1], 2'd0, ymax[9:0], 6'd0, ymin[9:0]};
         for (int i = 0; i < 3; i++) begin
             record[64 * (i + 1) +: 32]      = e0[i];
             record[64 * (i + 1) + 32 +: 32] = {16'(eb[i]), 16'(ea[i])};

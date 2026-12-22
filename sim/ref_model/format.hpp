@@ -39,8 +39,10 @@
 //    0     [9:0] xmin   [25:16] xmax     bounding box in pixels, both ends
 //    1     [9:0] ymin   [25:16] ymax     included, clipped to the screen;
 //          [31] translucent              the binner reads fields 0 and 1 only
-//          [30] no depth test: its pixels win whatever is there (the triangles
-//               of a tile are worked in the order they were given)
+//          [28] and [30]: how a pixel's depth is tested against the one that is
+//               there. Neither: nearer wins. [30]: it wins whatever is there (the
+//               triangles of a tile are worked in the order they were given).
+//               [28]: nearer or equal wins. Both: only equal wins
 //          [29] no depth write: a pixel it wins keeps the depth that was there
 //               for the tests of later triangles (its own depth is what fog goes by)
 //    2     E0 of edge 0 (signed)
@@ -79,6 +81,8 @@
 //          [16] texture  [17] filtered  [18] MIP mapped
 //          [19] trilinear: a blend of two of them  [20] fog  [21] dithering
 //          [22] the texture has MIP levels
+//          [24:23], [26:25] beyond the texture's sides, across and down
+//               (0 it repeats, 1 its edge goes on, 2 it is mirrored)
 //   19     [23:0] the texture's address  [27:24], [31:28] logarithms of its
 //          width and height
 //   20-31  0
@@ -101,6 +105,11 @@ inline constexpr int MAX_TRIANGLES = 4095;           // numbers 0 .. 4094
 inline constexpr uint16_t TAG_NONE = 0xFFF;          // "no triangle here"
 inline constexpr uint16_t DEPTH_FAR = 0xFFFF;
 
+// The depth functions, as a material's mode word and field 1 have them: bit 0 is "no depth test".
+inline constexpr int DEPTH_LESS = 0, DEPTH_ALWAYS = 1, DEPTH_LEQUAL = 2, DEPTH_EQUAL = 3;
+// What is seen beyond a texture's sides.
+inline constexpr int WRAP_REPEAT = 0, WRAP_CLAMP = 1, WRAP_MIRROR = 2;
+
 inline constexpr int SUB = 16;                       // vertex units a pixel
 inline constexpr int COORD_MAX = 1024 * SUB - 1;     // largest vertex coordinate
 
@@ -118,7 +127,18 @@ struct Record {
     int ymin() const { return geom[1] & 0x3FF; }
     int ymax() const { return (geom[1] >> 16) & 0x3FF; }
     bool translucent() const { return geom[1] >> 31; }
-    bool no_test() const { return (geom[1] >> 30) & 1; }
+    static uint32_t depth_bits(int func) { return uint32_t(func & 1) << 30 | uint32_t(func >> 1 & 1) << 28; }
+    int depth_func() const { return int((geom[1] >> 30 & 1) | (geom[1] >> 28 & 1) << 1); }
+    bool always() const { return depth_func() == DEPTH_ALWAYS; }
+    // Does a pixel at depth d win over what is there?
+    bool wins(uint16_t d, uint16_t there) const {
+        switch (depth_func()) {
+            case DEPTH_LESS: return d < there;
+            case DEPTH_LEQUAL: return d <= there;
+            case DEPTH_EQUAL: return d == there;
+            default: return true;
+        }
+    }
     bool no_write() const { return (geom[1] >> 29) & 1; }
     int32_t e0(int edge) const { return int32_t(geom[2 + 2 * edge]); }
     int16_t a(int edge) const { return int16_t(geom[3 + 2 * edge] & 0xFFFF); }
@@ -144,6 +164,8 @@ struct Record {
     bool fog() const { return shade[18] >> 20 & 1; }
     bool dither() const { return shade[18] >> 21 & 1; }
     bool tex_levels() const { return shade[18] >> 22 & 1; }
+    int wrap_u() const { return shade[18] >> 23 & 3; }
+    int wrap_v() const { return shade[18] >> 25 & 3; }
     uint32_t tex_base() const { return shade[19] & 0xFFFFFF; }
     int tex_nu() const { return shade[19] >> 24 & 15; }
     int tex_nv() const { return shade[19] >> 28 & 15; }

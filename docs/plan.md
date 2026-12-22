@@ -85,6 +85,7 @@ The block diagram is in `README.md` beside this file.
 | render to texture, its MIP levels drawn from it (bit 8) | register TARGET, passes | `live` |
 | its demo: 320x240, 59.5 frames a second | 640x480, 59.5 frames a second | on the board, 3,600 frames |
 | vertices or values worked out in the FPGA (bits 11, 12) | always: a frame is vertices, and the board sets up edges, depth, colour, texture and MIP word | every scene; each set-up compared with the model's word for word |
+| - | depth functions LEQUAL and EQUAL, a depth bias (Glide's), textures clamped or mirrored at their sides (`hist/2026-12-21-material-modes.md`) | `decals`, `wraps` |
 | 2D fills, outlines, copies (`rtl/blit/`) | not here: not the rasteriser | - |
 
 

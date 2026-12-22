@@ -81,7 +81,7 @@ module tile_shade #(
     input  logic [31:0]          pos_q,
     input  logic [95:0]          att_q,
     output logic [7:0]           look_raddr,
-    input  logic [63:0]          look_q,
+    input  logic [67:0]          look_q,
 
     // To the pixel pipeline.
     output logic                 px_valid,
@@ -104,7 +104,8 @@ module tile_shade #(
     output logic [AW-1:0]        px_tex_base,
     output logic [3:0]           px_tex_nu,
     output logic [3:0]           px_tex_nv,
-    output logic                 px_tex_levels
+    output logic                 px_tex_levels,
+    output logic [3:0]           px_wrap
 );
     localparam int unsigned FIELDS = 20;            // of a record, 32 bits each
     localparam int unsigned RW     = 32 * FIELDS;
@@ -277,6 +278,7 @@ module tile_shade #(
         logic [31:0]     s, t, q;
         logic [15:0]     lod;
         logic            texture, filter, mip, trilinear, fog, dither, tex_levels;
+        logic [3:0]      wrap;
         logic [AW-1:0]   tex_base;
         logic [3:0]      tex_nu, tex_nv;
     } pixel_t;
@@ -312,6 +314,7 @@ module tile_shade #(
     assign px_fog        = px.fog;
     assign px_dither     = px.dither;
     assign px_tex_levels = px.tex_levels;
+    assign px_wrap       = px.wrap;
     assign px_tex_base   = px.tex_base;
     assign px_tex_nu     = px.tex_nu;
     assign px_tex_nv     = px.tex_nv;
@@ -463,6 +466,7 @@ module tile_shade #(
             p.mip        <= v_modes[18];
             p.trilinear        <= v_modes[19] && v_modes[16] && v_modes[18] && v_modes[22] && !v_none;   // as the pipeline asks
             p.tex_levels <= v_modes[22];
+            p.wrap       <= v_modes[26:23];
             p.tex_base   <= v_modes[32 +: AW];
             p.tex_nu     <= v_modes[56 +: 4];
             p.tex_nv     <= v_modes[60 +: 4];

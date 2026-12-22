@@ -1,6 +1,7 @@
 # pvrfpga GPU specification
 
-Revision of 2026-12-21, describing the hardware at commit `fa01b78`.
+Revision of 2026-12-21, describing the hardware with the material modes
+(`hist/2026-12-21-material-modes.md`), as run on the board that day.
 
 This document specifies the GPU as a programmer or a hardware engineer needs it: numeric
 formats, limits, the order of operations on a pixel, every piece of state and what it
@@ -84,7 +85,7 @@ in the header to the limits and skips list entries that name a triangle beyond t
 | FMT-7 | Vertex colour | R, G, B unsigned 8 bits | 0 to 255 | `OK` |
 | FMT-8 | Colour interpolation | linear in window space, 16.16; 10 bits signed taken and clamped to 0..255 | | `OK` |
 | FMT-9 | Texel | RGB565 | | `OK` |
-| FMT-10 | Texture coordinate at a pixel | u, v in sixteenths of a texel, 12 bits kept | wraps at 256 texels | `OK` |
+| FMT-10 | Texture coordinate at a pixel | u, v in sixteenths of a texel, signed, 18 bits | within +-4,096 texels; what is seen beyond the texture's sides: TEX-16 | `OK` |
 | FMT-11 | Level of detail | signed, sixteenths of a MIP level | | `OK` |
 | FMT-12 | Plane accuracy | a step is right to about 1 part in 2^14; a plane is exact at vertex 0 | | `OK` |
 | FMT-13 | W-buffer, 24-bit or floating-point depth | | | `NO?` |
@@ -102,7 +103,7 @@ A frame is one block of 16-bit words at `FRAME_BASE`:
 | Positions | 3 a vertex | x[13:0], y[27:14], z[43:28], e[47:44] |
 | Attributes | 6 a vertex | q[23:0], s[47:24], t[71:48], R[79:72], G[87:80], B[95:88] |
 | Triangles | 3 a triangle | three 12-bit vertex indices, an 8-bit material index |
-| Materials | 4 a material | mode word, LOD word, texture address and size (section 6) |
+| Materials | 8 a material | mode word, LOD word, texture address and size (2), sampler word, depth bias, 2 reserved (section 6) |
 | Offsets | 301 | start of each tile's list in the entries; the last is the end |
 | Entries | 1 an entry | triangle index [11:0], translucent [15] |
 
@@ -114,8 +115,8 @@ A frame is one block of 16-bit words at `FRAME_BASE`:
 | FRM-4 | Tile lists built by the host, by the triangles' edges | `OK` |
 | FRM-5 | Tile lists built by the device | `NO?` |
 | FRM-6 | Draw order: a tile's list order. Observable only with depth test or depth write off | `OK` |
-| FRM-7 | Reserved bits: 4 in the mode word, 4 in a triangle's third word, 3 in an entry. The device ignores them | `?` (they must be written as zero to stay compatible, and nothing but this line says so) |
-| FRM-8 | Frame format version field: none. The host tool probes register behaviour to tell bitstreams apart | `?` |
+| FRM-7 | Reserved bits: 3 in the mode word, 12 in the sampler word, a material's last 2 words, 4 in a triangle's third word, 3 in an entry. The device ignores them; the host writes zeros | `OK` |
+| FRM-8 | Frame format version field in the frame | `NO`: the device names the format it reads in a register (CTL-10), and scene files carry a version of their own |
 
 ## 5. Primitives and rasterisation
 
@@ -133,14 +134,16 @@ A frame is one block of 16-bit words at `FRAME_BASE`:
 | RAS-10 | Triangles thinner than a pixel | drawn; plane steps are unspecified, colour is clamped | `OK`, behaviour `?` (undefined results are permitted; should they be bounded?) |
 | RAS-11 | Scissor rectangle | none. Render-to-texture clips to its power-of-two size only | `?` |
 | RAS-12 | Viewport and depth-range transform | host | `NO` |
-| RAS-13 | Polygon offset (depth bias) | none; the host must offset z itself | `?` |
+| RAS-13 | Depth bias (Glide's `grDepthBiasLevel`) | per material: a signed 16-bit number of depth units, added to the depth of each of the triangle's vertices in set-up; the sum is limited to 1..65,534 there. Below 0 is nearer. Fog goes by the depth with the bias. No part that goes with the slope (OpenGL's `factor`) | `OK` |
 | RAS-14 | Anti-aliasing | none | `NO?` |
 | RAS-15 | Wireframe or point fill modes | none | `NO?` |
 | RAS-16 | Set-up cost | 46 clocks an entry for geometry; 44 (untextured) or 70 (textured) for shading, once per visible triangle | `OK` |
 
 ## 6. Material state
 
-A material is the only per-triangle state. Mode word:
+A material is the only per-triangle state: 8 words. Word 0 is the mode word, word 1 the LOD
+word (MAT-1), words 2 and 3 the texture (MAT-2), word 4 the sampler word (TEX-16), word 5 the
+depth bias (RAS-13), words 6 and 7 are reserved (zero). Mode word:
 
 | Bit | Name | Selects | Status |
 | --- | --- | --- | --- |
@@ -150,12 +153,13 @@ A material is the only per-triangle state. Mode word:
 | 3 | `TRILINEAR` | blend two MIP levels | `OK` |
 | 4 | `FOG` | apply fog | `OK` |
 | 5 | `DITHER` | dither to 565 | `OK` |
-| 6 | `NO_DEPTH_TEST` | depth test always passes | `OK` |
+| 6 | `NO_DEPTH_TEST` | depth test always passes; with bit 12 set: EQUAL | `OK` |
 | 7 | `NO_DEPTH_WRITE` | depth is not updated | `OK` |
 | 8 | `TEX_LEVELS` | the texture has MIP levels stored | `OK` |
 | 9 | `NAMED_LEVEL` | LOD word is a fixed level, not a bias | `OK` |
 | 11:10 | `CULL` | 0 none, 1 negative, 2 positive | `OK` |
-| 15:12 | reserved | | `?` see section 14 for candidates |
+| 12 | `DEPTH_OR_EQUAL` | with bit 6 the depth function: neither LESS, bit 6 ALWAYS, bit 12 LEQUAL, both EQUAL | `OK` |
+| 15:13 | reserved | | see section 14 for candidates |
 
 | ID | Item | Status |
 | --- | --- | --- |
@@ -172,7 +176,8 @@ A material is the only per-triangle state. Mode word:
 | DEP-2 | Clear | every tile starts at the farthest value; no clear command, no clear value | `OK` |
 | DEP-3 | Depth function | LESS. Of two fragments at equal depth the first in list order stays | `OK` |
 | DEP-4 | Function ALWAYS | `NO_DEPTH_TEST` | `OK` |
-| DEP-5 | Functions LEQUAL, EQUAL, GREATER, GEQUAL, NOTEQUAL, NEVER | none | `?` (LEQUAL and EQUAL are what multi-pass drawing needs) |
+| DEP-5 | Functions LEQUAL and EQUAL | mode bits 12 and 6. Equal depths are certain only for the same three vertices in the same order with the same bias | `OK` |
+| DEP-13 | Functions GREATER, GEQUAL, NOTEQUAL, NEVER | none | `NO?` (of little use without a stencil buffer, and the block rejection does not serve them) |
 | DEP-6 | Depth write mask | `NO_DEPTH_WRITE` | `OK` |
 | DEP-7 | Depth of a pixel won without depth write | later triangles test against the old depth; fog uses the visible pixel's own depth (both are kept) | `OK` |
 | DEP-8 | Depth buffer persistent across frames, or readable | does not exist outside the tile | `NO` |
@@ -214,7 +219,7 @@ A material is the only per-triangle state. Mode word:
 | TEX-13 | Fixed level | per material | `OK` |
 | TEX-14 | LOD clamp (min and max level) | implicit: level 0 to the last stored | `OK`, explicit clamp `?` |
 | TEX-15 | Wrap mode | REPEAT in s and t | `OK` |
-| TEX-16 | CLAMP_TO_EDGE, MIRRORED_REPEAT, per axis | none | `?` |
+| TEX-16 | CLAMP_TO_EDGE, MIRRORED_REPEAT, per axis | sampler word [1:0] for s, [3:2] for t: 0 REPEAT, 1 CLAMP_TO_EDGE, 2 MIRRORED_REPEAT, 3 not to be used. Applied to each of the four texels, in the level's own size | `OK` |
 | TEX-17 | Border colour | none | `NO?` |
 | TEX-18 | Anisotropic filtering | none | `NO?` |
 | TEX-19 | Coordinate generation and matrix | host | `NO` |
@@ -261,6 +266,7 @@ Registers at `0x0400` (32 bits):
 | `30` to `3C` | `PASSED`, `QUADS`, `RECORDS`, `TEX_BLOCKS` | R | counters since reset |
 | `40` | `OVER` | R | last frame: tiles over the 60 Hz budget |
 | `44` | `TARGET` | RW | [8] render to texture, [3:0] log2 width, [7:4] log2 height |
+| `48` | `ID` | R | CTL-10 |
 
 | ID | Item | Status |
 | --- | --- | --- |
@@ -273,7 +279,7 @@ Registers at `0x0400` (32 bits):
 | CTL-7 | Floor: 4.6 ms a frame for the framebuffer write | `OK` |
 | CTL-8 | Interrupts | `NO?` |
 | CTL-9 | Reading a register that does not exist returns 0 | `OK` |
-| CTL-10 | Device identification and capability register for the renderer: none; the host probes | `?` (with FRM-8) |
+| CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words). A device without it reads as 0 | `OK` |
 
 ## 12. Host interface
 
@@ -315,27 +321,26 @@ the model:
 
 | Item | Where | Mode bits |
 | --- | --- | --- |
-| TEX-16 clamp / mirror | pixel pipeline, stage 21 | 2 to 4 |
-| DEP-5 depth functions | visibility pass | 1 to 3 |
 | RAS-11 scissor | set-up (bounding box) | registers |
-| RAS-13 polygon offset | set-up (z0) | per material value |
 | SHD-6 additive environment | pixel pipeline, stage 37 | 1 |
 | SHD-7 specular colour | three more planes, attribute words | 1 |
 | TEX-9, TEX-14 filter and LOD controls | pixel pipeline | 1 to 2 |
 
-The mode word has 4 reserved bits; this table alone asks for more. A second mode word, or
-a wider material, is a format change to decide once (FRM-7).
+The material has room for these and for group A since it is 8 words: 3 bits in the mode
+word, 12 in the sampler word, 2 words not used (FRM-7).
 
-**C. Format and robustness.** FRM-3, FRM-7, FRM-8, CTL-10, MAT-3, ERR-3, ERR-4, ERR-8,
-RAS-10, FMT-6, FMT-14, CTL-3. No new function: a version field, defined behaviour for bad
-input, stated limits.
+Left out of the depth bias: a part that goes with the triangle's slope (OpenGL's `factor`).
+It would sit in a reserved word; it needs a cap for triangles thinner than a pixel.
+
+**C. Format and robustness.** FRM-3, MAT-3, ERR-3, ERR-4, ERR-8, RAS-10, FMT-6, FMT-14,
+CTL-3. No new function: defined behaviour for bad input, stated limits.
 
 **D. System.** HST-4 (the link), HST-8 (an API), CTL-5 (swap), TEX-21 (cache
 invalidation), OUT-14 (partial update), LIM-20 (100 MHz), TEX-3 (palettes), RAS-3 (lines
 and points).
 
 **E. Exclusions to confirm.** Every `NO?`: LIM-4, LIM-13, FMT-13, FRM-5, RAS-14, RAS-15,
-DEP-9, SHD-3, TEX-4, TEX-17, TEX-18, TEX-24, OUT-2, OUT-7, OUT-8, OUT-9, CTL-8, HST-6.
+DEP-9, DEP-13, SHD-3, TEX-4, TEX-17, TEX-18, TEX-24, OUT-2, OUT-7, OUT-8, OUT-9, CTL-8, HST-6.
 
 ## 15. Revision rule
 

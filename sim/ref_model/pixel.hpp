@@ -9,13 +9,15 @@
 // that model gives (golden/pixel_vectors.txt, scripts/pixel_vectors.py).
 //
 // In short:
-//   u = 4096 * S / Q texels, in sixteenths, 12 bits kept (so the texture
-//       repeats): Q's leading zeros n are shifted out, the reciprocal of its
+//   u = 4096 * S / Q texels, in sixteenths, signed (within +-4096 texels): Q's leading zeros n are shifted out, the reciprocal of its
 //       upper 16 bits comes from a table, S << n is truncated to 18 bits.
 //   level = (base + 32 n - the 5 bits below Q's first 1) / 16, in sixteenths
 //       of a level; trilinear: the pixel blends its own and the next.
 //   A texture is 1 << nu by 1 << nv texels (0 .. 8 each) in Morton order,
 //       its MIP levels behind it; a texel is a 16-bit colour.
+//   Beyond its sides a texture repeats, or its edge texels go on, or it is
+//       mirrored: that is settled for each texel looked up, in its level.
+//       (The Voodoo-class project's repeats; it keeps 12 bits of u.)
 //   Filtered (bilinear): the four texels around, blended by 4 bits of fraction each way.
 //   colour = texel * (vertex colour + 1) >> 8; then fog by a table of 64
 //       amounts over the depth; then, with dithering, onto the framebuffer's
@@ -23,6 +25,8 @@
 #pragma once
 #include <array>
 #include <cstdint>
+
+#include "format.hpp"
 
 namespace pvr {
 
@@ -39,7 +43,7 @@ int fog_weight(const FogTable& table, int depth);   // 0 .. 256
 int leading_zeros(uint32_t q);                      // 0 .. 31
 int reciprocal(int mantissa);                       // 32768 .. 65536
 struct TexCoord {
-    int u, v;                                       // sixteenths of a texel of level 0, 12 bits
+    int u, v;                                       // sixteenths of a texel of level 0, signed, 18 bits
 };
 TexCoord perspective(uint32_t s, uint32_t t, uint32_t q);
 
@@ -54,6 +58,7 @@ struct Texture {
     uint32_t base = 0;      // word address, a multiple of 64
     int nu = 0, nv = 0;     // logarithms of width and height
     bool levels = false;    // its MIP levels follow it
+    int wrap_u = 0, wrap_v = 0;   // beyond its sides (format.hpp, WRAP_REPEAT ..)
     int last_level() const { return nu > nv ? nu : nv; }
 };
 uint32_t morton_offset(int turns, uint32_t u, uint32_t v);

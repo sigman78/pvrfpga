@@ -1,5 +1,6 @@
 // The host's part: from three vertices to a record (format.hpp). Not hardware.
 #pragma once
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <vector>
@@ -28,12 +29,17 @@ struct Material {
     double mip_bias = 0;      // 1: a level smaller (smoother), -1: a level larger (sharper)
     int level = -1;           // 0 and up: this level and no other, whatever the size on the screen
                               // (for triangles without perspective: all three vertices at one distance)
+    int wrap_u = WRAP_REPEAT, wrap_v = WRAP_REPEAT;   // beyond the texture's sides
     bool fog = false;
     bool dither = true;
-    bool depth_test = true;   // without: drawn over whatever was given before it
+    int depth_func = DEPTH_LESS;   // DEPTH_ALWAYS: drawn over whatever was given before it
+    int depth_bias = 0;       // added to the depth of each vertex: below 0 is nearer (16 bits, signed)
     bool depth_write = true;  // without: what is given after it is tested as if it were not there
     int clip_w = SCREEN_W, clip_h = SCREEN_H;   // the render target, if it is smaller than the screen
 };
+
+// A vertex's depth with a material's bias: kept within what a vertex may have.
+inline int biased(int z, int bias) { return std::clamp(z + bias, 1, 65534); }
 
 // The record of a triangle, or nothing if it has no area or no pixel's centre
 // can be in it. The vertices may come in either winding.

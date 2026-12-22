@@ -39,7 +39,7 @@ TexCoord perspective(uint32_t s, uint32_t t, uint32_t q) {
     auto divide = [&](uint32_t value) {
         int64_t window = ((int64_t(int32_t(value)) << n) >> 15) & 0x3FFFF;   // 18 bits, signed
         window -= (window & 0x20000) << 1;
-        return int(((window * r) >> 16) & 0xFFF);
+        return int((window * r) >> 16);
     };
     return {divide(s), divide(t)};
 }
@@ -81,9 +81,19 @@ uint32_t texture_words(int nu, int nv, bool levels) {
     return levels ? level_start(nu, nv, std::max(nu, nv) + 1) : uint32_t(1) << (nu + nv);
 }
 
+// Where in a level 1 << k texels wide the texel is that is seen at `at`, which may lie beyond its sides.
+static int wrapped(int at, int k, int wrap) {
+    int size = 1 << k;
+    if (wrap == WRAP_CLAMP) return std::clamp(at, 0, size - 1);
+    if (wrap == WRAP_MIRROR) {
+        int in_two = at & (2 * size - 1);
+        return in_two < size ? in_two : 2 * size - 1 - in_two;
+    }
+    return at & (size - 1);
+}
+
 Around texels_around(const Texture& tex, bool filter, int u, int v, int level) {
     int ku = std::max(tex.nu - level, 0), kv = std::max(tex.nv - level, 0);
-    int across = (1 << ku) - 1, down = (1 << kv) - 1;
     u >>= level;   // in sixteenths of this level's texels
     v >>= level;
     Around a{};
@@ -93,8 +103,8 @@ Around texels_around(const Texture& tex, bool filter, int u, int v, int level) {
         a.fu = u & 15;
         a.fv = v & 15;
     }
-    int u0 = (u >> 4) & across, v0 = (v >> 4) & down;
-    int u1 = (u0 + 1) & across, v1 = (v0 + 1) & down;
+    int u0 = wrapped(u >> 4, ku, tex.wrap_u), v0 = wrapped(v >> 4, kv, tex.wrap_v);
+    int u1 = wrapped((u >> 4) + 1, ku, tex.wrap_u), v1 = wrapped((v >> 4) + 1, kv, tex.wrap_v);
     auto at = [&](int x, int y) { return (tex.base + texel_offset(tex.nu, tex.nv, level, uint32_t(x), uint32_t(y))) & 0xFFFFFF; };
     a.addr = {at(u0, v0), at(u1, v0), at(u0, v1), at(u1, v1)};
     a.count = filter ? 4 : 1;

@@ -104,17 +104,18 @@ void run(WalkCount& c, const std::vector<const InTile*>& order) {
                         nearest = t->plane(right_down ? left : right, down ? top : bottom);
                         far_corner = t->plane(right_down ? right : left, down ? bottom : top);
                     }
-                    bool sound = !r.no_test() && t->any && nearest >= 0 && far_corner <= 65535;
-                    c.unsound += !r.no_test() && t->any && !sound;
-                    bool hidden_cheap = sound && nearest >= word[size_t(by * BLOCKS + bx)];
-                    bool hidden_exact = sound && nearest >= exact;
+                    bool sound = !r.always() && t->any && nearest >= 0 && far_corner <= 65535;
+                    c.unsound += !r.always() && t->any && !sound;
+                    int tie = r.depth_func() == DEPTH_LEQUAL || r.depth_func() == DEPTH_EQUAL;   // as near is enough to win
+                    bool hidden_cheap = sound && nearest >= word[size_t(by * BLOCKS + bx)] + tie;
+                    bool hidden_exact = sound && nearest >= exact + tie;
                     if (!hidden_cheap) c.cheap += uint64_t(quads);
                     if (!hidden_exact) c.exact += uint64_t(quads);
                     if (hidden_cheap || hidden_exact) {
                         for (int y = top; y <= bottom; y++)
                             for (int x = left; x <= right; x++) {
                                 size_t p = size_t(y * TILE + x);
-                                if (t->inside[p] && t->depth[p] < depth[p]) {
+                                if (t->inside[p] && r.wins(t->depth[p], depth[p])) {
                                     if (c.wrong < 6)
                                         std::fprintf(stderr, "wrong: box %d..%d x %d..%d, steps %d %d, pixel %d,%d depth %d, corner says %lld, word %d exact %d, anchor %d,%d z %lld\n",
                                                      t->x0, t->x1, t->y0, t->y1, int32_t(r.dzdx()), int32_t(r.dzdy()), x, y, t->depth[p], (long long)nearest,
@@ -129,12 +130,12 @@ void run(WalkCount& c, const std::vector<const InTile*>& order) {
                 for (int y = top; y <= bottom; y++) {
                     for (int x = left; x <= right; x++) {
                         size_t p = size_t(y * TILE + x);
-                        if (t->inside[p] && (r.no_test() || t->depth[p] < depth[p]) && !r.no_write()) depth[p] = t->depth[p];
+                        if (t->inside[p] && r.wins(t->depth[p], depth[p]) && !r.no_write()) depth[p] = t->depth[p];
                     }
                 }
                 int& w = word[size_t(by * BLOCKS + bx)];
-                if (!r.no_write()) {
-                    if (r.no_test()) {
+                if (!r.no_write() && r.depth_func() != DEPTH_EQUAL) {
+                    if (r.always()) {
                         if (all) w = farthest;
                         else if (some) w = std::max(w, farthest);   // it may have put a farther depth where a nearer one was
                     } else if (all) {
@@ -155,8 +156,8 @@ void WalkStudy::tile(const std::vector<Record>& pb, const std::vector<uint16_t>&
     std::vector<const InTile*> order;
     for (const InTile& t : all) order.push_back(&t);
     run(given, order);
-    // Nearest first, among the triangles between two that do not test or do not write.
-    auto plain = [](const InTile* t) { return !t->r->no_test() && !t->r->no_write(); };
+    // Nearest first, among the triangles between two that do not write or are not tested for "nearer".
+    auto plain = [](const InTile* t) { return t->r->depth_func() == DEPTH_LESS && !t->r->no_write(); };
     for (size_t i = 0; i < order.size();) {
         if (!plain(order[i])) { i++; continue; }
         size_t j = i;

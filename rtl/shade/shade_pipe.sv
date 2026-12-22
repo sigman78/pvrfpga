@@ -23,7 +23,8 @@
 //   0       taken. S, T and Q go into the division
 //   1..19   ... rast_persp, 20 clocks; the rest waits in two delay lines
 //   20      u and v, less half a texel if filtered; the level's size
-//   21      whole part and fraction, wrapped at the level's sides. Into the queue
+//   21      whole part and fraction; beyond the level's sides: which texel is
+//           seen there, and where its neighbour is (`place`). Into the queue
 //   22..23  ... rast_queue
 //   24      out of the queue
 //   25      the four texels' addresses in the level; where the level begins
@@ -96,6 +97,8 @@ module shade_pipe #(
     input  logic [3:0]           in_tex_nu,
     input  logic [3:0]           in_tex_nv,
     input  logic                 in_tex_levels,
+    input  logic [3:0]           in_wrap,       // beyond the texture's sides, [1:0] across, [3:2] down:
+                                                // 0 it repeats, 1 its edge goes on, 2 it is mirrored
 
     output logic                 out_valid,
     output logic [IW-1:0]        out_id,
@@ -148,7 +151,7 @@ module shade_pipe #(
     // ---- the texture coordinates ------------------------------------------------
     localparam int unsigned DIV = 20;
 
-    logic [11:0] u_div, v_div;
+    logic signed [17:0] u_div, v_div;
     logic [3:0]  level_div;
     logic [3:0]  frac_div;
 
@@ -262,38 +265,59 @@ module shade_pipe #(
     );
 
     // What the stages around the division's end need of it, two clocks earlier.
-    logic [3:0] nu_19, nv_19;
+    logic [3:0] nu_19, nv_19, wrap_19, wrap_20;
     logic       filter_19, filter_20;
 
-    delay_line #(.WIDTH(9), .DELAY(QIN - 1)) u_early (
-        .clk, .in({in_tex_nu, in_tex_nv, in_filter}), .out({nu_19, nv_19, filter_19})
+    delay_line #(.WIDTH(13), .DELAY(QIN - 1)) u_early (
+        .clk, .in({in_wrap, in_tex_nu, in_tex_nv, in_filter}), .out({wrap_19, nu_19, nv_19, filter_19})
     );
 
     logic           pv [0:QIN];        // there is a pixel in the stage
 
-    /* verilator lint_off UNUSEDSIGNAL */
-    logic [11:0]    uq_20, vq_20;
-    /* verilator lint_on UNUSEDSIGNAL */
+    logic signed [18:0] uq_20, vq_20;
     logic [3:0]     ku_20, kv_20;
-    logic [TB-1:0]  across_20;
-    logic [TB-1:0]  down_20;
+    logic [TB:0]    wide_20, high_20;  // the level's size, 1 << ku and 1 << kv
+
+    // Which of a level's texels is seen in column (or row) `at` of the endless plane, and the way
+    // from it to its neighbour in column `at` + 1 for the filter: one up, `less`: one down (in a
+    // mirrored part), or `still`: the same one (at a side that goes on or is mirrored).
+    typedef struct packed {
+        logic          less;
+        logic          still;
+        logic [TB-1:0] texel;
+    } place_t;
+    /* verilator lint_off UNUSEDSIGNAL */
+    function automatic place_t place(input logic signed [14:0] at, input logic [TB:0] size, input logic [1:0] wrap);
+        logic [TB-1:0] last, low;
+        logic          in_mirror, below0, beyond;
+        place_t        p;
+        last      = TB'(size - (TB + 1)'(1));
+        low       = at[TB-1:0] & last;
+        in_mirror = wrap[1] && |(at[TB:0] & size);          // every second copy
+        below0    = wrap[0] && at[14];
+        beyond    = wrap[0] && !at[14] && |(at[13:0] & ~14'(last));
+        p.texel = below0 ? '0 : beyond ? last : in_mirror ? low ^ last : low;
+        p.still = below0 || beyond || (wrap != 2'd0 && low == last);
+        p.less  = in_mirror && low != last;
+        return p;
+    endfunction
+    /* verilator lint_on UNUSEDSIGNAL */
+    place_t         pu_21, pv_21, pu_24, pv_24;
     logic [3:0]     ku_21, kv_21;
     logic [3:0]     turns_21;
     logic [3:0]     fl_20, fl_21;
-    logic [TB-1:0]  u0_21, v0_21;
     logic [3:0]     fu_21, fv_21;
 
     wire [3:0]      ku_div = (nu_19 > level_div) ? nu_19 - level_div : 4'd0;
     wire [3:0]      kv_div = (nv_19 > level_div) ? nv_19 - level_div : 4'd0;
 
     // The queue, and what comes out of it.
-    localparam int unsigned QW = $bits(along_t) + 4 + 12 + 2 * TB + 8;
+    localparam int unsigned QW = $bits(along_t) + 4 + 12 + 2 * $bits(place_t) + 8;
 
     logic           v_24;
     along_t         along_24;
     logic [3:0]     fl_24;
     logic [3:0]     ku_24, kv_24, turns_24;
-    logic [TB-1:0]  u0_24, v0_24;
     logic [3:0]     fu_24, fv_24;
 
     // After the queue.
@@ -352,11 +376,11 @@ module shade_pipe #(
         .clk      (clk),
         .rst      (rst),
         .in_valid (pv[QIN]),
-        .in_data  ({along_21, fl_21, ku_21, kv_21, turns_21, u0_21, v0_21, fu_21, fv_21}),
+        .in_data  ({along_21, fl_21, ku_21, kv_21, turns_21, pu_21, pv_21, fu_21, fv_21}),
         .hold     (cache_busy),
         .back     (lk_miss),
         .out_valid(v_24),
-        .out_data ({along_24, fl_24, ku_24, kv_24, turns_24, u0_24, v0_24, fu_24, fv_24}),
+        .out_data ({along_24, fl_24, ku_24, kv_24, turns_24, pu_24, pv_24, fu_24, fv_24}),
         .done     (sv[HIT] && lk_hit)
     );
 
@@ -390,8 +414,10 @@ module shade_pipe #(
 
     wire [TB-1:0] across_24 = TB'((9'd1 << ku_24) - 9'd1);
     wire [TB-1:0] down_24   = TB'((9'd1 << kv_24) - 9'd1);
-    wire [TB-1:0] u1_24     = (u0_24 + TB'(1)) & across_24;
-    wire [TB-1:0] v1_24     = (v0_24 + TB'(1)) & down_24;
+    wire [TB-1:0] u0_24     = pu_24.texel;
+    wire [TB-1:0] v0_24     = pv_24.texel;
+    wire [TB-1:0] u1_24     = (u0_24 + {{(TB-1){pu_24.less}}, !pu_24.still}) & across_24;   // -1, 0 or 1
+    wire [TB-1:0] v1_24     = (v0_24 + {{(TB-1){pv_24.less}}, !pv_24.still}) & down_24;
 
     logic [3:0]               need_25;
     logic [3:0][2*TB+1:0]     addr_25;
@@ -420,22 +446,23 @@ module shade_pipe #(
         for (int i = 1; i <= QIN; i++) pv[i] <= pv[i-1] && !rst;
 
         // 20
-        uq_20     <= filter_19 ? u_div - 12'd8 : u_div;
-        vq_20     <= filter_19 ? v_div - 12'd8 : v_div;
+        uq_20     <= filter_19 ? 19'(u_div) - 19'sd8 : 19'(u_div);
+        vq_20     <= filter_19 ? 19'(v_div) - 19'sd8 : 19'(v_div);
         filter_20 <= filter_19;
+        wrap_20   <= wrap_19;
         ku_20     <= ku_div;
         kv_20     <= kv_div;
         fl_20     <= frac_div;
-        across_20 <= TB'((9'd1 << ku_div) - 9'd1);
-        down_20   <= TB'((9'd1 << kv_div) - 9'd1);
+        wide_20   <= (TB + 1)'(1) << ku_div;
+        high_20   <= (TB + 1)'(1) << kv_div;
 
         // 21
         ku_21    <= ku_20;
         kv_21    <= kv_20;
         turns_21 <= (ku_20 < kv_20) ? ku_20 : kv_20;
         fl_21    <= fl_20;
-        u0_21    <= TB'(uq_20[11:4]) & across_20;
-        v0_21    <= TB'(vq_20[11:4]) & down_20;
+        pu_21    <= place(uq_20[18:4], wide_20, wrap_20[1:0]);
+        pv_21    <= place(vq_20[18:4], high_20, wrap_20[3:2]);
         fu_21    <= filter_20 ? uq_20[3:0] : 4'd0;
         fv_21    <= filter_20 ? vq_20[3:0] : 4'd0;
 

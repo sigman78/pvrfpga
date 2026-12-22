@@ -90,10 +90,13 @@ int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty) {
                 uint32_t z_near = z + r.dzdx() * uint32_t(left) + r.dzdy() * uint32_t(top) + z_least;
                 bool sound = uint64_t(z_near) + z_span <= 0xFFFFFFFFull;
                 uint16_t nearest = uint16_t(z_near >> 16), far = uint16_t((uint64_t(z_near) + z_span) >> 16);
-                bool hidden = !r.no_test() && sound && nearest >= word;
-                // The block's word is never below the depth of any of its 64 pixels.
-                if (!hidden && !r.no_write()) {
-                    if (r.no_test()) word = !sound ? DEPTH_FAR : covered ? far : std::max(word, far);
+                // It cannot win: no pixel of it is nearer than the block's word, or as near where that is enough.
+                bool or_equal = r.depth_func() == DEPTH_LEQUAL || r.depth_func() == DEPTH_EQUAL;
+                bool hidden = !r.always() && sound && (or_equal ? nearest > word : nearest >= word);
+                // The block's word is never below the depth of any of its 64 pixels. A triangle that wins
+                // only at equal depth changes no depth: where it loses, a farther one may stay.
+                if (!hidden && !r.no_write() && r.depth_func() != DEPTH_EQUAL) {
+                    if (r.always()) word = !sound ? DEPTH_FAR : covered ? far : std::max(word, far);
                     else if (covered && sound) word = std::min(word, far);
                 }
                 if (hidden) {
@@ -114,8 +117,9 @@ int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty) {
                         any = true;
                         pixels_inside++;
                         uint16_t d = uint16_t((z + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
-                        // Nearer wins; of two at the same depth, the one that came first.
-                        if (r.no_test() || d < depth[k][index(x, y)]) {
+                        // Nearer wins, and of two at the same depth the one that came first,
+                        // unless the triangle's depth function says otherwise.
+                        if (r.wins(d, depth[k][index(x, y)])) {
                             if (!r.no_write()) depth[k][index(x, y)] = d;
                             shown[k][index(x, y)] = d;
                             tag[k][index(x, y)] = number;
@@ -135,7 +139,7 @@ uint16_t shade_pixel(const Record& r, const uint32_t value[Record::PLANES], int 
                      std::vector<TexCache>* caches) {
     Rgb c = {Record::channel(value[0]), Record::channel(value[1]), Record::channel(value[2])};
     if (r.textured()) {
-        Texture tex{r.tex_base(), r.tex_nu(), r.tex_nv(), r.tex_levels()};
+        Texture tex{r.tex_base(), r.tex_nu(), r.tex_nv(), r.tex_levels(), r.wrap_u(), r.wrap_v()};
         uint32_t q = value[5];
         TexCoord p = perspective(value[3], value[4], q);
         bool levels = r.mip() && tex.levels;
@@ -357,7 +361,7 @@ Frame immediate_frame(const std::vector<Record>& pb, const World& world) {
                     inside &= int64_t(r.e0(i)) + int64_t(16 * r.a(i)) * x + int64_t(16 * r.b(i)) * y >= 0;
                 if (!inside) continue;
                 uint16_t d = uint16_t((r.z0() + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
-                if (r.no_test() || d < depth[y * SCREEN_W + x]) {
+                if (r.wins(d, depth[y * SCREEN_W + x])) {
                     if (!r.no_write()) depth[y * SCREEN_W + x] = d;
                     uint32_t value[Record::PLANES];
                     for (int i = 0; i < Record::PLANES; i++)

@@ -220,7 +220,7 @@ IndexedScene indexed_scene(const Scene& scene, unsigned seed, World& world, std:
 }
 
 // The scene for the board. All numbers little-endian:
-//   "PVRS", u32 version (4)
+//   "PVRS", u32 version (5)
 //   u32 background, fog colour, quads, triangles set up for shading, texture words,
 //       passes into textures before the frame
 //   64 bytes: the fog table
@@ -267,7 +267,7 @@ int export_scene(const Scene& scene, unsigned seed, const std::string& path) {
     Frame frame = render(pb, drawn, &s, &lists);
 
     out << "PVRS";
-    u32(4);
+    u32(5);
     u32(world.background);
     u32(world.fog_colour);
     u32(uint32_t(s.hsr.quads));
@@ -287,7 +287,7 @@ int export_scene(const Scene& scene, unsigned seed, const std::string& path) {
 
 // Frames of a moving scene for the board, to be put into its memory all at
 // once. All numbers little-endian:
-//   "PVRM", u32 version (3)
+//   "PVRM", u32 version (4)
 //   u32 frames, background, fog colour, texture words
 //   64 bytes: the fog table
 //   u16 x texture words (the same for every frame)
@@ -311,7 +311,7 @@ int export_frames(const Scene& scene, unsigned first, unsigned count, const std:
         if (n == 0) {
             world0 = world;
             out << "PVRM";
-            u32(3), u32(count), u32(world.background), u32(world.fog_colour), u32(uint32_t(world.mem.size()));
+            u32(4), u32(count), u32(world.background), u32(world.fog_colour), u32(uint32_t(world.mem.size()));
             for (int i = 0; i < 64; i++) out.put(char(world.fog[i]));
             for (uint16_t w : world.mem) u16(w);
         } else if (world.mem != world0.mem || world.fog != world0.fog || world.background != world0.background ||

@@ -252,7 +252,7 @@ void test_pixel(const std::string& golden) {
             CHECK(w == v[2], "%s: %d", text, w);
         } else if (kind == 'P') {
             TexCoord p = perspective(uint32_t(v[0]), uint32_t(v[1]), uint32_t(v[2]));
-            CHECK(p.u == v[3] && p.v == v[4], "%s: %d %d", text, p.u, p.v);
+            CHECK((p.u & 0xFFF) == v[3] && (p.v & 0xFFF) == v[4], "%s: %d %d", text, p.u, p.v);
         } else if (kind == 'L') {
             Levels l = mip_levels(uint32_t(v[0]), uint16_t(v[1]), int(v[2]));
             int one = mip_level(uint32_t(v[0]), uint16_t(v[1]), int(v[2]));
@@ -326,8 +326,7 @@ void test_texture() {
                 TexCoord p = perspective(val[0], val[1], val[2]);
                 const int got[2] = {p.u, p.v};
                 for (int k = 0; k < 2; k++) {
-                    int off = (got[k] - int(std::floor(want[k]))) & 0xFFF;   // 12 bits: the texture repeats
-                    if (off > 2048) off -= 4096;
+                    int off = got[k] - int(std::floor(want[k]));
                     worst = std::max(worst, std::abs(off));
                     CHECK(std::abs(off) <= 3, "texture %d pixel %d,%d: %c is %d sixteenths, plainly %.2f", n, x, y, "uv"[k], got[k],
                           want[k]);
@@ -370,8 +369,7 @@ void test_texture() {
                         auto plain = [&](double px, double py) { return at(k, px, py) / at(2, px, py) * 16; };
                         double want = plain(x, y);
                         double step = std::fabs(plain(x + 1, y) - want) + std::fabs(plain(x, y + 1) - want);
-                        int off = (got[k] - int(std::floor(want))) & 0xFFF;
-                        if (off > 2048) off -= 4096;
+                        int off = got[k] - int(std::floor(want));
                         worst_clip = std::max(worst_clip, std::abs(off) - step / 4);
                         CHECK(std::abs(off) <= 4 + step / 4, "clipped texture %d pixel %d,%d: %c is %d sixteenths, plainly %.2f", n, x, y,
                               "uv"[k], got[k], want);
@@ -483,7 +481,7 @@ void test_indexed() {
             CHECK(s.depth_error_max < 4, "%s: depth %.2f units off at a vertex", name, s.depth_error_max);
             CHECK(s.texel_error_max < 0.1, "%s: texture coordinates %.3f texels off at a vertex", name, s.texel_error_max);
             CHECK(s.lod_off_max <= 6, "%s: MIP level %d sixteenths from the PC's", name, s.lod_off_max);
-            CHECK(frame.words() == 4 + 9 * frame.vertices.size() + 3 * frame.triangles.size() + 4 * frame.materials.size() + 301 +
+            CHECK(frame.words() == 4 + 9 * frame.vertices.size() + 3 * frame.triangles.size() + 8 * frame.materials.size() + 301 +
                                        frame.entries.size(), "%s: words", name);
             if (frame.fits()) {
                 std::vector<uint16_t> words = frame.pack();
@@ -636,6 +634,129 @@ void test_indexed() {
                 scenes().size(), packed, moved, depths, worst_depth, drift_most, drift_more);
 }
 
+// What a material's words 4 and 5 and the depth functions do, against plain statements of it. (The scenes
+// "decals" and "wraps" go through test_passes() and test_indexed() as all do: the walk by blocks there gives the
+// image of the walk without them.)
+void test_modes() {
+    // 1. A texture beyond its sides, filtered, at every sixteenth of a texel from three widths before it to
+    //    three behind. By OpenGL's definitions, exact in sixteenths: mirrored, the coordinate is folded at the
+    //    sides; and then, as for the edge going on, it is kept half a texel inside, where a texture that
+    //    repeats has no texel from the other side in it.
+    long looked = 0;
+    auto read = [](uint32_t a) { return uint16_t((a * 0x9E37 + 0x1234) ^ (a >> 5)); };
+    for (int k : {0, 1, 2, 5, 8}) {
+        for (int level : {0, 1, 3}) {
+            if (level > k) continue;
+            int size = 16 << k, side = 16 << (k - level);   // sixteenths
+            for (int u = -3 * size; u < 3 * size; u++) {
+                for (int wrap : {WRAP_CLAMP, WRAP_MIRROR}) {
+                    int at = u >> level;
+                    if (wrap == WRAP_MIRROR) {
+                        at = ((at % (2 * side)) + 2 * side) % (2 * side);
+                        if (at >= side) at = 2 * side - at;
+                    }
+                    int kept = std::clamp(at, 8, side - 8), texel_at = std::clamp((wrap == WRAP_MIRROR ? u >> level : at), -3 * side, 3 * side);
+                    for (bool down : {false, true}) {
+                        Texture tex{64, down ? 3 : k, down ? k : 3, true}, plain = tex;
+                        (down ? tex.wrap_v : tex.wrap_u) = wrap;
+                        int other = 77;
+                        Rgb a = texel(tex, true, down ? other : u, down ? u : other, level, read);
+                        Rgb b = texel(plain, true, down ? other : kept << level, down ? kept << level : other, level, read);
+                        CHECK(a.r == b.r && a.g == b.g && a.b == b.b, "wrap %d, 2^%d texels, level %d, at %d sixteenths: %d %d %d, plainly %d %d %d",
+                              wrap, k, level, u, a.r, a.g, a.b, b.r, b.g, b.b);
+                        // The nearest texel: for the mirror, texel n and texel -1 - n are the same.
+                        int n = texel_at >> 4, count = side >> 4;
+                        if (wrap == WRAP_MIRROR) {
+                            while (n < 0 || n >= count) n = n < 0 ? -1 - n : 2 * count - 1 - n;
+                        } else {
+                            n = std::clamp(n, 0, count - 1);
+                        }
+                        a = texel(tex, false, down ? other : u, down ? u : other, level, read);
+                        b = texel(plain, false, down ? other : (n * 16) << level, down ? (n * 16) << level : other, level, read);
+                        CHECK(a.r == b.r && a.g == b.g && a.b == b.b, "wrap %d, 2^%d texels, level %d, nearest at %d", wrap, k, level, u);
+                        looked++;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. The bias: a triangle with one is the triangle whose vertices were moved, and kept within 1 .. 65534.
+    std::mt19937 rng(21);
+    auto any = [&](int most) { return int(rng() % unsigned(most + 1)); };
+    int stopped = 0;
+    for (int round = 0; round < 3000; round++) {
+        IndexedFrame f, g;
+        f.materials.resize(1);
+        f.triangles = {IndexedTriangle{{0, 1, 2}, 0}};
+        for (int i = 0; i < 3; i++) {
+            IndexedVertex v;
+            v.x = any(16 * 639), v.y = any(16 * 479), v.z = 1 + any(65533);
+            f.vertices.push_back(v);
+        }
+        g = f;
+        int bias = f.materials[0].depth_bias = any(65535) - 32768;
+        for (IndexedVertex& v : g.vertices) {
+            int z = v.z + bias;
+            v.z = z < 1 ? 1 : z > 65534 ? 65534 : z;
+            stopped += v.z != z;
+        }
+        auto a = board_setup(f, 0), b = board_setup(g, 0);
+        CHECK(a.has_value() == b.has_value() && (!a || a->geom == b->geom), "a bias of %d", bias);
+    }
+    CHECK(stopped > 500, "only %d depths stopped at an end", stopped);
+    for (int wrap = -1; wrap <= 4; wrap++)
+        for (bool down : {false, true}) {
+            IndexedFrame f;
+            f.materials.resize(1);
+            (down ? f.materials[0].wrap_v : f.materials[0].wrap_u) = wrap;
+            CHECK(f.fits() == (wrap >= WRAP_REPEAT && wrap <= WRAP_MIRROR), "wrap mode %d %s", wrap, down ? "down" : "across");
+        }
+
+    // 3. What has to be seen in "decals": each panel green all over, each poster's middle in its colour or not.
+    //    And every one of the modes is needed for its scene's image: without it, another image.
+    auto frame_of = [](const char* name, World& world) {
+        SourceLog log;
+        log_sources(&log);
+        auto pb = find_scene(name)->make(1, world);
+        log_sources(nullptr);
+        return build_indexed(pb, log);
+    };
+    World world, textures;
+    IndexedFrame decals = frame_of("decals", world), wraps = frame_of("wraps", textures);
+    Frame image = render_indexed(decals, world);
+    for (int n = 0; n < 6; n++) {
+        long green = 0;
+        for (int y = 0; y < 96; y++)
+            for (int x = 0; x < 96; x++) {
+                uint16_t c = image[size_t((8 + 100 * (n / 3) + y) * SCREEN_W + 330 + 100 * (n % 3) + x)];
+                green += (c >> 5 & 63) > 45 && c >> 11 < 3 && (c & 31) < 3;
+            }
+        CHECK(green == 96 * 96, "panel %d: %ld of %d pixels as they should be", n, green, 96 * 96);
+    }
+    auto wall_colour = [](uint16_t c) { return std::abs(int(c >> 11) - 15) <= 1 && std::abs(int(c & 31) - 16) <= 1; };
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+            long of_wall = 0;
+            for (int y = 30 + 88 * j; y < 80 + 88 * j; y++)
+                for (int x = 30 + 90 * i; x < 80 + 90 * i; x++) of_wall += wall_colour(image[size_t(y * SCREEN_W + x)]);
+            CHECK(of_wall == (i == 1 && j == 2 ? 2500 : 0), "poster %d,%d: the wall is seen in %ld of 2500 pixels", i, j, of_wall);
+        }
+    auto without = [](IndexedFrame f, const World& w, auto&& change) {
+        for (IndexedMaterial& m : f.materials) change(m);
+        return render_indexed(f, w);
+    };
+    CHECK(image != without(decals, world, [](IndexedMaterial& m) { m.depth_bias = 0; }), "the bias changes nothing");
+    CHECK(image != without(decals, world, [](IndexedMaterial& m) { if (m.depth_func == DEPTH_LEQUAL) m.depth_func = DEPTH_LESS; }), "LEQUAL is LESS");
+    CHECK(image != without(decals, world, [](IndexedMaterial& m) { if (m.depth_func == DEPTH_EQUAL) m.depth_func = DEPTH_LEQUAL; }), "EQUAL is LEQUAL");
+    Frame wrapped = render_indexed(wraps, textures);
+    for (int from : {WRAP_CLAMP, WRAP_MIRROR})
+        for (bool down : {false, true})
+            CHECK(wrapped != without(wraps, textures, [&](IndexedMaterial& m) { int& w = down ? m.wrap_v : m.wrap_u; if (w == from) w = WRAP_REPEAT; }),
+                  "wrap %d %s changes nothing", from, down ? "down" : "across");
+    std::printf("modes: %ld places beyond a texture's sides by OpenGL's definitions, 3000 biased triangles, the panels and posters\n", looked);
+}
+
 }  // namespace
 
 int run_tests(const std::string& golden) {
@@ -647,6 +768,7 @@ int run_tests(const std::string& golden) {
     test_texture();
     test_passes();
     test_indexed();
+    test_modes();
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

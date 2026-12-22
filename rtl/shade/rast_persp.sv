@@ -5,9 +5,10 @@
 // S, T and Q are what the rasteriser steps across a triangle: u/w, v/w and
 // 1/w, which change evenly on the screen where u and v themselves do not
 // (w is the distance from the eye). The result is 4096 * S / Q texels, in
-// sixteenths of a texel, of which the lowest 12 bits come out: 8 bits of
-// texel (the largest texture is 256 wide and repeats) and 4 of fraction.
-// sim/models/raster_model.py has the same steps as `perspective`.
+// sixteenths of a texel, signed: 14 bits of texel (below 0 and beyond the
+// texture's size too: what is seen there is for shade_pipe.sv to say) and 4
+// of fraction. sim/models/raster_model.py has the same steps as
+// `perspective`, and keeps the lowest 12 bits of them.
 //
 // Dividing is slow and multiplying is not, so there is one division, for
 // 1 / Q, and two multiplications by it. And the division is kept small by
@@ -22,7 +23,7 @@
 //   clocks 3..18  r = 2**31 / (the 16 bits of Q), rtl/shade/rast_recip.sv:
 //                 32768 .. 65536
 //   clock 19      S's and T's 18 bits times r, one multiplier block each.
-//                 Bits 27..16 of the products are u and v.
+//                 Bits 33..16 of the products are u and v.
 //   clock 20      u and v shifted right by the level (below): from here on
 //                 they count in texels of that level
 //
@@ -65,8 +66,8 @@ module rast_persp (
     input  logic [3:0]  last_level, // the last level there is; 0: there are no further MIP levels
     input  logic        next_level, // the level after the pixel's own, if there is one
 
-    output logic [11:0] u,          // 20 clocks later: sixteenths of a texel of the level
-    output logic [11:0] v,
+    output logic signed [17:0] u,   // 20 clocks later: sixteenths of a texel of the level
+    output logic signed [17:0] v,
     output logic [3:0]  level,      // with them: 0 .. last_level
     output logic [3:0]  lod_frac    // sixteenths of the way from the pixel's own level to the next
 );
@@ -131,7 +132,7 @@ module rast_persp (
     wire signed [35:0] su = sw[DIV] * $signed({1'b0, r});
     wire signed [35:0] tv = tw[DIV] * $signed({1'b0, r});
     /* verilator lint_on UNUSEDSIGNAL */
-    logic [11:0] u_19, v_19;
+    logic signed [17:0] u_19, v_19;
 
     always_ff @(posedge clk) begin
         n_1 <= leading_zeros(q);
@@ -173,11 +174,11 @@ module rast_persp (
             fw[k] <= fw[k-1];
         end
 
-        u_19 <= su[27:16];
-        v_19 <= tv[27:16];
+        u_19 <= su[33:16];
+        v_19 <= tv[33:16];
 
-        u     <= u_19 >> lw[19];
-        v     <= v_19 >> lw[19];
+        u     <= u_19 >>> lw[19];
+        v     <= v_19 >>> lw[19];
         level <= lw[19];
         lod_frac  <= fw[19];
     end

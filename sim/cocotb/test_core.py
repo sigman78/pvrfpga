@@ -370,7 +370,7 @@ def frame_words(boxes):
         words += [0, 0x80, 0, 0, r << 8, b << 8 | g]
     for a, b, c in triangles:
         words += [a, b, c]                                  # material 0
-    words += [0] * 4                                        # which has every switch off
+    words += [0] * 8                                        # which has every switch off
     at = 0
     for tile in lists:
         words.append(at)

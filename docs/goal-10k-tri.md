@@ -387,3 +387,9 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
   byte a clock from the PC on the bus (60 MB/s, so USB is the limit), a byte in two clocks
   to it. `sw/host/ft245_test.py` measures the rate, also PC to FPGA alone, which is the one
   that frames need. `host_bridge`'s rate is still to be measured.
+- 2026-12-21: materials are 8 words (4 before) and have depth functions, a depth bias and
+  wrap modes (`hist/2026-12-21-material-modes.md`; run on the board). Clocks a frame are
+  as before but for the longer load: 4 clocks a material. The clock's margin has become thin:
+  8 of 8 seeds, but the worst at 84.00 MHz, 0.67 above what is needed. The two paths to cut
+  before the design grows again: the MIP word's sums (`tile_attr`, `first` to `sum`) and the
+  bounding box (`tile_setup`, `y` to `yhi`).

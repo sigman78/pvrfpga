@@ -29,7 +29,8 @@
 //      pixel (multiplications by a pixel number), after that only additions.
 //      A pixel is inside if all three are not negative. Its depth is stepped
 //      the same way. Nearer than what the memory has: depth and tag are
-//      written. (Of two at the same depth the first stays.)
+//      written. (Of two at the same depth the first stays.) That is the
+//      depth function LESS; a material can ask for another one (`func`).
 //
 // A quad's read and its write are two clocks apart (the memories' words come
 // late in their clock and go into registers first), a triangle visits each
@@ -71,7 +72,7 @@ module tile_hsr #(
     output logic [11:0]          pos_raddr,
     input  logic [43:0]          pos_q,
     output logic [7:0]           mat_raddr,
-    input  logic [3:0]           mat_q
+    input  logic [20:0]          mat_q
 );
     // ---- the four memories --------------------------------------------------------
     // A pixel's word: the depth of what is visible there (fog goes by it), the
@@ -199,8 +200,13 @@ module tile_hsr #(
     wire [9:0]         xmax = rec[25:16];
     wire [9:0]         ymin = rec[32 +: 10];
     wire [9:0]         ymax = rec[48 +: 10];
-    wire               no_write = rec[61];   // field 1, bits 29 and 30
-    wire               no_test  = rec[62];
+    wire               no_write = rec[61];   // field 1, bit 29
+    // The depth function, field 1, bits 28 and 30. A pixel wins if it is nearer than what is there
+    // (LESS), always, if it is nearer or as near (LEQUAL), or only if it is as near (EQUAL).
+    localparam logic [1:0] ALWAYS = 2'd1, EQUAL = 2'd3;      // LESS 0, LEQUAL 2
+    wire [1:0]         func     = {rec[60], rec[62]};
+    wire               no_test  = (func == ALWAYS);
+    wire               tie_wins = func[1];                   // as near is enough: LEQUAL, EQUAL
     wire signed [31:0] e0 [3];
     wire signed [15:0] ea [3];
     wire signed [15:0] eb [3];
@@ -235,9 +241,10 @@ module tile_hsr #(
     //       depth at the corner pixel where it is nearest
     //   P2  the depth at the farthest corner, and whether the 32 bits have
     //       wrapped on the way (then the corners say nothing); nearest not
-    //       nearer than the block's word: the triangle cannot win a pixel
-    //       there. A block that is not left out waits here for the walk
-    //   P3  the block's word, if the triangle changes it
+    //       nearer than the block's word (nor as near, where that wins): the
+    //       triangle cannot win a pixel there. A block that is not left out waits here for the walk
+    //   P3  the block's word, if the triangle changes it (with EQUAL it
+    //       does not: it changes no depth, and where it loses a farther one stays)
     //
     // A block's word is a depth that none of its 64 pixels' is beyond
     // (sim/ref_model/pipeline.cpp, Hsr::triangle, is the definition).
@@ -305,7 +312,7 @@ module tile_hsr #(
     wire [35:0] far_c    = {4'd0, p1_near} + z_span;
     /* verilator lint_on UNUSEDSIGNAL */
     wire        sound_c  = far_c[35:32] == 4'd0;
-    wire        hidden_c = !no_test && sound_c && p1_near[31:16] >= word[{p1_by, p1_bx}];
+    wire        hidden_c = !no_test && sound_c && {p1_near[31:16], 1'b0} >= {word[{p1_by, p1_bx}], tie_wins};   // as near: hidden, or not
 
     // ---- the quads of a block -----------------------------------------------------------
     logic        walking;
@@ -344,7 +351,8 @@ module tile_hsr #(
     logic [7:0]  b_addr;
     logic [11:0] b_tag;
     logic [43:0] bank_r [2][4];  // the memories' words, in registers
-    logic        a_no_test, a_no_write, b_no_test, b_no_write;
+    logic        a_no_write, b_no_write;
+    logic [1:0]  a_func, b_func;
     logic        a_valid;
     logic [3:0]  a_inside;
     logic [15:0] a_depth [4];
@@ -364,6 +372,13 @@ module tile_hsr #(
     wire w_free  = !walking || last;
     wire advance = !p2_valid || w_free;
 
+    function automatic logic wins(input logic [1:0] how, input logic [15:0] depth, input logic [15:0] there);
+        logic nearer, same;
+        nearer = depth < there;
+        same   = depth == there;
+        return (how == ALWAYS) || (how != EQUAL && nearer) || (how[1] && same);
+    endfunction
+
     // (Each set's comparison is with its own registers: which set it is
     // only says whose result counts.)
     always_comb begin
@@ -371,7 +386,7 @@ module tile_hsr #(
         for (int k = 0; k < 4; k++) begin
             bank_wdata[k] = {b_depth[k], !b_no_write ? b_depth[k] : set ? bank_r[1][k][27:12] : bank_r[0][k][27:12], b_tag};
             for (int s = 0; s < 2; s++)
-                bank_we[s][k] = b_valid && b_inside[k] && set == 1'(s) && (b_no_test || b_depth[k] < bank_r[s][k][27:12]);
+                bank_we[s][k] = b_valid && b_inside[k] && set == 1'(s) && wins(b_func, b_depth[k], bank_r[s][k][27:12]);
         end
         if (wstate == W_CLEAR) begin
             bank_we[0] = {4{!set}};
@@ -403,7 +418,7 @@ module tile_hsr #(
         b_depth  <= a_depth;
         b_addr  <= a_addr;
         b_tag    <= a_tag;
-        b_no_test  <= a_no_test;
+        b_func     <= a_func;
         b_no_write <= a_no_write;
         p3_valid <= 1'b0;
 
@@ -532,7 +547,7 @@ module tile_hsr #(
                     p2_y0 <= (p1_by == by_lo) ? y_in : 3'd0;
                     p2_y1 <= (p1_by == by_hi) ? y_out : 3'd7;
                     // P3
-                    p3_valid   <= p1_valid && !p1_outside && !hidden_c && !no_write;
+                    p3_valid   <= p1_valid && !p1_outside && !hidden_c && !no_write && func != EQUAL;
                     p3_at      <= {p1_by, p1_bx};
                     p3_far     <= far_c[31:16];
                     p3_word    <= word[{p1_by, p1_bx}];
@@ -547,7 +562,7 @@ module tile_hsr #(
                     a_depth  <= depth_c;
                     a_addr   <= walk_addr;
                     a_tag    <= tag;
-                    a_no_test  <= no_test;
+                    a_func     <= func;
                     a_no_write <= no_write;
                     quads    <= quads + 32'd1;
                     if (!row_end) begin

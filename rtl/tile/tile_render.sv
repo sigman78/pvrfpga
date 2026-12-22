@@ -54,6 +54,8 @@
 //                   texture's order (the two coordinates' bits taking turns
 //                   for as many as the shorter side has, the longer side's
 //                   others above). Only the tiles it covers are drawn.
+//   48  ID          read only: [31:16] 0x5056 ("PV"), [15:0] which form of
+//                   the frame this renderer reads (indexed.hpp, FRAME_FORMAT)
 //
 // Translucent triangles (a bit of their list entries) are not drawn.
 module tile_render #(
@@ -102,6 +104,7 @@ module tile_render #(
     output logic [15:0]   fl_req_wdata
 );
     localparam int unsigned BLOCK = 6;
+    localparam logic [15:0] FRAME_FORMAT = 16'd1;
 
     // ---- registers ------------------------------------------------------------------
     logic [12:0]   triangles;
@@ -147,6 +150,7 @@ module tile_render #(
             8'h3C:   bus_rdata = tex_blocks;
             8'h40:   bus_rdata = over;
             8'h44:   bus_rdata = 32'({target_on, target_nv, target_nu});
+            8'h48:   bus_rdata = {16'h5056, FRAME_FORMAT};
             default: bus_rdata = 32'd0;
         endcase
     end
@@ -228,8 +232,8 @@ module tile_render #(
     logic [43:0]        pos_q;
     logic [95:0]        att_q;
     logic [7:0]         mat_raddr, look_raddr;
-    logic [3:0]         mat_q;
-    logic [63:0]        look_q;
+    logic [20:0]        mat_q;
+    logic [67:0]        look_q;
     // Pass 2B's own copies of the triangles and of a vertex's place.
     logic [11:0]        sh_tri_raddr, sh_vtx_raddr;
     logic [43:0]        sh_tri_q;
@@ -288,6 +292,7 @@ module tile_render #(
     logic [31:0]        px_s, px_t, px_q;
     logic [15:0]        px_lod;
     logic               px_texture, px_filter, px_mip, px_trilinear, px_fog, px_dither, px_tex_levels;
+    logic [3:0]         px_wrap;
     logic [AW-1:0]      px_tex_base;
     logic [3:0]         px_tex_nu, px_tex_nv;
 
@@ -303,7 +308,7 @@ module tile_render #(
         .tri_raddr(sh_tri_raddr), .tri_q(sh_tri_q), .vtx_raddr(sh_vtx_raddr), .pos_q(sh_pos_q), .att_q, .look_raddr, .look_q,
         .px_valid, .px_ready, .px_id, .px_x, .px_y, .px_depth, .px_rgb, .px_s, .px_t, .px_q, .px_lod,
         .px_texture, .px_filter, .px_mip, .px_trilinear, .px_fog, .px_dither, .px_tex_base, .px_tex_nu, .px_tex_nv,
-        .px_tex_levels
+        .px_tex_levels, .px_wrap
     );
 
     logic                     out_valid;
@@ -343,6 +348,7 @@ module tile_render #(
         .in_tex_nu    (px_tex_nu),
         .in_tex_nv    (px_tex_nv),
         .in_tex_levels(px_tex_levels),
+        .in_wrap    (px_wrap),
         .out_valid, .out_id, .out_color,
         .busy         (pipe_busy),
         .lk_valid, .lk_need, .lk_block, .lk_word, .lk_hit, .lk_data, .lk_miss, .cache_busy

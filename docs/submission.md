@@ -43,7 +43,7 @@ the PC chooses and tells the renderer by register:
 
 | Data | Size | Register | Written by |
 | --- | --- | --- | --- |
-| The frame: vertices, triangles, materials and the tiles' lists (below) | 9 words a vertex, 3 a triangle, 4 a material, 1 a list entry, 305 fixed | `FRAME_BASE` | PC |
+| The frame: vertices, triangles, materials and the tiles' lists (below) | 9 words a vertex, 3 a triangle, 8 a material, 1 a list entry, 305 fixed | `FRAME_BASE` | PC |
 | Textures: RGB565 texels in Morton order, MIP levels behind level 0 | at a multiple of 64 words; the address is in the material | - | PC, or the renderer (render to texture) |
 | Framebuffer: 640x480 RGB565, lines 1,024 words apart | 491,520 words | `FB_BASE` | the renderer, Pass 2C |
 
@@ -57,7 +57,7 @@ words, in this order from `FRAME_BASE` (the fields bit by bit are in the header 
 | Positions | 3 a vertex | x and y in sixteenths of a pixel, depth, the exponent of 1/w |
 | Attributes | 6 a vertex | 1/w, u/w, v/w and the colour |
 | Triangles | 3 a triangle | three vertex numbers and a material number |
-| Materials | 4 a material | the switches (texture, filter, MIP, fog, depth test and write, culling), the MIP offset, the texture's address and size |
+| Materials | 8 a material | the switches (texture, filter, MIP, fog, depth function and write, culling), the MIP offset, the texture's address and size, what is seen beyond its sides, the depth bias; 2 words of zeros |
 | Offsets | 301 | where each of the 300 tiles' lists begins among the entries, and where the last ends |
 | Entries | 1 an entry | a triangle number; bit 15 says it is translucent |
 
@@ -97,6 +97,7 @@ Offsets from `0x0400`; all 32 bits wide.
 | `34` to `3C` | `QUADS`, `RECORDS`, `TEX_BLOCKS` | since reset: quads visited, triangles set up for shading, texture blocks fetched |
 | `40` | `OVER` | of the last frame: tiles that took more than a 60th of a second's share |
 | `44` | `TARGET` | bit 8: render to texture, `2^[3:0]` wide and `2^[7:4]` high, at `FB_BASE`, written in Morton order |
+| `48` | `ID` | read only: `0x5056` in the upper half, in the lower which form of the frame the bitstream reads. The PC looks at it before it sends a frame |
 
 ### A frame, step by step
 

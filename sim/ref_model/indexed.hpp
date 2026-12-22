@@ -26,15 +26,23 @@
 //                [79:72] red, [87:80] green, [95:88] blue
 //   3 a triangle [11:0] vertex and [15:12] four bits of the material, three
 //                times: the material's low four, its high four, nothing
-//   4 a material [0] texture [1] filtered [2] MIP mapped [3] trilinear [4] fog
+//   8 a material [0] texture [1] filtered [2] MIP mapped [3] trilinear [4] fog
 //                [5] dithering [6] no depth test [7] no depth write [8] the
 //                texture has MIP levels [9] the level is named
 //                [11:10] culling (0 none, 1 triangles of negative area as
-//                given, 2 of positive; positive is clockwise on the screen);
+//                given, 2 of positive; positive is clockwise on the screen)
+//                [12] with bit 6 the depth function: neither, nearer wins; [6]
+//                alone, always; [12] alone, nearer or equal; both, only equal;
 //                then 16 bits `lod`: the named level times 16, or what is
 //                added to the MIP word (sixteenths of a level, signed);
 //                then [23:0] the texture's address, [27:24], [31:28] the
-//                logarithms of its width and height
+//                logarithms of its width and height;
+//                then [1:0], [3:2] what is seen beyond the texture's sides,
+//                across and down (0 it repeats, 1 its edge goes on, 2 it is
+//                mirrored);
+//                then 16 bits, signed: added to the depth of each vertex, the
+//                sum kept within 1 .. 65534;
+//                then two words of zeros
 //   301          where each tile's list starts among the entries; the last
 //                is where they end
 //   1 an entry   [11:0] the triangle, [15] it is translucent
@@ -100,7 +108,8 @@ inline constexpr int MAX_MATERIALS = 256;
 inline constexpr int MAX_ENTRIES = 16384;      // over all the lists
 inline constexpr int CULL_NONE = 0, CULL_NEGATIVE = 1, CULL_POSITIVE = 2;
 inline constexpr uint16_t ENTRY_TRANSLUCENT = 0x8000;
-inline constexpr int POSITION_WORDS = 3, ATTRIBUTE_WORDS = 6, TRIANGLE_WORDS = 3, MATERIAL_WORDS = 4;
+inline constexpr int POSITION_WORDS = 3, ATTRIBUTE_WORDS = 6, TRIANGLE_WORDS = 3, MATERIAL_WORDS = 8;
+inline constexpr int FRAME_FORMAT = 1;          // the renderer's register ID says which one it reads
 
 struct IndexedVertex {
     int x = 0, y = 0;          // sixteenths of a pixel, 14 bits
@@ -119,11 +128,14 @@ struct IndexedTriangle {
 
 struct IndexedMaterial {
     bool texture = false, filter = false, mip = false, trilinear = false, fog = false, dither = false;
-    bool no_test = false, no_write = false, tex_levels = false, named_level = false;
+    int depth_func = DEPTH_LESS;
+    bool no_write = false, tex_levels = false, named_level = false;
     int cull = CULL_NONE;
     int lod = 0;               // 16 bits, signed
     uint32_t tex_base = 0;
     int tex_nu = 0, tex_nv = 0;
+    int wrap_u = WRAP_REPEAT, wrap_v = WRAP_REPEAT;
+    int depth_bias = 0;        // 16 bits, signed
     auto operator<=>(const IndexedMaterial&) const = default;
 };
 

@@ -65,7 +65,6 @@ FB_STRIDE = 0x0310
 PVR_CTRL = 0x0400          # write [0] draw, [1] forget the textures in the cache; read [0] busy
 PVR_TRIANGLES = 0x0404     # read only: the triangles of the frame last loaded
 PVR_FRAME_BASE = 0x0408    # the frame's words, sim/ref_model/indexed.hpp
-PVR_SHADE_BASE = 0x040C    # gone: where the shading records were, when the PC set them up
 PVR_FB_BASE = 0x0414
 PVR_BACKGROUND = 0x0418
 PVR_FOG_COLOR = 0x041C
@@ -78,6 +77,8 @@ PVR_QUADS = 0x0434
 PVR_RECORDS = 0x0438
 PVR_TEX_BLOCKS = 0x043C
 PVR_OVER = 0x0440
+PVR_ID = 0x0448            # read only: [31:16] 0x5056, [15:0] the form of the frame it reads (PVR_FRAME_FORMAT)
+PVR_FRAME_FORMAT = 1       # sim/ref_model/indexed.hpp, FRAME_FORMAT: 1 since materials are 8 words
 PVR_TARGET = 0x0444        # [8] draw into a texture at FB_BASE, 2^[3:0] wide, 2^[7:4] high
 # Where a scene goes in the memory (as in sim/verilator/tb_render.cpp):
 # textures from word 0, then the framebuffer, the frame.
@@ -517,8 +518,8 @@ class SceneFile:
 
     def __init__(self, path):
         data = open(path, "rb").read()
-        if data[:4] != b"PVRS" or struct.unpack_from("<I", data, 4)[0] != 4:
-            raise HostLinkError(f"{path} is no scene file of version 4 (pvr_ref export writes one)")
+        if data[:4] != b"PVRS" or struct.unpack_from("<I", data, 4)[0] != 5:
+            raise HostLinkError(f"{path} is no scene file of version 5 (pvr_ref export writes one)")
         (self.background, self.fog_colour, self.quads, self.records, texture_words, passes) = struct.unpack_from("<6I", data, 8)
         at = 32
         self.fog = list(data[at : at + 64])
@@ -557,20 +558,16 @@ def save_image(path, words):
 
 
 def frame_format(link):
-    """Whether the bitstream takes the frame as it is sent now: its count of triangles is the loader's then,
-    and a write does not change it."""
-    before = link.read(PVR_TRIANGLES)
-    link.write(PVR_TRIANGLES, before ^ 1)
-    if link.read(PVR_TRIANGLES) != before:
-        link.write(PVR_TRIANGLES, before)
-        print("this bitstream takes records and bins them itself: it is older than this tool (make bit, make prog)")
-        return False
-    # A bitstream that sets up the shading itself has no register for the shading records' address.
-    link.write(PVR_SHADE_BASE, 0x155555)
-    if link.read(PVR_SHADE_BASE) == 0x155555:
-        print("this bitstream takes shading records from the PC: it is older than this tool (make bit, make prog)")
-        return False
-    return True
+    """Whether the bitstream takes the frame as it is sent now. (One from before there was a register for
+    it answers 0.)"""
+    ident = link.read(PVR_ID)
+    if ident == 0x5056 << 16 | PVR_FRAME_FORMAT:
+        return True
+    reads = f"the frame's form {ident & 0xFFFF}" if ident >> 16 == 0x5056 else "an older form of the frame"
+    newer = ident >> 16 == 0x5056 and ident & 0xFFFF > PVR_FRAME_FORMAT
+    print(f"this bitstream reads {reads}, this tool sends form {PVR_FRAME_FORMAT}: "
+          + ("the tool is the older one" if newer else "make bit, make prog"))
+    return False
 
 
 def pvr_fill(link, base, colour):
@@ -712,8 +709,8 @@ class FramesFile:
 
     def __init__(self, path):
         data = open(path, "rb").read()
-        if data[:4] != b"PVRM" or struct.unpack_from("<I", data, 4)[0] != 3:
-            raise HostLinkError(f"{path} is no file of frames, version 3 (pvr_ref frames writes one)")
+        if data[:4] != b"PVRM" or struct.unpack_from("<I", data, 4)[0] != 4:
+            raise HostLinkError(f"{path} is no file of frames, version 4 (pvr_ref frames writes one)")
         count, self.background, self.fog_colour, texture_words = struct.unpack_from("<4I", data, 8)
         at = 24
         self.fog = list(data[at : at + 64])

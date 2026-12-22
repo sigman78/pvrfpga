@@ -82,7 +82,7 @@ std::vector<Record> scene_looks(unsigned, World& world) {
         Material m = base;
         m.mip_bias = -1 + i / 16.0;
         m.fog = i & 1;
-        m.depth_test = i % 3 != 2;
+        m.depth_func = i % 3 != 2 ? DEPTH_LESS : DEPTH_ALWAYS;
         m.depth_write = i % 4 != 3;
         double x = 80.0 * (i % 8) - 10, y = 80.0 * (i / 8) - 10, z = 0.2 + 0.01 * ((i * 7) % 48), size = 100, far = 278;
         Vertex a{x, y, z, 255, 255, 255, 0, 0}, b{x + size, y, z, 255, 230, 200, far, 0};
@@ -109,7 +109,7 @@ std::vector<Record> scene_blocks(unsigned seed, World&) {
     layer(0.2, 40, 60, 200);
     layer(0.2, 250, 0, 0);
     Material over;
-    over.depth_test = false;
+    over.depth_func = DEPTH_ALWAYS;
     for (int i = 0; i < 60; i++) {
         double cx = uniform(rng, 0, SCREEN_W), cy = uniform(rng, 0, SCREEN_H), size = uniform(rng, 6, 50);
         double z = uniform(rng, 0.6, 0.95);
@@ -123,6 +123,111 @@ std::vector<Record> scene_blocks(unsigned seed, World&) {
                {x + dx + thin, y + dy - thin, uniform(rng, 0.05, 0.95), 0, 0, 0}, false, over);
     }
     layer(0.5, 0, 160, 60);
+    return pb;
+}
+
+// The depth functions and the depth bias (docs/gpu-spec.md, DEP-5 and RAS-13).
+// On the left a wall that goes away from the eye, with posters in its plane but with other vertices:
+// nearer by a bias they are seen whole, farther by one they are not seen at all.
+// On the right six panels, each with something drawn over it at the same depth or beside it; what has to be
+// seen there is in test.cpp, test_modes(). Below, 300 triangles at one of four depths, so that many
+// pixels meet an equal depth, with any depth function, bias and depth write.
+std::vector<Record> scene_decals(unsigned seed, World&) {
+    Rng rng(seed);
+    std::vector<Record> pb;
+    auto wall_z = [](double x, double y) { return 0.2 + 0.002 * x + 0.0004 * y; };
+    auto on_wall = [&](double x0, double y0, double x1, double y1, int r, int g, int b, const Material& m) {
+        auto at = [&](double x, double y) { return Vertex{x, y, wall_z(x, y), double(r), double(g), double(b)}; };
+        submit(pb, at(x0, y0), at(x1, y0 + 3), at(x1 - 2, y1), false, m);
+        submit(pb, at(x0, y0), at(x1 - 2, y1), at(x0 + 4, y1 - 5), false, m);
+    };
+    auto panel = [&](double x0, double y0, double size, double z, int r, int g, int b, const Material& m = {}) {
+        Vertex a{x0, y0, z, double(r), double(g), double(b)}, c = a, d = a, e = a;
+        c.x += size, d.x += size, d.y += size, e.y += size;
+        submit(pb, a, c, d, false, m);
+        submit(pb, a, d, e, false, m);
+    };
+    auto with = [](int func, int bias = 0) {
+        Material m;
+        m.depth_func = func, m.depth_bias = bias;
+        return m;
+    };
+    on_wall(8, 8, 300, 300, 120, 120, 130, {});
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            on_wall(20 + 90 * i, 20 + 88 * j, 90 + 90 * i, 90 + 88 * j, 250, 90 * i, 100 * j, with(DEPTH_LESS, j == 2 && i == 1 ? 40 : -40));
+
+    const int size = 96;
+    auto place = [&](int n, auto&& draw) { draw(330.0 + 100 * (n % 3), 8.0 + 100 * (n / 3)); };
+    // 0: the same again with "nearer or equal": seen.
+    place(0, [&](double x, double y) { panel(x, y, size, 0.5, 200, 0, 0), panel(x, y, size, 0.5, 0, 200, 0, with(DEPTH_LEQUAL)); });
+    // 1: the same again with "only equal": seen.
+    place(1, [&](double x, double y) { panel(x, y, size, 0.5, 200, 0, 0), panel(x, y, size, 0.5, 0, 200, 0, with(DEPTH_EQUAL)); });
+    // 2: nearer, with "only equal": not seen, and it must not hide what comes after it from farther off.
+    place(2, [&](double x, double y) {
+        panel(x, y, size, 0.5, 200, 0, 0), panel(x, y, size, 0.3, 0, 0, 200, with(DEPTH_EQUAL)), panel(x, y, size, 0.4, 0, 200, 0);
+    });
+    // 3: farther, with "nearer or equal": not seen.
+    place(3, [&](double x, double y) { panel(x, y, size, 0.5, 0, 200, 0), panel(x, y, size, 0.50002, 200, 0, 0, with(DEPTH_LEQUAL)); });
+    // 4: a bias beyond the near end stops there: two of them are at one depth, and the first stays.
+    place(4, [&](double x, double y) {
+        panel(x, y, size, 0.30, 0, 200, 0, with(DEPTH_LESS, -32768)), panel(x, y, size, 0.01, 200, 0, 0, with(DEPTH_LESS, -32768));
+    });
+    // 5: a bias beyond the far end stops there: still before the background.
+    place(5, [&](double x, double y) { panel(x, y, size, 0.9, 0, 200, 0, with(DEPTH_LESS, 32767)); });
+
+    for (int i = 0; i < 300; i++) {
+        double x = uniform(rng, 0, SCREEN_W), y = uniform(rng, 400, SCREEN_H), big = uniform(rng, 8, 90), z = 0.3 + 0.1 * int(rng() % 4);
+        Material m = with(int(rng() % 4), rng() % 4 ? 0 : int(rng() % 20001) - 10000);
+        m.depth_write = rng() % 4 != 0;
+        double r = rng() % 256, g = rng() % 256, b = rng() % 256;
+        submit(pb, {x, y - big, z, r, g, b}, {x + big, y + big, z, g, b, r}, {x - big, y + big, z, b, r, g}, false, m);
+    }
+    return pb;
+}
+
+// Beyond a texture's sides (TEX-16): every pair of ways across and down, for a texture that is nowhere the same as
+// its mirror image; from the nearest texel, filtered, and drawn small from its MIP levels.
+// Then a wide, a tall and a one texel wide texture, and a floor of the first one in perspective.
+std::vector<Record> scene_wraps(unsigned, World& world) {
+    auto paint = [](int u, int v) {
+        bool side = v < 2 || (u < 2 && v < 12), stripe = ((u + 2 * v) >> 2) & 1;
+        return side ? rgb565(250, 40, 40) : rgb565(40 + 6 * u, stripe ? 220 : 90, 40 + 6 * v);
+    };
+    Texture square = add_texture(world, 5, 5, true, paint), wide = add_texture(world, 5, 3, true, paint);
+    Texture tall = add_texture(world, 2, 5, true, paint), thin = add_texture(world, 0, 4, true, paint);
+    std::vector<Record> pb;
+    auto quad = [&](double x, double y, double size, const Texture& tex, double over, Material m) {
+        double w = 1 << tex.nu, h = 1 << tex.nv;
+        m.texture = true, m.tex = tex;
+        auto at = [&](double cx, double cy) {
+            return Vertex{x + cx * size, y + cy * size, 0.5, 255, 255, 255, w * (0.5 + over * (cx - 0.5)), h * (0.5 + over * (cy - 0.5))};
+        };
+        submit(pb, at(0, 0), at(1, 0), at(1, 1), false, m);
+        submit(pb, at(0, 0), at(1, 1), at(0, 1), false, m);
+    };
+    for (int how = 0; how < 3; how++) {
+        for (int n = 0; n < 9; n++) {
+            Material m;
+            m.filter = how > 0, m.mip = m.trilinear = how == 2;
+            m.wrap_u = n % 3, m.wrap_v = n / 3;
+            quad(4 + 212 * how + 70 * (n % 3), 4 + 70 * (n / 3), 67, square, how == 2 ? 11.3 : 1.9, m);
+        }
+    }
+    const Texture other[3] = {wide, tall, thin};
+    for (int k = 0; k < 3; k++) {
+        for (int n = 0; n < 6; n++) {
+            Material m;
+            m.wrap_u = n % 3, m.wrap_v = (n + 1 + n / 3) % 3, m.mip = m.trilinear = n >= 3;
+            quad(4 + 106 * n, 218 + 52 * k, 50, other[k], n >= 3 ? 9.1 : 4.4, m);
+        }
+    }
+    Material floor;
+    floor.texture = true, floor.tex = square, floor.wrap_u = WRAP_CLAMP, floor.wrap_v = WRAP_MIRROR;
+    Vertex a{200, 380, 0.6, 255, 255, 255, -500, 900, 12}, b{440, 380, 0.6, 255, 255, 255, 540, 900, 12};
+    Vertex c{700, 500, 0.3, 255, 255, 255, 80, -60, 1}, d{-60, 500, 0.3, 255, 255, 255, -40, -60, 1};
+    submit(pb, a, b, c, false, floor);
+    submit(pb, a, c, d, false, floor);
     return pb;
 }
 
@@ -310,8 +415,8 @@ std::vector<Record> scene_switches(unsigned seed, World& world) {
     Material sky, mark, panel, glass;
     sky.depth_write = false;
     mark.depth_write = false;
-    panel.depth_test = false;
-    glass.depth_test = glass.depth_write = false;
+    panel.depth_func = DEPTH_ALWAYS;
+    glass.depth_func = DEPTH_ALWAYS, glass.depth_write = false;
     std::vector<Record> pb;
     // The sky: far, but not at the far end, so that with depth write it would hide the far boxes.
     submit(pb, {0, 0, 0.90, 40, 70, 160}, {SCREEN_W, 0, 0.90, 40, 70, 160}, {SCREEN_W, 300, 0.90, 200, 210, 230}, false, sky);
@@ -502,7 +607,7 @@ std::vector<Record> demo(unsigned tick_number, World& world, bool live) {
         const Texture tex = look[0].tex;
         const double size = TEX;
         Material paint;
-        paint.depth_test = paint.depth_write = false;
+        paint.depth_func = DEPTH_ALWAYS, paint.depth_write = false;
         paint.clip_w = paint.clip_h = TEX;
         Pass first{{}, {tex.base, tex.nu, tex.nv, false}};
         submit(first.records, {0, 0, 0, 10, 20, 70}, {size, 0, 0, 60, 20, 90}, {0, size, 0, 20, 40, 110}, false, paint);
@@ -648,6 +753,8 @@ const std::vector<Scene>& scenes() {
         {"looks", "48 textured squares, a material each", scene_looks},
         {"empty", "no triangle: the background everywhere", scene_empty},
         {"blocks", "layers at equal depth and triangles without depth test under a layer in between: for the walk by blocks", scene_blocks},
+        {"decals", "posters on a wall by the depth bias, and every depth function", scene_decals},
+        {"wraps", "textures beyond their sides: repeated, their edge going on, mirrored", scene_wraps},
         {"plain", "two triangles of one flat colour over the whole screen", scene_plain},
         {"sheet", "one layer of triangles over the whole screen, every pixel once", scene_sheet},
         {"layers", "four such layers through each other", scene_layers},

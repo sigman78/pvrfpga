@@ -186,6 +186,10 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
         for (size_t a = 0; a < words.size(); a++) mem[FRAME_BASE + a] = words[a];
         return board_records(frame, &lists);
     };
+    if (b.read(0x48) != (0x50560000u | uint32_t(FRAME_FORMAT))) {
+        std::printf("%s: the register ID is %08x\n", name.c_str(), b.read(0x48));
+        return false;
+    }
     b.write(0x08, FRAME_BASE);
     b.write(0x18, world.background);
     b.write(0x1C, world.fog_colour);

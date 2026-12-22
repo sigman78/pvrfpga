@@ -31,13 +31,23 @@ LATENCY = 20
 M32 = 0xFFFFFFFF
 
 
+def whole(value, q):
+    """The model's `perspective` for one coordinate with all its bits, signed (it keeps the lowest 12)."""
+    n = 32 - max(q, 1).bit_length()
+    window = ((value & M32) - ((value & 1 << 31) << 1) << n) >> 15 & 0x3FFFF
+    window -= (window & 0x20000) << 1
+    return window * rm.reciprocal(((q << n) >> 16) & 0x7FFF) >> 16
+
+
 def expected(s, t, q, base, last, up=0):
     """u, v, the level and how far it is to the next, as the model has
     them; with `up`, for the level after the pixel's own."""
     own, after, frac = rm.mip_levels(q, base, last)
     assert own == rm.mip_level(q, base, last)
     level = after if up else own
-    return [part >> level for part in rm.perspective(s, t, q)] + [level, frac]
+    wide = [whole(s, q), whole(t, q)]
+    assert [part & 0xFFF for part in wide] == list(rm.perspective(s, t, q))
+    return [part >> level for part in wide] + [level, frac]
 
 
 async def run(dut, inputs, levels=None):
@@ -55,7 +65,7 @@ async def run(dut, inputs, levels=None):
         # What is at the output now went in LATENCY rising edges ago.
         if len(on_the_way) == LATENCY:
             was = on_the_way.popleft()
-            got = [int(dut.u.value), int(dut.v.value), int(dut.level.value), int(dut.lod_frac.value)]
+            got = [dut.u.value.to_signed(), dut.v.value.to_signed(), int(dut.level.value), int(dut.lod_frac.value)]
             assert got == expected(*was), (f"s {was[0]:#x}, t {was[1]:#x}, q {was[2]:#x}, base {was[3]:#x}, "
                                            f"last {was[4]}, up {was[5]}")
             seen.add(got[2])
@@ -162,7 +172,7 @@ async def no_perspective(dut):
         await FallingEdge(dut.clk)
         if i >= LATENCY:
             s, t, _ = values[i - LATENCY]
-            assert int(dut.u.value) == (s >> 12) & 0xFFF and int(dut.v.value) == (t >> 12) & 0xFFF
+            assert int(dut.u.value) & 0xFFF == (s >> 12) & 0xFFF and int(dut.v.value) & 0xFFF == (t >> 12) & 0xFFF
         if i < len(values):
             dut.s.value, dut.t.value, dut.q.value = values[i]
             dut.lod_base.value, dut.last_level.value, dut.next_level.value = 0xFFFF, 0, 0

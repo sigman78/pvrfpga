@@ -113,6 +113,7 @@ def give(dut, n, case):
     dut.in_tex_nu.value = case["nu"]
     dut.in_tex_nv.value = case["nv"]
     dut.in_tex_levels.value = case["levels"]
+    dut.in_wrap.value = case.get("wrap", 0)
 
 
 async def run_group(dut, k, group, rng, gaps):
@@ -181,6 +182,62 @@ async def with_pauses_and_a_slow_memory(dut):
     await start(dut, 2, 0.4)
     for k, group in sorted(cases().items()):
         compare(group[:300], await run_group(dut, k, group[:300], random.Random(10 + k), 0.3))
+
+
+REPEAT, CLAMP, MIRROR = 0, 1, 2
+
+
+@cocotb.test()
+async def beyond_a_textures_sides(dut):
+    """Clamp and mirror by OpenGL's definitions, against the texture that repeats, which the other tests
+    hold to the model. Pixels go in by twos: one with a wrap mode at any place, one with REPEAT at the
+    place inside the texture that the definition gives. Mirrored: the coordinate is folded at the sides.
+    Then, as for clamped to the edge, it is kept half a texel inside. The two must have one colour."""
+    await start(dut, 3, 0.1)
+    rng = random.Random(5)
+
+    def inside(at, size, wrap):
+        """`at` and `size` in sixteenths of the level's texels."""
+        if wrap == REPEAT:
+            return at
+        if wrap == MIRROR:
+            at %= 2 * size
+            at = 2 * size - at if at >= size else at
+        return max(8, min(size - 8, at))
+
+    group, seen = [], set()
+    for _ in range(2500):
+        nu, nv, level = rng.randint(0, 8), rng.randint(0, 8), rng.choice([0, 0, 1, 2, 5])
+        level = min(level, max(nu, nv))
+        wraps = rng.randrange(3), rng.randrange(3)
+        places, kept = [], []
+        for n, wrap in zip((nu, nv), wraps):
+            size = 16 << max(n - level, 0)
+            near = rng.choice([0, size, -size, 2 * size, rng.randint(-3 * size, 3 * size)])
+            at = near + rng.randint(-40, 40)
+            if rng.random() < 0.05:
+                at = rng.choice([-1, 1]) * rng.randint(60000, 65000) >> level       # near 4,096 texels
+            places.append(at)
+            kept.append(inside(at, size, wrap))
+            seen.add((wrap, (at > size) - (at < 0)))
+        # No perspective: Q is 2**28, a coordinate's sixteenths are S's bits from 12 up. The level is named.
+        colour = [rng.randrange(256) for _ in range(3)]
+        same = dict(mode=1 << 4 | 1 << 5 | 1 << 7, nu=nu, nv=nv, levels=1, base=16 * level - 96 & 0xFFFF, x=0, y=0, depth=0,
+                    r=colour[0], g=colour[1], b=colour[2], q=1 << 28, address=64 * rng.randrange(400), word=0)
+        for at, wrap in ((places, wraps), (kept, (REPEAT, REPEAT))):
+            group.append(dict(same, s=(at[0] << level << 12) & 0xFFFFFFFF, t=(at[1] << level << 12) & 0xFFFFFFFF, wrap=wraps_word(wrap)))
+    assert len(seen) == 9
+    got = await run_group(dut, 0, group, rng, 0.0)
+    assert len(got) == len(group)
+    wrong = [n for n in range(0, len(got), 2) if got[n][1] != got[n + 1][1]]
+    for n in wrong[:5]:
+        cocotb.log.error(f"{got[n][1]:#06x}, inside the texture {got[n + 1][1]:#06x}: {group[n]} {group[n + 1]}")
+    assert not wrong, f"{len(wrong)} of {len(got) // 2} places differ"
+    assert len({colour for _, colour in got}) > 1000
+
+
+def wraps_word(wrap):
+    return wrap[0] | wrap[1] << 2
 
 
 def test_shade_pipe():

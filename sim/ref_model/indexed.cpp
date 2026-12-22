@@ -64,7 +64,9 @@ bool IndexedFrame::fits() const {
             v.q >= 1u << 24 || v.s < -(1 << 23) || v.s >= 1 << 23 || v.t < -(1 << 23) || v.t >= 1 << 23)
             return false;
     for (const IndexedMaterial& m : materials)
-        if (m.lod < -32768 || m.lod > 32767 || m.tex_base >= 1u << 24) return false;
+        if (m.lod < -32768 || m.lod > 32767 || m.tex_base >= 1u << 24 || m.depth_bias < -32768 || m.depth_bias > 32767 ||
+            m.wrap_u < WRAP_REPEAT || m.wrap_u > WRAP_MIRROR || m.wrap_v < WRAP_REPEAT || m.wrap_v > WRAP_MIRROR)
+            return false;
     return true;
 }
 
@@ -96,11 +98,15 @@ std::vector<uint16_t> IndexedFrame::pack() const {
     }
     for (const IndexedMaterial& m : materials) {
         p.put(uint32_t(m.texture) | uint32_t(m.filter) << 1 | uint32_t(m.mip) << 2 | uint32_t(m.trilinear) << 3 |
-                  uint32_t(m.fog) << 4 | uint32_t(m.dither) << 5 | uint32_t(m.no_test) << 6 | uint32_t(m.no_write) << 7 |
-                  uint32_t(m.tex_levels) << 8 | uint32_t(m.named_level) << 9 | uint32_t(m.cull) << 10,
+                  uint32_t(m.fog) << 4 | uint32_t(m.dither) << 5 | uint32_t(m.depth_func & 1) << 6 | uint32_t(m.no_write) << 7 |
+                  uint32_t(m.tex_levels) << 8 | uint32_t(m.named_level) << 9 | uint32_t(m.cull) << 10 |
+                  uint32_t(m.depth_func >> 1 & 1) << 12,
               16);
         p.put(uint32_t(m.lod), 16);
         p.put(m.tex_base, 24), p.put(uint32_t(m.tex_nu), 4), p.put(uint32_t(m.tex_nv), 4);
+        p.put(uint32_t(m.wrap_u) | uint32_t(m.wrap_v) << 2, 16);
+        p.put(uint32_t(m.depth_bias), 16);
+        p.put(0, 32);
     }
     for (uint32_t o : offset) p.put(o, 16);
     for (uint16_t e : entries) p.put(e, 16);
@@ -129,10 +135,14 @@ IndexedFrame IndexedFrame::unpack(const std::vector<uint16_t>& words) {
     for (IndexedMaterial& m : f.materials) {
         uint32_t w = u.get(16);
         m.texture = w & 1, m.filter = w >> 1 & 1, m.mip = w >> 2 & 1, m.trilinear = w >> 3 & 1, m.fog = w >> 4 & 1;
-        m.dither = w >> 5 & 1, m.no_test = w >> 6 & 1, m.no_write = w >> 7 & 1, m.tex_levels = w >> 8 & 1;
+        m.dither = w >> 5 & 1, m.depth_func = int((w >> 6 & 1) | (w >> 12 & 1) << 1), m.no_write = w >> 7 & 1, m.tex_levels = w >> 8 & 1;
         m.named_level = w >> 9 & 1, m.cull = int(w >> 10 & 3);
         m.lod = u.get_signed(16);
         m.tex_base = u.get(24), m.tex_nu = int(u.get(4)), m.tex_nv = int(u.get(4));
+        w = u.get(16);
+        m.wrap_u = int(w & 3), m.wrap_v = int(w >> 2 & 3);
+        m.depth_bias = u.get_signed(16);
+        u.get(32);
     }
     for (uint32_t& o : f.offset) o = u.get(16);
     for (uint16_t& e : f.entries) e = uint16_t(u.get(16));
@@ -164,6 +174,7 @@ std::optional<Record> board_setup(const IndexedFrame& frame, size_t n, IndexedSt
     const IndexedTriangle& tri = frame.triangles[n];
     const IndexedMaterial& m = frame.materials[tri.material];
     IndexedVertex c[3] = {frame.vertices[tri.v[0]], frame.vertices[tri.v[1]], frame.vertices[tri.v[2]]};
+    for (IndexedVertex& v : c) v.z = biased(v.z, m.depth_bias);
 
     // The edges first: their constants add up to twice the area, and its sign
     // says which way round the triangle is.
@@ -186,7 +197,7 @@ std::optional<Record> board_setup(const IndexedFrame& frame, size_t n, IndexedSt
 
     Record r;
     r.geom[0] = uint32_t(xmin) | uint32_t(xmax) << 16;
-    r.geom[1] = uint32_t(ymin) | uint32_t(ymax) << 16 | uint32_t(m.no_test) << 30 | uint32_t(m.no_write) << 29;
+    r.geom[1] = uint32_t(ymin) | uint32_t(ymax) << 16 | Record::depth_bits(m.depth_func) | uint32_t(m.no_write) << 29;
     for (int i = 0; i < 3; i++) {
         const IndexedVertex &p = c[i], &q = c[(i + 1) % 3];
         int a = p.y - q.y, b = q.x - p.x;
@@ -284,7 +295,7 @@ std::optional<Record> board_setup(const IndexedFrame& frame, size_t n, IndexedSt
         }
         mode |= uint32_t(base) & 0xFFFF;
         mode |= 1u << 16 | uint32_t(m.filter) << 17 | uint32_t(m.mip) << 18 | uint32_t(m.trilinear) << 19 |
-                uint32_t(m.tex_levels) << 22;
+                uint32_t(m.tex_levels) << 22 | uint32_t(m.wrap_u) << 23 | uint32_t(m.wrap_v) << 25;
         r.shade[19] = (m.tex_base & 0xFFFFFF) | uint32_t(m.tex_nu) << 24 | uint32_t(m.tex_nv) << 28;
     }
     r.shade[18] = mode;
@@ -327,10 +338,11 @@ IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, 
     for (const Source* s : sources) {
         const Material& look = s->material;
         IndexedMaterial m;
-        m.fog = look.fog, m.dither = look.dither, m.no_test = !look.depth_test, m.no_write = !look.depth_write;
+        m.fog = look.fog, m.dither = look.dither, m.depth_func = look.depth_func, m.depth_bias = look.depth_bias, m.no_write = !look.depth_write;
         if (look.texture) {
             m.texture = true, m.filter = look.filter, m.mip = look.mip, m.trilinear = look.trilinear;
             m.tex_levels = look.tex.levels, m.tex_base = look.tex.base, m.tex_nu = look.tex.nu, m.tex_nv = look.tex.nv;
+            m.wrap_u = look.wrap_u, m.wrap_v = look.wrap_v;
             m.named_level = look.level >= 0;
             m.lod = m.named_level ? 16 * look.level : int(std::lround(16 * look.mip_bias));
         }

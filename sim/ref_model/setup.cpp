@@ -59,7 +59,7 @@ std::optional<Record> setup(FixedVertex c0, FixedVertex c1, FixedVertex c2, bool
 
     Record r;
     r.geom[0] = uint32_t(xmin) | uint32_t(xmax) << 16;
-    r.geom[1] = uint32_t(ymin) | uint32_t(ymax) << 16 | uint32_t(translucent) << 31 | uint32_t(!material.depth_test) << 30 |
+    r.geom[1] = uint32_t(ymin) | uint32_t(ymax) << 16 | uint32_t(translucent) << 31 | Record::depth_bits(material.depth_func) |
              uint32_t(!material.depth_write) << 29;
 
     const FixedVertex c[3] = {c0, c1, c2};
@@ -94,7 +94,8 @@ std::optional<Record> setup(FixedVertex c0, FixedVertex c1, FixedVertex c2, bool
         out[1] = step_x;
         out[2] = step_y;
     };
-    plane(c[0].z, c[1].z, c[2].z, &r.geom[8]);
+    auto z = [&](int i) { return biased(c[i].z, material.depth_bias); };
+    plane(z(0), z(1), z(2), &r.geom[8]);
     plane(c[0].r, c[1].r, c[2].r, &r.shade[0]);
     plane(c[0].g, c[1].g, c[2].g, &r.shade[3]);
     plane(c[0].b, c[1].b, c[2].b, &r.shade[6]);
@@ -138,7 +139,8 @@ std::optional<Record> setup(FixedVertex c0, FixedVertex c1, FixedVertex c2, bool
         if (material.tex.base % 64) throw std::invalid_argument("a texture's address is a multiple of 64");
         mode |= uint32_t(base) & 0xFFFF;
         mode |= 1u << 16 | uint32_t(material.filter) << 17 | uint32_t(material.mip) << 18 |
-                uint32_t(material.trilinear) << 19 | uint32_t(material.tex.levels) << 22;
+                uint32_t(material.trilinear) << 19 | uint32_t(material.tex.levels) << 22 |
+                uint32_t(material.wrap_u) << 23 | uint32_t(material.wrap_v) << 25;
         r.shade[19] = (material.tex.base & 0xFFFFFF) | uint32_t(material.tex.nu) << 24 | uint32_t(material.tex.nv) << 28;
     }
     r.shade[18] = mode;

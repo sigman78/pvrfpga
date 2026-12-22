@@ -9,7 +9,8 @@
 //   6 a vertex   attributes: [23:0] q, [47:24] s, [71:48] t, [79:72] red,
 //                [87:80] green, [95:88] blue
 //   3 a triangle [11:0] a vertex, [15:12] four bits of the material
-//   4 a material modes, the MIP word's bias, the texture; of the first word
+//   8 a material modes, the MIP word's bias, the texture (2), what is beyond
+//                its sides, the depth bias, 2 words of nothing; of the first word
 //                [6] no depth test, [7] no depth write, [11:10] culling are
 //                kept a second time, for Pass 2A
 //   301          where each tile's list starts among the entries
@@ -51,9 +52,10 @@ module tile_load #(
     input  logic [11:0]          tri_raddr,
     output logic [43:0]          tri_q,      // [11:0], [23:12], [35:24] its vertices, [43:36] its material
     input  logic [7:0]           mat_raddr,
-    output logic [3:0]           mat_q,      // [0] no depth test, [1] no depth write, [3:2] culling
+    output logic [20:0]          mat_q,      // [1:0] the depth function (rtl/tile/tile_hsr.sv), [2] no depth write,
+                                             // [4:3] culling, [20:5] the depth bias, signed
     input  logic [7:0]           look_raddr,
-    output logic [63:0]          look_q,     // a material's four words, the first lowest
+    output logic [67:0]          look_q,     // a material's first four words, the first lowest, and 4 bits of the fifth
     input  logic [8:0]           off_raddr,  // 0 .. 300
     output logic [15:0]          off_q,
     input  logic [LIST_AW-1:0]   list_raddr,
@@ -94,7 +96,7 @@ module tile_load #(
             P_POS:   begin part_len_c = vertices_c + (vertices_c << 1);     part_words_c = 20'(n_vertices) + (20'(n_vertices) << 1); end
             P_ATT:   begin part_len_c = (vertices_c << 1) + (vertices_c << 2); part_words_c = (20'(n_vertices) << 1) + (20'(n_vertices) << 2); end
             P_TRI:   begin part_len_c = triangles_c + (triangles_c << 1);   part_words_c = 20'(n_triangles) + (20'(n_triangles) << 1); end
-            P_MAT:   begin part_len_c = materials_c << 2;                   part_words_c = 20'(n_materials) << 2; end
+            P_MAT:   begin part_len_c = materials_c << 3;                   part_words_c = 20'(n_materials) << 3; end
             P_OFF:   begin part_len_c = 17'd301;                            part_words_c = 20'd301; end
             default: begin part_len_c = at_most(17'(n_entries), 17'd1 << LIST_AW); part_words_c = 20'd0; end
         endcase
@@ -109,8 +111,8 @@ module tile_load #(
     assign pos_we  = (state == L_RUN) && rsp_valid && part == P_POS && sub == 3'd2;
     assign att_we  = (state == L_RUN) && rsp_valid && part == P_ATT && sub == 3'd5;
     assign tri_we  = (state == L_RUN) && rsp_valid && part == P_TRI && sub == 3'd2;
-    assign mat_we  = (state == L_RUN) && rsp_valid && part == P_MAT && sub == 3'd0;
-    assign look_we = (state == L_RUN) && rsp_valid && part == P_MAT && sub == 3'd3;
+    assign mat_we  = (state == L_RUN) && rsp_valid && part == P_MAT && sub == 3'd5;
+    assign look_we = (state == L_RUN) && rsp_valid && part == P_MAT && sub == 3'd4;
     assign off_we  = (state == L_RUN) && rsp_valid && part == P_OFF;
     assign list_we = (state == L_RUN) && rsp_valid && part == P_ENT;
 
@@ -118,8 +120,8 @@ module tile_load #(
     logic [95:0] att_m;
     logic [43:0] tri_m, tri2_m;
     logic [31:0] att_pos_m;
-    logic [3:0]  mat_m;
-    logic [63:0] look_m;
+    logic [20:0] mat_m;
+    logic [67:0] look_m;
     logic [12:0] list_m;
 
     ram_sync #(.WIDTH(44), .DEPTH(4096)) u_pos (
@@ -144,12 +146,12 @@ module tile_load #(
         .wr_data({w1[15:12], w0[15:12], rsp_rdata[11:0], w1[11:0], w0[11:0]}),
         .rd_en(1'b1), .rd_addr(tri2_raddr), .rd_data(tri2_m)
     );
-    ram_sync #(.WIDTH(4), .DEPTH(256)) u_mat (
-        .clk, .wr_en(mat_we), .wr_addr(item[7:0]), .wr_data({rsp_rdata[11:10], rsp_rdata[7:6]}),
+    ram_sync #(.WIDTH(21), .DEPTH(256)) u_mat (
+        .clk, .wr_en(mat_we), .wr_addr(item[7:0]), .wr_data({rsp_rdata, w0[11:10], w0[7], w0[12], w0[6]}),
         .rd_en(1'b1), .rd_addr(mat_raddr), .rd_data(mat_m)
     );
-    ram_sync #(.WIDTH(64), .DEPTH(256)) u_look (
-        .clk, .wr_en(look_we), .wr_addr(item[7:0]), .wr_data({rsp_rdata, w2, w1, w0}),
+    ram_sync #(.WIDTH(68), .DEPTH(256)) u_look (
+        .clk, .wr_en(look_we), .wr_addr(item[7:0]), .wr_data({rsp_rdata[3:0], w3, w2, w1, w0}),
         .rd_en(1'b1), .rd_addr(look_raddr), .rd_data(look_m)
     );
     ram_sync #(.WIDTH(16), .DEPTH(512)) u_off (
@@ -173,8 +175,8 @@ module tile_load #(
     end
 
     // ---- the runs -------------------------------------------------------------------
-    wire [2:0] sub_last = (part == P_POS || part == P_TRI) ? 3'd2 : (part == P_HEAD || part == P_MAT) ? 3'd3 :
-                          (part == P_ATT) ? 3'd5 : 3'd0;
+    wire [2:0] sub_last = (part == P_POS || part == P_TRI) ? 3'd2 : (part == P_HEAD) ? 3'd3 :
+                          (part == P_ATT) ? 3'd5 : (part == P_MAT) ? 3'd7 : 3'd0;
 
     always_ff @(posedge clk) begin
         unique case (state)
