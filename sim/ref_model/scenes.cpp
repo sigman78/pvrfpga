@@ -190,7 +190,7 @@ std::vector<Record> scene_decals(unsigned seed, World&) {
 
 // What decides a pixel's MIP level: 36 strips that go away from the eye, from texels larger than a pixel to texels far
 // smaller. Across: square textures, wide ones and tall ones, each with MIP levels and without. Down: the nearest level or two of them, with
-// the material's MIP switch on and off; then a level named, 0 to 5 from left to right, which is the one from the near end to the far end. (A texture without levels may have the switch on: it is drawn from what it has.)
+// the material's MIP switch on and off; then fixed levels, 0 to 5 from left to right. (A texture without levels may have the switch on: it is drawn from what it has.)
 std::vector<Record> scene_levels(unsigned, World& world) {
     auto paint = [](int u, int v) {
         bool check = ((u >> 2) ^ (v >> 2)) & 1;

@@ -80,7 +80,7 @@ The block diagram is in `README.md` beside this file.
 | texture, sides any powers of two to 256 (bit 4) | the same order of texels, the same cache | `town` (64, 32, 128x16), `demo` |
 | filter (bit 5) | the sibling's stages | `town`, `demo`, 10,786 recorded pixels |
 | perspective, or not (bit 6) | S, T, Q planes; not: Q the same at all vertices | `town`, `demo`; `live`'s MIP passes without |
-| MIP levels (bit 7), trilinear (bit 10), bias, a named level | the same level arithmetic | `town`, `demo`, `live` |
+| MIP levels (bit 7), trilinear (bit 10), LOD bias, a fixed level | the same level arithmetic | `town`, `demo`, `live` |
 | fog, table of 64 (bit 9) | the same | `town`, `demo` |
 | render to texture, its MIP levels drawn from it (bit 8) | register TARGET, passes | `live` |
 | its demo: 320x240, 59.5 frames a second | 640x480, 59.5 frames a second | on the board, 3,600 frames |

@@ -174,7 +174,7 @@ unless they say otherwise. Nothing here is decided.
 
 - **A second pass can light a pixel twice.** Where two surfaces meet at equal depth, EQUAL lets the light maps of both through, and both multiply. 0 to 99 pixels a view of `halls` (Codex; not checked). It is what
   EQUAL says, so a limit of the second pass and not a fault of the hardware; both at each pixel does not have it.
-- A material's named MIP level was not kept (TEX-13 of `gpu-spec.md`). Put right in the design as it is (`hist/2026-12-22-named-level.md`), not in the prototype. Light maps have no levels, so they were not touched.
+- A material's fixed MIP level was not kept (TEX-13 of `gpu-spec.md`). Put right in the design as it is (`hist/2026-12-22-fixed-level.md`), not in the prototype. Light maps have no levels, so they were not touched.
 - The prototype and the design work out a MIP word for a first texture without levels (idea 20 of `goal-10k-tri.md`).
 
 **What could be faster**
@@ -190,7 +190,7 @@ unless they say otherwise. Nothing here is decided.
 With the first two in both, dual beats the best second pass tried by 1.1% (trilinear) and 1.8% (bilinear). Only the second sampler would change that.
 
 **Fable's review.** The same clock budget and the same first step: the second MIP level only where it counts, measured as 14.7% of a trilinear dual frame and 14.3% of the second pass. It found no fault in the dual path
-(by reading and with the bench's checks) and does not mention the named level. Beyond that it goes another way, through the cache there is and not a second one:
+(by reading and with the bench's checks) and does not mention the fixed level. Beyond that it goes another way, through the cache there is and not a second one:
 
 | Fable's | clocks, `halls` | cost | state |
 | --- | --- | --- | --- |

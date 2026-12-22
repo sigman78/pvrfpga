@@ -331,7 +331,7 @@ async def beyond_a_textures_sides(dut):
             places.append(at)
             kept.append(inside(at, size, wrap))
             seen.add((wrap, (at > size) - (at < 0)))
-        # No perspective: Q is 2**28, a coordinate's sixteenths are S's bits from 12 up. The level is named.
+        # No perspective: Q is 2**28, a coordinate's sixteenths are S's bits from 12 up. The level is fixed.
         colour = [rng.randrange(256) for _ in range(3)]
         same = dict(mode=1 << 4 | 1 << 5 | 1 << 7, nu=nu, nv=nv, levels=1, base=16 * level - 96 & 0xFFFF, x=0, y=0, depth=0,
                     r=colour[0], g=colour[1], b=colour[2], q=1 << 28, address=64 * rng.randrange(400), word=0)

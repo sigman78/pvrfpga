@@ -100,7 +100,7 @@ std::vector<uint16_t> IndexedFrame::pack() const {
     for (const IndexedMaterial& m : materials) {
         p.put(uint32_t(m.texture) | uint32_t(m.filter) << 1 | uint32_t(m.mip) << 2 | uint32_t(m.trilinear) << 3 |
                   uint32_t(m.fog) << 4 | uint32_t(m.dither) << 5 | uint32_t(m.depth_func & 1) << 6 | uint32_t(m.no_write) << 7 |
-                  uint32_t(m.tex_levels) << 8 | uint32_t(m.named_level) << 9 | uint32_t(m.cull) << 10 |
+                  uint32_t(m.tex_levels) << 8 | uint32_t(m.fixed_level) << 9 | uint32_t(m.cull) << 10 |
                   uint32_t(m.depth_func >> 1 & 1) << 12,
               16);
         p.put(uint32_t(m.lod), 16);
@@ -138,7 +138,7 @@ IndexedFrame IndexedFrame::unpack(const std::vector<uint16_t>& words) {
         uint32_t w = u.get(16);
         m.texture = w & 1, m.filter = w >> 1 & 1, m.mip = w >> 2 & 1, m.trilinear = w >> 3 & 1, m.fog = w >> 4 & 1;
         m.dither = w >> 5 & 1, m.depth_func = int((w >> 6 & 1) | (w >> 12 & 1) << 1), m.no_write = w >> 7 & 1, m.tex_levels = w >> 8 & 1;
-        m.named_level = w >> 9 & 1, m.cull = int(w >> 10 & 3);
+        m.fixed_level = w >> 9 & 1, m.cull = int(w >> 10 & 3);
         m.lod = u.get_signed(16);
         m.tex_base = u.get(24), m.tex_nu = int(u.get(4)), m.tex_nv = int(u.get(4));
         w = u.get(16);
@@ -277,7 +277,7 @@ std::optional<Record> board_setup(const IndexedFrame& frame, size_t n, IndexedSt
             }
 
         int base = m.lod;
-        if (!m.named_level) {
+        if (!m.fixed_level) {
             int64_t s3 = s[0] + s[1] + s[2], t3 = t[0] + t[1] + t[2], q3 = q[0] + q[1] + q[2];
             Wide most = 0;
             for (int way = 0; way < 2; way++) {
@@ -300,7 +300,7 @@ std::optional<Record> board_setup(const IndexedFrame& frame, size_t n, IndexedSt
         }
         mode |= uint32_t(base) & 0xFFFF;
         mode |= 1u << 16 | uint32_t(m.filter) << 17 | uint32_t(m.mip) << 18 | uint32_t(m.trilinear) << 19 |
-                uint32_t(m.tex_levels) << 22 | uint32_t(m.wrap_u) << 23 | uint32_t(m.wrap_v) << 25 | uint32_t(m.tex_format) << 27 | uint32_t(m.named_level) << 29;
+                uint32_t(m.tex_levels) << 22 | uint32_t(m.wrap_u) << 23 | uint32_t(m.wrap_v) << 25 | uint32_t(m.tex_format) << 27 | uint32_t(m.fixed_level) << 29;
         r.shade[19] = (m.tex_base & 0xFFFFFF) | uint32_t(m.tex_nu) << 24 | uint32_t(m.tex_nv) << 28;
     }
     r.shade[18] = mode;
@@ -352,8 +352,8 @@ IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, 
             m.texture = true, m.filter = look.filter, m.mip = look.mip, m.trilinear = look.trilinear;
             m.tex_levels = look.tex.levels, m.tex_base = look.tex.base, m.tex_nu = look.tex.nu, m.tex_nv = look.tex.nv;
             m.wrap_u = look.wrap_u, m.wrap_v = look.wrap_v, m.tex_format = look.tex.format;
-            m.named_level = look.level >= 0;
-            m.lod = m.named_level ? 16 * look.level : int(std::lround(16 * look.mip_bias));
+            m.fixed_level = look.level >= 0;
+            m.lod = m.fixed_level ? 16 * look.level : int(std::lround(16 * look.mip_bias));
         }
         auto [mat, new_material] = material_at.try_emplace(m, uint8_t(f.materials.size()));
         if (new_material) f.materials.push_back(m);
@@ -460,7 +460,7 @@ std::vector<Record> board_records(const IndexedFrame& frame, Lists* lists_out, I
         auto r = board_setup(frame, n, stats);
         drawn[n] = bool(r);
         if (r) pb[n] = *r;
-        if (r && against && r->textured() && !frame.materials[frame.triangles[n].material].named_level) {
+        if (r && against && r->textured() && !frame.materials[frame.triangles[n].material].fixed_level) {
             // The two have Q on different scales, and the word goes with the scale: what is compared is the
             // level a pixel gets, at the middle of the bounding box.
             auto lod = [&](const Record& rec) {

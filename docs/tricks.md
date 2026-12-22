@@ -109,9 +109,9 @@ Draw each frame in a run of its own, or the frames before it shift the counts.
 where there is nothing to gain: a depth per block does nothing for `mesh`, and one visit for two textures needs the second way first.
 
 **16. Say once what the picture means.** Hardware held to a model finds every difference, and no mistake that both make. One small test of the meaning does: a texture whose levels
-have a colour each, and the question which colour comes out. A named MIP level had been two levels off
+have a colour each, and the question which colour comes out. A fixed MIP level had been two levels off
 in every frame since the PC's format changed, on the board too, and thirty lines of such a test would have shown it then. What did show it was 14: `live` should have
-stayed the same to the clock after a repair for perspective only, and did not (`hist/2026-12-22-named-level.md`).
+stayed the same to the clock after a repair for perspective only, and did not (`hist/2026-12-22-fixed-level.md`).
 
 ## What looked good and was not
 

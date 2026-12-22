@@ -43,8 +43,8 @@ Simulation, clocks a frame. `halls` is the mean of eight places:
 - **A gap, found by faults.** Two expressions (which is the last level; is it trilinear at all) went from the pipeline, where 4,000 recorded pixels test them, to `tile_shade`, where only frames do. A
   fault in either could get through: no frame had a texture without levels under a material with MIP on. The new scene `levels` has every combination, and `odd` has
   the switches for a texture on materials without one.
-- 24 deliberate faults, 21 stopped. The other three change nothing: a check for the texture that `tile_attr` makes already, "below level 0" where "beyond the last"
-  is true as well, and a reset of registers that are 0 at the start.
+- 25 deliberate faults, 22 stopped. Two of the other three change nothing: a check for the texture that `tile_attr` makes already, and "below level 0" where "beyond the last"
+  is true as well. The third is a missing reset of `l_valid`; it would matter only for a reset in the middle of a tile, which no test does.
 
 ## Clock
 

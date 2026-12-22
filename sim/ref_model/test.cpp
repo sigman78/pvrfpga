@@ -760,8 +760,8 @@ void test_modes() {
     std::printf("modes: %ld places beyond a texture's sides by OpenGL's definitions, 3000 biased triangles, the panels and posters\n", looked);
 }
 
-// A material that names a MIP level gets that level's texels at every distance, with perspective and without, trilinear or not.
-void test_named_level() {
+// A material with a fixed MIP level is sampled from that level, with perspective and without, bilinear and trilinear.
+void test_fixed_level() {
     World world;
     Texture tex = add_texture(world, 6, 6, true, [](int, int) { return uint16_t(0); });
     for (int level = 0; level <= 6; level++)       // each level one colour of its own
@@ -781,13 +781,13 @@ void test_named_level() {
                     uint32_t value[Record::PLANES];
                     for (int i = 0; i < Record::PLANES; i++) value[i] = r.shade[3 * i] + r.shade[3 * i + 1] * 4 + r.shade[3 * i + 2] * uint32_t(y);
                     int got = to565(shade_colour(r, value, 0, false, world), 0, 0, false) >> 11;
-                    CHECK(got == level, "level %d named, %g times as far at the end, line %d: drawn from level %d", level, away, y, got);
+                    CHECK(got == level, "fixed level %d, w %g at the far vertex, line %d: sampled from level %d", level, away, y, got);
                     looked++;
                 }
             }
         }
     }
-    std::printf("named level: %d pixels, each from the level its material names\n", looked);
+    std::printf("fixed level: %d pixels, each sampled from its material's level\n", looked);
 }
 
 // Translucent triangles: the blender against its formulas in floating point, the order things are drawn in, and that
@@ -1183,7 +1183,7 @@ int run_tests(const std::string& golden) {
     test_passes();
     test_indexed();
     test_modes();
-    test_named_level();
+    test_fixed_level();
     test_glass();
     test_texture_alpha();
     test_alpha_test();

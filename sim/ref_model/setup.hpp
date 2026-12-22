@@ -27,8 +27,7 @@ struct Material {
     bool mip = true;          // from the texture's MIP levels, if it has them
     bool trilinear = true;    // a blend of two of them
     double mip_bias = 0;      // 1: a level smaller (smoother), -1: a level larger (sharper)
-    int level = -1;           // 0 and up: this level and no other, whatever the size on the screen
-                              // and the distance
+    int level = -1;           // 0 and up: a fixed MIP level: LOD selection is off
     int wrap_u = WRAP_REPEAT, wrap_v = WRAP_REPEAT;   // beyond the texture's sides
     bool fog = false;
     bool dither = true;

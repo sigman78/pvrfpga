@@ -156,7 +156,7 @@ Rgba shade_colour(const Record& r, const uint32_t value[Record::PLANES], int dep
         uint32_t q = value[5];
         TexCoord p = perspective(value[3], value[4], q);
         bool levels = r.mip() && tex.levels;
-        uint32_t far = r.named_level() ? 1u << 31 : q;   // what the level goes by: a named one not by the distance
+        uint32_t far = r.fixed_level() ? 1u << 31 : q;   // Q for the pixel's LOD: with a fixed level 1/w has no say
         auto look = [&](int level) {
             if (caches) {
                 // In the order of the addresses' lowest two bits, each once,

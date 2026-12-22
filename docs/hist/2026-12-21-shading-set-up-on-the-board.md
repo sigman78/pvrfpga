@@ -19,7 +19,7 @@ on a triangle before its first pixel is due. The PC sends the frame and nothing 
   through the same stages as S, T and Q, as its value times 65,536. The MIP word after
   that: eight products of 34 x 34 bits through one multiplier, the larger part or 7/8 of it
   plus half the smaller, the place of the first 1 and a table of 16. 44 clocks without a
-  texture, 47 with a named level, 70 with the MIP word. It is the model's `board_setup`,
+  texture, 47 with a fixed level, 70 with the MIP word. It is the model's `board_setup`,
   bit for bit.
 - `rtl/tile/tile_shade.sv`: the fetch from the SDRAM is gone. The tags are read up to 64
   pixels in front of the pixel being worked on. Which triangles count as kept is decided

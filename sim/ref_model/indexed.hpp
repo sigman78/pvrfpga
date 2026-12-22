@@ -28,12 +28,12 @@
 //                times: the material's low four, its high four, nothing
 //   8 a material [0] texture [1] filtered [2] MIP mapped [3] trilinear [4] fog
 //                [5] dithering [6] no depth test [7] no depth write [8] the
-//                texture has MIP levels [9] the level is named
+//                texture has MIP levels [9] the level is fixed
 //                [11:10] culling (0 none, 1 triangles of negative area as
 //                given, 2 of positive; positive is clockwise on the screen)
 //                [12] with bit 6 the depth function: neither, nearer wins; [6]
 //                alone, always; [12] alone, nearer or equal; both, only equal;
-//                then 16 bits `lod`: the named level times 16, or what is
+//                then 16 bits `lod`: the fixed level times 16, or what is
 //                added to the MIP word (sixteenths of a level, signed);
 //                then [23:0] the texture's address, [27:24], [31:28] the
 //                logarithms of its width and height;
@@ -140,7 +140,7 @@ struct IndexedTriangle {
 struct IndexedMaterial {
     bool texture = false, filter = false, mip = false, trilinear = false, fog = false, dither = false;
     int depth_func = DEPTH_LESS;
-    bool no_write = false, tex_levels = false, named_level = false;
+    bool no_write = false, tex_levels = false, fixed_level = false;
     int cull = CULL_NONE;
     int lod = 0;               // 16 bits, signed
     uint32_t tex_base = 0;
