@@ -153,21 +153,21 @@ Mode word:
 | --- | --- | --- | --- |
 | 0 | `TEXTURE` | texturing on | `OK` |
 | 1 | `FILTER` | bilinear (else nearest) | `OK` |
-| 2 | `MIP` | choose a MIP level by size on screen | `OK` |
-| 3 | `TRILINEAR` | blend two MIP levels | `OK` |
+| 2 | `MIP` | 0: mipmapping disabled, sampled from the topmost level (0). 1: see bit 9 | `OK` |
+| 3 | `TRILINEAR` | with mipmapping enabled: blend two adjacent MIP levels | `OK` |
 | 4 | `FOG` | apply fog | `OK` |
 | 5 | `DITHER` | dither to 565 | `OK` |
 | 6 | `NO_DEPTH_TEST` | depth test always passes; with bit 12 set: EQUAL | `OK` |
 | 7 | `NO_DEPTH_WRITE` | depth is not updated | `OK` |
 | 8 | `TEX_LEVELS` | the texture has MIP levels stored | `OK` |
-| 9 | `FIXED_LEVEL` | LOD word is a fixed level, not a bias | `OK` |
+| 9 | `FIXED_LEVEL` | with bit 2 set. 0: mipmapping enabled, the LOD word is the LOD bias. 1: mipmapping disabled, the LOD word is the fixed level | `OK` |
 | 11:10 | `CULL` | 0 none, 1 negative, 2 positive | `OK` |
 | 12 | `DEPTH_OR_EQUAL` | with bit 6 the depth function: neither LESS, bit 6 ALWAYS, bit 12 LEQUAL, both EQUAL | `OK` |
 | 15:13 | reserved | | see section 14 for candidates |
 
 | ID | Item | Status |
 | --- | --- | --- |
-| MAT-1 | LOD word: bias (signed sixteenths of a level) or fixed level x 16 | `OK` |
+| MAT-1 | LOD word. Mipmapping enabled: the LOD bias (signed sixteenths of a level). Disabled: the fixed level x 16 (with `MIP` = 0 it is ignored, the level is 0) | `OK` |
 | MAT-2 | Texture address (24 bits, low 6 ignored: must be a multiple of 64), log2 width, log2 height | `OK` |
 | MAT-3 | Invalid combinations (e.g. `TRILINEAR` without `TEX_LEVELS`, `CULL` = 3) | `?` behaviour not specified; the host tool does not produce them |
 | MAT-4 | Global state: `BACKGROUND`, `FOG_COLOR`, fog table, render target | `OK` (registers, section 11) |
@@ -221,9 +221,9 @@ Mode word:
 | TEX-8 | Magnification and minification filter | NEAREST or LINEAR (4 fraction bits each way), one bit for both | `OK` |
 | TEX-9 | Separate min and mag filters | none | `?` |
 | TEX-10 | MIP filter | none, NEAREST level, or LINEAR between two levels. LINEAR takes a pixel a second clock, but only where the second level has a weight | `OK` |
-| TEX-11 | LOD selection | once a triangle from the planes' steps, then per pixel by 1/w | `OK` |
-| TEX-12 | LOD bias | per material | `OK` |
-| TEX-13 | Fixed level | per material: every pixel is sampled from that level, LOD selection is off (`hist/2026-12-22-fixed-level.md`) | `OK` |
+| TEX-11 | Mipmapping | per material. **Enabled**, for a texture that has a mip chain: the level or levels are selected automatically, from the LOD plus the LOD bias (TEX-12). **Disabled**: a fixed level (TEX-13). A texture without a mip chain is sampled from level 0. The LOD: once a triangle from the planes' steps, then per pixel by 1/w | `OK` |
+| TEX-12 | LOD bias | per material, with mipmapping enabled: offsets the automatic LOD | `OK` |
+| TEX-13 | Fixed level | per material, with mipmapping disabled: every pixel is sampled from that level, by default the topmost, 0 (`hist/2026-12-22-fixed-level.md`) | `OK` |
 | TEX-14 | LOD clamp (min and max level) | implicit: level 0 to the last stored | `OK`, explicit clamp `?` |
 | TEX-15 | Wrap mode | REPEAT in s and t | `OK` |
 | TEX-16 | CLAMP_TO_EDGE, MIRRORED_REPEAT, per axis | sampler word [1:0] for s, [3:2] for t: 0 REPEAT, 1 CLAMP_TO_EDGE, 2 MIRRORED_REPEAT, 3 not to be used. Applied to each of the four texels, in the level's own size | `OK` |

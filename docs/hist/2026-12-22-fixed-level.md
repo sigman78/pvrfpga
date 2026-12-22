@@ -1,8 +1,9 @@
-# Fixed MIP level: LOD selection is off for it
+# Mipmapping disabled: the fixed level is the one that is sampled
 
 2026-12-22. TEX-13 of `../gpu-spec.md`, seen in Codex's review of dual texturing. The user: proceed.
 
-A material has either an LOD bias or a **fixed MIP level** (MAT-1): every pixel is sampled from that level, whatever its LOD would be.
+A material has mipmapping enabled or disabled. **Enabled**, for a texture with a mip chain, the MIP level or levels are selected automatically from the pixel's LOD, which the LOD bias offsets. **Disabled**, every pixel is sampled from a
+**fixed level**, by default the topmost (0). In the material word: `MIP` = 0 is disabled with level 0, `MIP` and `FIXED_LEVEL` = 1 is disabled with the level in the LOD word. This is about the second.
 
 ## The fault, and it was larger than noted
 

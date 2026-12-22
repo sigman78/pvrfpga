@@ -85,7 +85,7 @@
 //          [24:23], [26:25] beyond the texture's sides, across and down
 //               (0 it repeats, 1 its edge goes on, 2 it is mirrored)
 //          [28:27] what a texel's word is: 0 RGB565, 1 ARGB1555, 2 ARGB4444
-//          [29] the MIP level is fixed: [15:0] is it, times 16, and LOD selection is off
+//          [29] mipmapping disabled with a fixed level: [15:0] is it, times 16
 //   19     [23:0] the texture's address  [27:24], [31:28] logarithms of its
 //          width and height
 //   20     for a triangle in a translucent list: [1:0] how it goes over what is there
