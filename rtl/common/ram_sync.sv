@@ -19,6 +19,11 @@ module ram_sync #(
     input  logic [AW-1:0]    rd_addr,
     output logic [WIDTH-1:0] rd_data
 );
+    // no_rw_check tells the synthesis tool the same. Without it the tool adds
+    // registers, a comparator and a cell behind every output bit, to give the
+    // word being written: that cell was on the design's worst path
+    // (docs/hist/2026-12-22-blender-memory.md).
+    (* no_rw_check *)
     logic [WIDTH-1:0] mem [DEPTH];
 
     always_ff @(posedge clk) begin
