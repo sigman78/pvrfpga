@@ -1,8 +1,7 @@
 # The alpha test
 
-Planning document, 2026-12-21. **Decided (the user, 2026-12-21); steps 1 to 3
-are built and run on the board (`hist/2026-12-22-alpha-test.md`), step 4 is built and in simulation
-(`hist/2026-12-22-look-before-shading.md`).** Closes DEP-10 of `gpu-spec.md`. Numbers called estimates are estimates; the rest is counted or measured.
+Planning document, 2026-12-21. **Decided (the user, 2026-12-21); built and run on
+the board: `hist/2026-12-22-alpha-test.md`, and step 4 `hist/2026-12-22-look-before-shading.md`.** Closes DEP-10 of `gpu-spec.md`. Numbers called estimates are estimates; the rest is counted or measured.
 
 ## Why
 
@@ -142,7 +141,7 @@ blender and the wider queue are the risk, so place and route comes before the lo
    `tile_quads`, `tile_shade`, `tile_blend`. **Then 8 seeds at once**, before going on.
 3. **Checks (done).** Old scenes the same image and the same clocks; `leaves` against the model;
    deliberate faults, one for each line under "What must stay exact"; all tests; the board.
-4. **Looking before shading (built, in simulation).** With its own measurement: it is
+4. **Looking before shading (done).** With its own measurement: it is
    what makes many leaves affordable, but changes no image. In `tile_quads`, a quad a clock: `hist/2026-12-22-look-before-shading.md`.
 
 ## Decided

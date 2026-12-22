@@ -7,7 +7,7 @@
 | `submission.md` | How graphics gets to the renderer: what a frame consists of in the SDRAM, the renderer's registers, the serial command stream, and the Python API in `sw/host/hostlink.py` |
 | `goal-10k-tri.md` | Running record of the performance discussion towards 10,000 triangles a frame: where the time goes, the ideas, the proposed order, what is open |
 | `step5-walk.md` | Step 5, built: a hidden-surface walk that skips 8x8 blocks by the edges and by depth; what was counted in the model, what was built, and the decisions still open |
-| `alpha-test.md` | The alpha test, built (its last step, looking before shading, not yet run on the board): tested at the end, in the blender; what must stay exact, what it costs |
+| `alpha-test.md` | The alpha test, built: tested at the end, in the blender; what must stay exact, what it costs |
 | `ft232h-link.md` | Instructions and plan for a fast host link: the Adafruit FT232H breakout in synchronous FIFO mode (switch, wiring, EEPROM, tests, timing, gateware and software changes); the link and its loopback test are built and simulated, not yet run on the board |
 | `diagrams/` | Block diagrams as Mermaid sources with their rendered SVG (`make diagrams`): `architecture` is the whole design, blocks by clock and a frame's way through the tile renderer |
 | `worklog.md` | Append-only log, one line per completed step (`scripts/log.sh "..."`) |

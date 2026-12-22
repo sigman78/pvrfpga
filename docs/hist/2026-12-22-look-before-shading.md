@@ -1,7 +1,7 @@
 # Looking before shading
 
 2026-12-22. The user: "commit, but its still incomplete before we implement check before shading, wdyt?", then "go ahead,
-model first then rtl". Step 4 of `../alpha-test.md`. In the model and the RTL; **not run on the board**.
+model first then rtl". Step 4 of `../alpha-test.md`. In the model, in the RTL and run on the board.
 
 ## How
 
@@ -72,7 +72,35 @@ Nothing of the look is the slowest path in any of them. What was too slow stood 
   placements before had such strays too (up to column 96), on paths that could bear it. `scripts/ram_floorplan.py` now keeps the 24
   in the left half of those rows.
 
+## On the board
+
+The placement of seed 5 (93.41 MHz), into SRAM. Link test, memory self-test and memory test pass. Each scene drawn three times
+and the last frame read back: the model's image at every pixel. First frame of each:
+
+| scene | clocks | a second | with the alpha test alone | left out |
+|---|---|---|---|---|
+| `forest` 0: 400 leaves, nearest first | 1,200,840 | 69.4 | 39.4 | 1,151,458 |
+| `forest` 1: at random | 1,410,794 | 59.1 | - | 798,166 |
+| `forest` 2: farthest first | 2,124,767 | 39.2 | - | 0 |
+| `forest` 5: nearest first, trilinear | 1,543,989 | 54.0 | - | 1,147,923 |
+| `forest` 10: 100 leaves | 860,477 | 96.8 | 64.2 | 495,765 |
+| `forest` 20: 900 leaves | 907,757 | 91.8 | 71.3 | 289,049 |
+| `leaves`, seeds 1, 2, 3 | 1,416,257, 1,411,033, 1,398,754 | 58.8, 59.1, 59.6 | 51.1, 50.1, 50.6 | 212,720, 247,880, 241,570 |
+| `sprites` | 1,333,338 | 62.5 | 62.3 | 0 |
+| `glass` | 938,038 | 88.8 | 87.6 | 0 |
+| `decals` | 651,441 | 127.9 | 128.1 | 0 |
+| `town` | 769,816 | 108.3 | 112.8 | 0 |
+| `switches` | 742,981 | 112.2 | 107.4 | 0 |
+| `large` | 662,440 | 125.8 | 125.8 | 0 |
+
+The first frame leaves out the same number of pixels as in simulation, to the pixel; later ones, with the textures in the
+cache, up to 85 more. `town` and `switches` differ from the run before in the load of the frame (48,893 and 66,300 clocks then,
+65,439 and 52,390 now) and by up to 3% in the tiles, `switches` for the better and `town` for the worse; in simulation both are
+as before, to the clock.
+
+`demo`, 600 frames there and back: 59.5 a second with the display, 7.0 ms of drawing a frame, no frame with other
+counts than the model's, first and last frame the model's image.
+
 ## Left
 
-- The board.
 - A leaf's own holes are shaded: their alpha is known only then.
