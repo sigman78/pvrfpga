@@ -36,7 +36,7 @@ struct Material {
     int depth_bias = 0;       // added to the depth of each vertex: below 0 is nearer (16 bits, signed)
     bool depth_write = true;  // without: what is given after it is tested as if it were not there
     int blend = BLEND_REPLACE;   // of a translucent triangle: how it goes over what is there (pixel.hpp, over())
-    int alpha = 255;          // of the same: 0 .. 255, with BLEND_ADD and BLEND_ALPHA
+    int alpha = 255;          // of the same: 0 .. 255, with BLEND_ADD and BLEND_ALPHA; times the texel's, if it has one
     int clip_w = SCREEN_W, clip_h = SCREEN_H;   // the render target, if it is smaller than the screen
 };
 
@@ -64,9 +64,9 @@ int submit(std::vector<Record>& out, Vertex p0, Vertex p1, Vertex p2, uint16_t c
 
 // Puts a texture of (1 << nu) x (1 << nv) texels into the world's memory, at
 // the next free multiple of 64 words, with its MIP levels if wanted
-// (each texel of a level the mean of those it covers). `colour(u, v)` gives a
-// texel as RGB565.
-Texture add_texture(World& world, int nu, int nv, bool levels, uint16_t (*colour)(int u, int v));
+// (each texel of a level the mean of those it covers, a colour weighted by its
+// alpha). `colour(u, v)` gives a texel as a word of the format.
+Texture add_texture(World& world, int nu, int nv, bool levels, uint16_t (*colour)(int u, int v), int format = TEX_565);
 
 // What a record was set up from: the three vertices as submit() rounded them
 // (in the order given, before set-up turns a triangle of the other winding

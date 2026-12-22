@@ -140,7 +140,7 @@ std::optional<Record> setup(FixedVertex c0, FixedVertex c1, FixedVertex c2, bool
         mode |= uint32_t(base) & 0xFFFF;
         mode |= 1u << 16 | uint32_t(material.filter) << 17 | uint32_t(material.mip) << 18 |
                 uint32_t(material.trilinear) << 19 | uint32_t(material.tex.levels) << 22 |
-                uint32_t(material.wrap_u) << 23 | uint32_t(material.wrap_v) << 25;
+                uint32_t(material.wrap_u) << 23 | uint32_t(material.wrap_v) << 25 | uint32_t(material.tex.format) << 27;
         r.shade[19] = (material.tex.base & 0xFFFFFF) | uint32_t(material.tex.nu) << 24 | uint32_t(material.tex.nv) << 28;
     }
     r.shade[18] = mode;
@@ -154,38 +154,47 @@ int submit(std::vector<Record>& out, Vertex p0, Vertex p1, Vertex p2, uint16_t c
     return submit(out, p0, p1, p2, translucent, Material{});
 }
 
-Texture add_texture(World& world, int nu, int nv, bool levels, uint16_t (*colour)(int u, int v)) {
+Texture add_texture(World& world, int nu, int nv, bool levels, uint16_t (*colour)(int u, int v), int format) {
     Texture tex{uint32_t((world.mem.size() + 63) / 64 * 64), nu, nv, levels};
+    tex.format = format;
     world.mem.resize(tex.base + texture_words(nu, nv, levels));
     int w = 1 << nu, h = 1 << nv;
     struct F {
-        double r, g, b;
+        double r, g, b, a;
     };
+    // Red, green, blue, alpha: how many bits, and where the lowest is.
+    static const int BITS[3][4] = {{5, 6, 5, 0}, {5, 5, 5, 1}, {4, 4, 4, 4}}, LOW[3][4] = {{11, 5, 0, 16}, {10, 5, 0, 15}, {8, 4, 0, 12}};
+    const int *bits = BITS[format], *low = LOW[format];
+    auto part = [&](uint16_t c, int k) { return bits[k] ? ((c >> low[k]) & ((1 << bits[k]) - 1)) / double((1 << bits[k]) - 1) : 1.0; };
+    auto word = [&](double v, int k) { return bits[k] ? std::lround(v * ((1 << bits[k]) - 1)) << low[k] : 0L; };
     std::vector<F> level(size_t(w * h));
     for (int v = 0; v < h; v++)
         for (int u = 0; u < w; u++) {
             uint16_t c = colour(u, v);
-            level[size_t(v * w + u)] = {(c >> 11) / 31.0, ((c >> 5) & 63) / 63.0, (c & 31) / 31.0};
+            level[size_t(v * w + u)] = {part(c, 0), part(c, 1), part(c, 2), part(c, 3)};
         }
     for (int n = 0;; n++) {
         for (int v = 0; v < h; v++)
             for (int u = 0; u < w; u++) {
                 F f = level[size_t(v * w + u)];
                 world.mem[tex.base + texel_offset(nu, nv, n, uint32_t(u), uint32_t(v))] =
-                    uint16_t(std::lround(f.r * 31) << 11 | std::lround(f.g * 63) << 5 | std::lround(f.b * 31));
+                    uint16_t(word(f.r, 0) | word(f.g, 1) | word(f.b, 2) | word(f.a, 3));
             }
         if (!levels || (w == 1 && h == 1)) break;
         int hw = std::max(w / 2, 1), hh = std::max(h / 2, 1), ax = w / hw, ay = h / hh;
         std::vector<F> half(size_t(hw * hh));
         for (int v = 0; v < hh; v++)
             for (int u = 0; u < hw; u++) {
-                F sum{0, 0, 0};
+                // A colour counts as much as its texel is there: none of a transparent one's, unless all four are.
+                F sum{0, 0, 0, 0}, plain = sum;
                 for (int dy = 0; dy < ay; dy++)
                     for (int dx = 0; dx < ax; dx++) {
                         F f = level[size_t((ay * v + dy) * w + ax * u + dx)];
-                        sum.r += f.r, sum.g += f.g, sum.b += f.b;
+                        sum.r += f.r * f.a, sum.g += f.g * f.a, sum.b += f.b * f.a, sum.a += f.a;
+                        plain.r += f.r, plain.g += f.g, plain.b += f.b;
                     }
-                half[size_t(v * hw + u)] = {sum.r / (ax * ay), sum.g / (ax * ay), sum.b / (ax * ay)};
+                half[size_t(v * hw + u)] = sum.a > 0 ? F{sum.r / sum.a, sum.g / sum.a, sum.b / sum.a, sum.a / (ax * ay)}
+                                                   : F{plain.r / (ax * ay), plain.g / (ax * ay), plain.b / (ax * ay), 0};
             }
         level.swap(half);
         w = hw, h = hh;

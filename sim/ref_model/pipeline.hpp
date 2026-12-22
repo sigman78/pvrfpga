@@ -58,10 +58,10 @@ struct TexCache {
     }
 };
 
-// A pixel's colour from its triangle's record and the six plane values there
+// A pixel's colour, and the alpha that a translucent one has, from its triangle's record and the six plane values there
 // (red, green, blue, S, T, Q), its depth and its screen position. If
 // `caches` is given, every texel address is passed to each of them.
-Rgb shade_colour(const Record& r, const uint32_t value[Record::PLANES], int depth, bool translucent, const World& world,
+Rgba shade_colour(const Record& r, const uint32_t value[Record::PLANES], int depth, bool translucent, const World& world,
                  std::vector<TexCache>* caches = nullptr);
 // An opaque triangle's, as it goes to the framebuffer.
 uint16_t shade_pixel(const Record& r, const uint32_t value[Record::PLANES], int depth, int x, int y, const World& world,

@@ -87,6 +87,7 @@ The block diagram is in `README.md` beside this file.
 | vertices or values worked out in the FPGA (bits 11, 12) | always: a frame is vertices, and the board sets up edges, depth, colour, texture and MIP word | every scene; each set-up compared with the model's word for word |
 | - | depth functions LEQUAL and EQUAL, a depth bias (Glide's), textures clamped or mirrored at their sides (`hist/2026-12-21-material-modes.md`) | `decals`, `wraps` |
 | - | translucent triangles: added, blended by an alpha, multiplied (`hist/2026-12-21-translucent-triangles.md`) | `glass` |
+| - | textures with alpha: ARGB1555 and ARGB4444 (`hist/2026-12-21-texture-alpha.md`; not on the board yet) | `sprites` |
 | 2D fills, outlines, copies (`rtl/blit/`) | not here: not the rasteriser | - |
 
 
@@ -94,7 +95,7 @@ The block diagram is in `README.md` beside this file.
 
 | What | Notes |
 | --- | --- |
-| Alpha in textures | Translucent triangles are drawn (`hist/2026-12-21-translucent-triangles.md`), with one alpha a material. To do: ARGB4444 and 1555 texels |
+| Alpha test | Textures have an alpha (`hist/2026-12-21-texture-alpha.md`), but a transparent texel still writes depth: fences and leaves have to be sorted, or drawn without depth write |
 | How 4,095 triangles a frame reach the board | The 3 Mbaud UART carries 5,000 bytes in a 60th of a second: about 100 triangles as vertices and lists, so larger moving scenes are loaded whole and played from the board's memory. Ways out: the ESP32 over SPI, a soft processor |
 | Double buffering: front and back buffer swapped at vsync by the hardware | The PC swaps now |
 | 100 MHz with the renderer in | Decision 1 |

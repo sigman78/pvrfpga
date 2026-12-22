@@ -13,6 +13,9 @@
 //     travel with the pixel as far as they are needed.
 //   - No depth test and no memory address: the pixel is known to be visible, and
 //     goes to its position in the tile (`id`, passed through).
+//   - A texel is a colour of 16 bits, or has an alpha (`in_tex_format`), which
+//     goes through the filters as a fourth channel and is then multiplied by
+//     the pixel's own, as the colours are. Fog does nothing to it.
 //   - A colour channel comes in with ten bits, signed, and is clamped to 0..255
 //     here (format.hpp, Record::channel).
 //   - The colour comes out with its 8 bits a channel. Dithering and the 16
@@ -36,7 +39,8 @@
 //           and those behind it up to the queue are dropped from the stages
 //           and the queue gives them again
 //   30      the four in order
-//   31, 32  blended (bilinear) by the fraction of u: an upper and a lower colour
+//   31, 32  widened to 8 bits a channel;
+//           blended (bilinear) by the fraction of u: an upper and a lower colour
 //   33, 34  those blended by the fraction of v
 //   35, 36  trilinear: blended with the colour from the other level
 //   37      times the pixel's own colour
@@ -78,6 +82,7 @@ module shade_pipe #(
     input  logic [IW-1:0]        in_id,
     input  logic [15:0]          in_depth,
     input  logic [2:0][9:0]      in_rgb,        // blue, green, red (red highest); signed
+    input  logic [7:0]           in_alpha,
     input  logic [31:0]          in_s,
     input  logic [31:0]          in_t,
     input  logic [31:0]          in_q,
@@ -97,10 +102,12 @@ module shade_pipe #(
     input  logic                 in_tex_levels,
     input  logic [3:0]           in_wrap,       // beyond the texture's sides, [1:0] across, [3:2] down:
                                                 // 0 it repeats, 1 its edge goes on, 2 it is mirrored
+    input  logic [1:0]           in_tex_format, // a texel's word: 0 RGB565, 1 ARGB1555, 2 ARGB4444
 
     output logic                 out_valid,
     output logic [IW-1:0]        out_id,
     output logic [23:0]          out_rgb,       // red highest
+    output logic [7:0]           out_alpha,
     output logic                 busy,          // pixels are on their way
 
     // To the texture cache (rast_cache.sv).
@@ -161,6 +168,13 @@ module shade_pipe #(
     // ---- small sums (the sibling's) ---------------------------------------------
     function automatic logic [23:0] expand565(input logic [15:0] c);
         return {c[15:11], c[15:13], c[10:5], c[10:9], c[4:0], c[4:2]};
+    endfunction
+
+    // A texel's word as alpha, red, green and blue with 8 bits each; without an alpha it is 255.
+    function automatic logic [31:0] expand(input logic [1:0] how, input logic [15:0] c);
+        return how[0] ? {{8{c[15]}}, c[14:10], c[14:12], c[9:5], c[9:7], c[4:0], c[4:2]}
+             : how[1] ? {{2{c[15:12]}}, {2{c[11:8]}}, {2{c[7:4]}}, {2{c[3:0]}}}
+             :          {8'hFF, expand565(c)};
     endfunction
 
     function automatic logic signed [17:0] times(input logic signed [13:0] d, input logic [3:0] f);
@@ -226,22 +240,23 @@ module shade_pipe #(
     typedef struct packed {
         logic [15:0]    z;        // depth, for the fog
         logic [IW-1:0]  id;
-        logic [23:0]    c;        // its own colour: red, green, blue
+        logic [31:0]    c;        // its own colour: alpha, red, green, blue
         logic [1:0]     fade;
         logic           h;        // with two levels: it is here for the first time
         logic           trilinear;      // it is of two levels
         logic           texture;
         logic           filter;
         logic           fog;
+        logic [1:0]     how;      // what a texel's word is
         logic [BKW-1:0] base;     // the texture's address, in blocks
         logic [3:0]     nu;
         logic [3:0]     nv;
     } along_t;
 
     along_t along_in, along_21;
-    assign along_in = '{z: in_depth, id: in_id, c: {clamp8(in_rgb[2]), clamp8(in_rgb[1]), clamp8(in_rgb[0])},
+    assign along_in = '{z: in_depth, id: in_id, c: {in_alpha, clamp8(in_rgb[2]), clamp8(in_rgb[1]), clamp8(in_rgb[0])},
                         fade: in_fade, h: trilinear && !again, trilinear: trilinear,
-                        texture: in_texture, filter: in_filter, fog: in_fog, base: in_tex_base[AW-1:BLOCK],
+                        texture: in_texture, filter: in_filter, fog: in_fog, how: in_tex_format, base: in_tex_base[AW-1:BLOCK],
                         nu: in_tex_nu, nv: in_tex_nv};
 
     delay_line #(.WIDTH($bits(along_t)), .DELAY(QIN + 1)) u_wait (
@@ -319,25 +334,26 @@ module shade_pipe #(
     logic [2*TB+1:0] start_25;
     logic [7:0]      from [QO+2:HIT];
     logic [15:0]    t00_30, t01_30, t10_30, t11_30;
-    logic signed [8:0] gapu_30 [3], gapl_30 [3];   // the right texel's channel less the left's
-    logic [7:0]     leftu_30 [3], leftl_30 [3];
-    logic [11:0]    upper_31 [3];
-    logic [11:0]    lower_31 [3];
-    logic signed [13:0] gap_32 [3];    // the lower less the upper
-    logic [11:0]    up_32 [3];
-    logic [7:0]     tex_32 [3];
-    logic [11:0]    share_33 [3];      // the colour's f/16, in sixteenths
-    logic [7:0]     t_33 [3];          // the colour itself, a stage on
-    logic [11:0]    own_33 [3];
+    logic signed [8:0] gapu_30 [4], gapl_30 [4];   // the right texel's channel less the left's
+    logic [7:0]     leftu_30 [4], leftl_30 [4];
+    logic [11:0]    upper_31 [4];
+    logic [11:0]    lower_31 [4];
+    logic signed [13:0] gap_32 [4];    // the lower less the upper
+    logic [11:0]    up_32 [4];
+    logic [7:0]     tex_32 [4];
+    logic [11:0]    share_33 [4];      // the colour's f/16, in sixteenths
+    logic [7:0]     t_33 [4];          // the colour itself, a stage on
+    logic [11:0]    own_33 [4];
     logic           merged;
-    logic [7:0]     tex_33 [3];
-    logic [23:0]       c_34, c_35;
-    logic [8:0]        by1 [3];         // the colour's channels plus one, for stage TEX
+    logic [7:0]     tex_33 [4];
+    logic [31:0]       c_34, c_35;
+    logic [8:0]        by1 [4];         // the colour's channels plus one, for stage TEX
     logic signed [8:0] step_35 [3];
     logic [8:0]        weight_35;
-    logic [23:0]       c_36;
+    logic [31:0]       c_36;
     logic signed [10:0] share_36 [3];   // the step's share, in whole parts
     logic [23:0]       c_37f;           // in the fog
+    logic [7:0]        a_37;
 
     // What the pixel in stage TEX + 1 fades to.
     wire [23:0]        fog_wide = sa[TEX+1].fade[0] ? 24'd0 : sa[TEX+1].fade[1] ? 24'hFFFFFF : expand565(fog_color);
@@ -417,10 +433,10 @@ module shade_pipe #(
         else                       need_25 = 4'b1111;
     end
 
-    wire [23:0]     t00 = expand565(t00_30);
-    wire [23:0]     t01 = expand565(t01_30);
-    wire [23:0]     t10 = expand565(t10_30);
-    wire [23:0]     t11 = expand565(t11_30);
+    wire [31:0]     t00 = expand(sa[HIT+1].how, t00_30);
+    wire [31:0]     t01 = expand(sa[HIT+1].how, t01_30);
+    wire [31:0]     t10 = expand(sa[HIT+1].how, t10_30);
+    wire [31:0]     t11 = expand(sa[HIT+1].how, t11_30);
 
     always_ff @(posedge clk) begin
         pv[0] <= emit && !rst;
@@ -488,8 +504,8 @@ module shade_pipe #(
         t10_30 <= lk_data[from[HIT][5:4]];
         t11_30 <= lk_data[from[HIT][7:6]];
 
-        // 31, 32, 33, 34
-        for (int ch = 0; ch < 3; ch++) begin
+        // 31, 32, 33, 34 (channel 3 is the alpha)
+        for (int ch = 0; ch < 4; ch++) begin
             gapu_30[ch]  <= $signed({1'b0, t01[8*ch +: 8]}) - $signed({1'b0, t00[8*ch +: 8]});
             gapl_30[ch]  <= $signed({1'b0, t11[8*ch +: 8]}) - $signed({1'b0, t10[8*ch +: 8]});
             leftu_30[ch] <= t00[8*ch +: 8];
@@ -505,7 +521,7 @@ module shade_pipe #(
         // added up), then what is done with it: the first visit keeps the
         // colour less that share, the second adds its own share to what was
         // kept. (One stage in the sibling; at 100 MHz it is two.)
-        for (int ch = 0; ch < 3; ch++) begin
+        for (int ch = 0; ch < 4; ch++) begin
             share_33[ch] <= share16(tex_32[ch], fl[MIX]);
             t_33[ch]     <= tex_32[ch];
             if (sv[TEX-1] && sa[TEX-1].h) own_33[ch] <= {t_33[ch], 4'd0} - share_33[ch];
@@ -514,14 +530,15 @@ module shade_pipe #(
         merged <= sv[TEX-1] && sa[TEX-1].h && !rst;
 
         // 34
-        c_34 <= sa[TEX].texture ? {modulate(tex_33[2], by1[2]), modulate(tex_33[1], by1[1]),
-                                   modulate(tex_33[0], by1[0])}
+        c_34 <= sa[TEX].texture ? {modulate(tex_33[3], by1[3]), modulate(tex_33[2], by1[2]),
+                                   modulate(tex_33[1], by1[1]), modulate(tex_33[0], by1[0])}
                                 : sa[TEX].c;
 
         // 35, 36, 37: the fog
-        for (int ch = 0; ch < 3; ch++) by1[ch] <= 9'(sa[TEX-1].c[8*ch +: 8]) + 9'd1;
+        for (int ch = 0; ch < 4; ch++) by1[ch] <= 9'(sa[TEX-1].c[8*ch +: 8]) + 9'd1;
         c_35 <= c_34;
         c_36 <= c_35;
+        a_37 <= c_36[31:24];
         for (int ch = 0; ch < 3; ch++) begin
             step_35[ch]      <= $signed({1'b0, fog_wide[8*ch +: 8]}) - $signed({1'b0, c_34[8*ch +: 8]});
             share_36[ch]     <= share_of(step_35[ch], weight_35);
@@ -532,6 +549,7 @@ module shade_pipe #(
     assign out_valid = sv[OUT];
     assign out_id    = sa[OUT].id;
     assign out_rgb   = c_37f;
+    assign out_alpha = a_37;
 
     always_ff @(posedge clk) begin
         if (rst) begin

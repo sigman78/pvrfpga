@@ -14,7 +14,8 @@
 //   level = (base + 32 n - the 5 bits below Q's first 1) / 16, in sixteenths
 //       of a level; trilinear: the pixel blends its own and the next.
 //   A texture is 1 << nu by 1 << nv texels (0 .. 8 each) in Morton order,
-//       its MIP levels behind it; a texel is a 16-bit colour.
+//       its MIP levels behind it; a texel is a 16-bit colour, or 15 or 12
+//       bits of colour and the rest alpha (not in the Voodoo-class project).
 //   Beyond its sides a texture repeats, or its edge texels go on, or it is
 //       mirrored: that is settled for each texel looked up, in its level.
 //       (The Voodoo-class project's repeats; it keeps 12 bits of u.)
@@ -22,6 +23,7 @@
 //   colour = texel * (vertex colour + 1) >> 8; then fog by a table of 64
 //       amounts over the depth; then, with dithering, onto the framebuffer's
 //       scale plus a number from a 4x4 pattern.
+//   alpha = texel's * (material's + 1) >> 8, for translucent triangles.
 #pragma once
 #include <array>
 #include <cstdint>
@@ -33,8 +35,12 @@ namespace pvr {
 struct Rgb {
     int r, g, b;
 };
+struct Rgba : Rgb {
+    int a;                                          // 0 nothing of it .. 255 all of it
+};
 
 Rgb expand565(uint16_t word);
+Rgba expand(int format, uint16_t word);             // a texel (format.hpp, TEX_565 ..); without an alpha: 255
 uint16_t to565(Rgb c, int x, int y, bool dither);
 
 // A translucent pixel `s` over the colour `d` of the tile, a channel at a time, 8 bits each. With
@@ -67,6 +73,7 @@ struct Texture {
     int nu = 0, nv = 0;     // logarithms of width and height
     bool levels = false;    // its MIP levels follow it
     int wrap_u = 0, wrap_v = 0;   // beyond its sides (format.hpp, WRAP_REPEAT ..)
+    int format = TEX_565;   // what a texel's word is
     int last_level() const { return nu > nv ? nu : nv; }
 };
 uint32_t morton_offset(int turns, uint32_t u, uint32_t v);
@@ -84,19 +91,19 @@ struct Around {
 };
 Around texels_around(const Texture& tex, bool filter, int u, int v, int level);
 
-// The texture's colour there. `read` gives the memory word at an address.
+// The texture's colour and alpha there; the filter treats all four alike. `read` gives the memory word at an address.
 template <class Read>
-Rgb texel(const Texture& tex, bool filter, int u, int v, int level, Read&& read) {
+Rgba texel(const Texture& tex, bool filter, int u, int v, int level, Read&& read) {
     Around a = texels_around(tex, filter, u, v, level);
-    if (a.count == 1) return expand565(read(a.addr[0]));
-    Rgb t[4];
-    for (int i = 0; i < 4; i++) t[i] = expand565(read(a.addr[i]));
-    auto blend = [&](int Rgb::*ch) {
+    if (a.count == 1) return expand(tex.format, read(a.addr[0]));
+    Rgba t[4];
+    for (int i = 0; i < 4; i++) t[i] = expand(tex.format, read(a.addr[i]));
+    auto blend = [&](int Rgba::*ch) {
         int upper = t[0].*ch * 16 + (t[1].*ch - t[0].*ch) * a.fu;   // sixteenths
         int lower = t[2].*ch * 16 + (t[3].*ch - t[2].*ch) * a.fu;
         return (upper * 16 + (lower - upper) * a.fv + 128) >> 8;
     };
-    return {blend(&Rgb::r), blend(&Rgb::g), blend(&Rgb::b)};
+    return {{blend(&Rgba::r), blend(&Rgba::g), blend(&Rgba::b)}, blend(&Rgba::a)};
 }
 
 }  // namespace pvr

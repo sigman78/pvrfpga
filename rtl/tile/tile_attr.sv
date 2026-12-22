@@ -47,7 +47,7 @@ module tile_attr (
     input  logic [31:0]   pos_q,      // [13:0] x, [27:14] y, [31:28] e
     input  logic [95:0]   att_q,
     output logic [7:0]    look_raddr,
-    input  logic [77:0]   look_q
+    input  logic [79:0]   look_q
 );
     logic [6:0] step;                 // the clock within a triangle; 0: idle
 
@@ -59,7 +59,7 @@ module tile_attr (
     logic [23:0] q24 [3];
     logic signed [23:0] s24 [3], t24 [3];
     /* verilator lint_off UNUSEDSIGNAL */
-    logic [77:0] look;                // the material
+    logic [79:0] look;                // the material
     /* verilator lint_on UNUSEDSIGNAL */
 
     wire textured = look[0];
@@ -306,7 +306,7 @@ module tile_attr (
     logic [43:0] tri_r;
     logic [31:0] pos_r;
     logic [95:0] att_r;
-    logic [77:0] look_r;
+    logic [79:0] look_r;
 
     always_ff @(posedge clk) begin
         tri_r  <= tri_q;
@@ -454,9 +454,9 @@ module tile_attr (
     // The record as Pass 2B reads it (sim/ref_model/format.hpp, fields 0 to 20).
     always_comb begin
         for (int i = 0; i < 6; i++) record[96 * i +: 96] = plane[i];
-        record[32 * 18 +: 32] = textured ? {5'd0, look[67:64], look[8], look[5], look[4], look[3], look[2], look[1], 1'b1, lod}
+        record[32 * 18 +: 32] = textured ? {3'd0, look[69:64], look[8], look[5], look[4], look[3], look[2], look[1], 1'b1, lod}
                                          : {10'd0, look[5], look[4], 20'd0};
         record[32 * 19 +: 32] = textured ? look[63:32] : 32'd0;
-        record[32 * 20 +: 16] = {look[77:70], 6'd0, look[69:68]};
+        record[32 * 20 +: 16] = {look[79:72], 6'd0, look[71:70]};
     end
 endmodule

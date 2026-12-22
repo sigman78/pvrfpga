@@ -14,6 +14,14 @@ Rgb expand565(uint16_t word) {
     return {r << 3 | r >> 2, g << 2 | g >> 4, b << 3 | b >> 2};
 }
 
+Rgba expand(int format, uint16_t word) {
+    // The upper bits once more below the lowest: 0 stays 0, all ones become 255.
+    auto five = [](int c) { return c << 3 | c >> 2; };
+    if (format == TEX_1555) return {{five(word >> 10 & 31), five(word >> 5 & 31), five(word & 31)}, word >> 15 ? 255 : 0};
+    if (format == TEX_4444) return {{(word >> 8 & 15) * 17, (word >> 4 & 15) * 17, (word & 15) * 17}, (word >> 12) * 17};
+    return {expand565(word), 255};
+}
+
 uint16_t to565(Rgb c, int x, int y, bool dither) {
     if (dither) {
         int t = BAYER[y & 3][x & 3];

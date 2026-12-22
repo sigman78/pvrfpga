@@ -316,6 +316,104 @@ std::vector<Record> scene_glass(unsigned seed, World& world) {
     return pb;
 }
 
+// Textures with alpha (TEX-2, OUT-16). A field for each format (down), filter and way to go over what is there
+// (across), the left half with the material's alpha at 255 and the right half less, over coloured bands. Below: one
+// texture's words read as each of the formats, translucent and opaque; a fence that goes away from the eye, in
+// fog; bushes that stand in each other, with and without depth write; at the bottom everything at random.
+std::vector<Record> scene_sprites(unsigned seed, World& world) {
+    Rng rng(seed);
+    world.fog_colour = rgb565(150, 160, 190);
+    for (int i = 0; i < 64; i++) world.fog[size_t(i)] = uint8_t(std::min(255, i * 4));
+    auto w1555 = [](bool a, int r, int g, int b) { return uint16_t(int(a) << 15 | (r >> 3) << 10 | (g >> 3) << 5 | b >> 3); };
+    static auto w4444 = [](int a, int r, int g, int b) { return uint16_t((a >> 4) << 12 | (r >> 4) << 8 | (g >> 4) << 4 | b >> 4); };
+    static auto w15 = w1555;
+    // A plain one, a fence of 1 bit whose holes have a colour nobody should see alone, a ball that fades out.
+    Texture plain = add_texture(world, 5, 5, true, [](int u, int v) { return (u ^ v) & 8 ? rgb565(240, 200, 60) : rgb565(60 + 4 * u, 90, 200); });
+    Texture fence = add_texture(world, 5, 5, true, [](int u, int v) {
+        bool there = (u + v) % 16 < 4 || (u - v + 32) % 16 < 4;
+        return w15(there, there ? 230 : 120, there ? 190 - 4 * v : 90, there ? 90 + 5 * u : 60);
+    }, TEX_1555);
+    Texture ball = add_texture(world, 5, 5, true, [](int u, int v) {
+        double r = std::hypot(u - 15.5, v - 15.5);
+        return w4444(int(std::clamp(300 - 19 * r, 0.0, 255.0)), 255, 40 + 6 * u, 40 + 6 * v);
+    }, TEX_4444);
+    Texture bush = add_texture(world, 6, 5, true, [](int u, int v) {
+        unsigned leaf = unsigned(u / 3 * 7919 + v / 3 * 104729) % 11;
+        return w15(leaf > 3 && std::hypot(u - 31.5, 2 * v - 31.5) < 31, 30 + int(leaf) * 8, 90 + int(leaf) * 14, 30);
+    }, TEX_1555);
+    const Texture* kinds[3] = {&plain, &fence, &ball};
+    std::vector<Record> pb;
+    auto panel = [&](double x0, double y0, double w, double h, double z, double u0, double v0, double u1, double v1, bool translucent,
+                     const Material& m, int r = 255, int g = 255, int b = 255) {
+        auto at = [&](double x, double y, double u, double v) { return Vertex{x, y, z, double(r), double(g), double(b), u, v}; };
+        submit(pb, at(x0, y0, u0, v0), at(x0 + w, y0, u1, v0), at(x0 + w, y0 + h, u1, v1), translucent, m);
+        submit(pb, at(x0, y0, u0, v0), at(x0 + w, y0 + h, u1, v1), at(x0, y0 + h, u0, v1), translucent, m);
+    };
+    auto look = [](const Texture& tex, int how, int blend, int alpha) {   // how: 0 the nearest texel, 1 filtered, 2 trilinear
+        Material m;
+        m.texture = true, m.tex = tex, m.filter = how > 0, m.mip = m.trilinear = how == 2;
+        m.blend = blend, m.alpha = alpha, m.depth_write = false;
+        return m;
+    };
+    for (int i = 0; i < 40; i++) panel(16 * i, 0, 16, 480, 0.9, 0, 0, 0, 0, false, Material{}, 60 * (i % 4), 80 * (i / 4 % 3), 50 + 40 * (i % 5));
+
+    for (int kind = 0; kind < 3; kind++)
+        for (int how = 0; how < 3; how++)
+            for (int blend = 0; blend < 4; blend++)
+                for (int half = 0; half < 2; half++) {
+                    double x = 3 + 53 * (4 * how + blend) + 24 * half, y = 3 + 53 * kind, over = how == 2 ? 3.3 : 1.2;
+                    panel(x, y, 24, 48, 0.5, 16 * over * half, 0, 16 * over * (half + 1), 32 * over, true, look(*kinds[kind], how, blend, half ? 150 : 255));
+                }
+
+    // The same words, whatever they are read as; the same texture on opaque triangles, where its alpha is nothing.
+    for (int format = 0; format < 3; format++)
+        for (int k = 0; k < 2; k++) {
+            Texture same = k ? fence : ball;
+            same.format = format;
+            Material m = look(same, 1, BLEND_ALPHA, 255);
+            panel(4 + 50 * format, 165 + 50 * k, 46, 46, 0.5, 0, 0, 32, 32, true, m);
+            m.depth_write = true;
+            panel(156 + 50 * format, 165 + 50 * k, 46, 46, 0.5, 0, 0, 32, 32, false, m, 255, 220, 200);
+        }
+
+    // The fence, from the eye to far away, twice, the second behind the first (given first).
+    for (int k = 0; k < 2; k++) {
+        Material m = look(fence, 2, BLEND_ALPHA, k ? 255 : 200);
+        m.fog = true;
+        double y = k ? 0 : -8;
+        Vertex a{310, 160 + y, 0.1 + 0.05 * k, 255, 255, 255, 0, 0, 1}, b{636, 200 + y, 0.8, 255, 255, 255, 400, 0, 9};
+        Vertex c{636, 222 + y, 0.8, 255, 255, 255, 400, 32, 9}, d{310, 262 + y, 0.1 + 0.05 * k, 255, 255, 255, 0, 32, 1};
+        submit(pb, a, b, c, true, m);
+        submit(pb, a, c, d, true, m);
+    }
+
+    // Bushes: far ones first. Those that write depth hide what comes behind them later, holes and all.
+    for (int n = 0; n < 24; n++) {
+        Material m = look(bush, 1 + n % 2, BLEND_ALPHA, 255);
+        m.depth_write = n % 5 == 4;
+        double size = 40 + 2 * n;
+        panel(10 + 137 * n % 560, 330 - size, 1.6 * size, size, 0.6 - 0.02 * (n ^ 1), 0, 0, 64, 32, true, m, 160 + 4 * n, 160 + 4 * n, 160 + 4 * n);
+    }
+
+    // Everything at random, some without a texture in between.
+    std::vector<Material> looks;
+    for (int n = 0; n < 70; n++) {
+        Material m = look(n % 7 == 0 ? bush : *kinds[rng() % 3], int(rng() % 3), int(rng() % 4), int(rng() % 256));
+        m.texture = n % 6 != 5;
+        m.tex.format = n % 4 == 0 ? int(rng() % 3) : m.tex.format;
+        m.wrap_u = int(rng() % 3), m.wrap_v = int(rng() % 3);
+        m.fog = rng() % 3 == 0, m.dither = rng() % 4 != 0, m.depth_write = rng() % 3 == 0;
+        looks.push_back(m);
+    }
+    for (int n = 0; n < 420; n++) {
+        double x = uniform(rng, 0, SCREEN_W), y = uniform(rng, 350, SCREEN_H), big = uniform(rng, 4, 50), z = uniform(rng, 0.1, 0.85);
+        double r = rng() % 256, g = rng() % 256, b = rng() % 256, s = uniform(rng, 0.2, 3), u = uniform(rng, -40, 40), v = uniform(rng, -40, 40);
+        submit(pb, {x, y - big, z, r, g, b, u, v, 1}, {x + big, y + big, z + 0.05, g, b, r, u + s * big, v + s * big, 1.5},
+               {x - big, y + big, z, b, r, g, u - s * big, v + s * big, 1}, n % 8 != 0, looks[rng() % looks.size()]);
+    }
+    return pb;
+}
+
 // No triangle at all: the background everywhere. (How the PC fills the screen: sw/host/hostlink.py, pvr_fill.)
 std::vector<Record> scene_empty(unsigned, World&) { return {}; }
 std::vector<Record> scene_small(unsigned seed, World&) { return random_triangles(seed, 4000, 12); }
@@ -841,6 +939,7 @@ const std::vector<Scene>& scenes() {
         {"decals", "posters on a wall by the depth bias, and every depth function", scene_decals},
         {"wraps", "textures beyond their sides: repeated, their edge going on, mirrored", scene_wraps},
         {"glass", "translucent triangles: replacing, added, blended by an alpha, multiplied", scene_glass},
+        {"sprites", "textures with alpha: 1555 and 4444, filtered, with every way to blend", scene_sprites},
         {"plain", "two triangles of one flat colour over the whole screen", scene_plain},
         {"sheet", "one layer of triangles over the whole screen, every pixel once", scene_sheet},
         {"layers", "four such layers through each other", scene_layers},

@@ -95,7 +95,7 @@ module tile_shade #(
     input  logic [31:0]          pos_q,
     input  logic [95:0]          att_q,
     output logic [7:0]           look_raddr,
-    input  logic [77:0]          look_q,
+    input  logic [79:0]          look_q,
 
     // To the pixel pipeline.
     output logic                 px_valid,
@@ -103,7 +103,7 @@ module tile_shade #(
     output logic [9:0]           px_id,
     output logic                 px_over,       // translucent
     output logic [1:0]           px_blend,      //   how it goes over what is there: 0 for an opaque one
-    output logic [7:0]           px_alpha,
+    output logic [7:0]           px_alpha,      //   its material's; the texel's comes to it
     output logic [15:0]          px_depth,
     output logic [2:0][9:0]      px_rgb,
     output logic [31:0]          px_s,
@@ -120,7 +120,8 @@ module tile_shade #(
     output logic [3:0]           px_tex_nu,
     output logic [3:0]           px_tex_nv,
     output logic                 px_tex_levels,
-    output logic [3:0]           px_wrap
+    output logic [3:0]           px_wrap,
+    output logic [1:0]           px_tex_format
 );
     localparam int unsigned RW     = 32 * 20 + 16;  // a record: 20 fields of 32 bits, and half a one
     localparam int unsigned KEPT   = 16;            // keys
@@ -301,6 +302,7 @@ module tile_shade #(
         logic [15:0]     lod;
         logic            texture, filter, mip, trilinear, fog, dither, tex_levels;
         logic [3:0]      wrap;
+        logic [1:0]      tex_format;
         logic [AW-1:0]   tex_base;
         logic [3:0]      tex_nu, tex_nv;
     } pixel_t;
@@ -338,6 +340,7 @@ module tile_shade #(
     assign px_dither     = px.dither;
     assign px_tex_levels = px.tex_levels;
     assign px_wrap       = px.wrap;
+    assign px_tex_format = px.tex_format;
     assign px_tex_base   = px.tex_base;
     assign px_tex_nu     = px.tex_nu;
     assign px_tex_nv     = px.tex_nv;
@@ -492,6 +495,7 @@ module tile_shade #(
             p.trilinear        <= v_modes[19] && v_modes[16] && v_modes[18] && v_modes[22] && !v_none;   // as the pipeline asks
             p.tex_levels <= v_modes[22];
             p.wrap       <= v_modes[26:23];
+            p.tex_format <= v_modes[28:27];
             p.tex_base   <= v_modes[32 +: AW];
             p.tex_nu     <= v_modes[56 +: 4];
             p.tex_nv     <= v_modes[60 +: 4];

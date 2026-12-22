@@ -78,7 +78,7 @@ PVR_RECORDS = 0x0438
 PVR_TEX_BLOCKS = 0x043C
 PVR_OVER = 0x0440
 PVR_ID = 0x0448            # read only: [31:16] 0x5056, [15:0] the form of the frame it reads (PVR_FRAME_FORMAT)
-PVR_FRAME_FORMAT = 2       # sim/ref_model/indexed.hpp, FRAME_FORMAT: 2 since translucent triangles are drawn
+PVR_FRAME_FORMAT = 3       # sim/ref_model/indexed.hpp, FRAME_FORMAT: 3 since textures may have an alpha
 PVR_TARGET = 0x0444        # [8] draw into a texture at FB_BASE, 2^[3:0] wide, 2^[7:4] high
 # Where a scene goes in the memory (as in sim/verilator/tb_render.cpp):
 # textures from word 0, then the framebuffer, the frame.

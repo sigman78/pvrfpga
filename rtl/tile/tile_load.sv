@@ -10,7 +10,7 @@
 //                [87:80] green, [95:88] blue
 //   3 a triangle [11:0] a vertex, [15:12] four bits of the material
 //   8 a material modes, the MIP word's bias, the texture (2), what is beyond
-//                its sides, the depth bias, how a translucent triangle goes
+//                its sides and how its texels are read, the depth bias, how a translucent triangle goes
 //                over what is there, a word of nothing; of the first word
 //                [6] no depth test, [7] no depth write, [11:10] culling are
 //                kept a second time, for Pass 2A
@@ -56,8 +56,8 @@ module tile_load #(
     output logic [20:0]          mat_q,      // [1:0] the depth function (rtl/tile/tile_hsr.sv), [2] no depth write,
                                              // [4:3] culling, [20:5] the depth bias, signed
     input  logic [7:0]           look_raddr,
-    output logic [77:0]          look_q,     // a material's first four words, the first lowest, 4 bits of the fifth, and of
-                                             // the seventh [69:68] the blend function, [77:70] the alpha
+    output logic [79:0]          look_q,     // a material's first four words, the first lowest, 6 bits of the fifth, and of
+                                             // the seventh [71:70] the blend function, [79:72] the alpha
     input  logic [8:0]           off_raddr,  // 0 .. 300
     output logic [15:0]          off_q,
     input  logic [LIST_AW-1:0]   list_raddr,
@@ -123,7 +123,7 @@ module tile_load #(
     logic [43:0] tri_m, tri2_m;
     logic [31:0] att_pos_m;
     logic [20:0] mat_m;
-    logic [77:0] look_m;
+    logic [79:0] look_m;
     logic [12:0] list_m;
 
     ram_sync #(.WIDTH(44), .DEPTH(4096)) u_pos (
@@ -152,8 +152,8 @@ module tile_load #(
         .clk, .wr_en(mat_we), .wr_addr(item[7:0]), .wr_data({rsp_rdata, w0[11:10], w0[7], w0[12], w0[6]}),
         .rd_en(1'b1), .rd_addr(mat_raddr), .rd_data(mat_m)
     );
-    ram_sync #(.WIDTH(78), .DEPTH(256)) u_look (
-        .clk, .wr_en(look_we), .wr_addr(item[7:0]), .wr_data({rsp_rdata[15:8], rsp_rdata[1:0], w4[3:0], w3, w2, w1, w0}),
+    ram_sync #(.WIDTH(80), .DEPTH(256)) u_look (
+        .clk, .wr_en(look_we), .wr_addr(item[7:0]), .wr_data({rsp_rdata[15:8], rsp_rdata[1:0], w4[5:0], w3, w2, w1, w0}),
         .rd_en(1'b1), .rd_addr(look_raddr), .rd_data(look_m)
     );
     ram_sync #(.WIDTH(16), .DEPTH(512)) u_off (

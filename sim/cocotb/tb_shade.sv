@@ -36,9 +36,12 @@ module tb_shade #(
     input  logic            in_tex_levels,
     input  logic [3:0]      in_wrap,
     input  logic [1:0]      in_fade,
+    input  logic [7:0]      in_alpha,
+    input  logic [1:0]      in_tex_format,
     output logic            out_valid,
     output logic [IW-1:0]   out_id,
     output logic [15:0]     out_color,
+    output logic [7:0]      out_alpha,      // a clock before out_color, as out_rgb is
     output logic [23:0]     out_rgb,        // a clock before out_color, for a pixel in the clock before
     output logic            busy,
     output logic [31:0]     fetches,

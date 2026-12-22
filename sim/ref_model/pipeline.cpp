@@ -140,11 +140,12 @@ int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty, std::vector<
     return visited;
 }
 
-Rgb shade_colour(const Record& r, const uint32_t value[Record::PLANES], int depth, bool translucent, const World& world,
+Rgba shade_colour(const Record& r, const uint32_t value[Record::PLANES], int depth, bool translucent, const World& world,
                  std::vector<TexCache>* caches) {
     Rgb c = {Record::channel(value[0]), Record::channel(value[1]), Record::channel(value[2])};
+    int alpha = r.alpha();
     if (r.textured()) {
-        Texture tex{r.tex_base(), r.tex_nu(), r.tex_nv(), r.tex_levels(), r.wrap_u(), r.wrap_v()};
+        Texture tex{r.tex_base(), r.tex_nu(), r.tex_nv(), r.tex_levels(), r.wrap_u(), r.wrap_v(), r.tex_format()};
         uint32_t q = value[5];
         TexCoord p = perspective(value[3], value[4], q);
         bool levels = r.mip() && tex.levels;
@@ -164,20 +165,21 @@ Rgb shade_colour(const Record& r, const uint32_t value[Record::PLANES], int dept
             }
             return texel(tex, r.filtered(), p.u, p.v, level, [&](uint32_t addr) { return world.read(addr); });
         };
-        Rgb t;
+        Rgba t;
         if (levels && r.trilinear()) {
             Levels l = mip_levels(q, r.lod_base(), tex.last_level());
-            Rgb own = look(l.own);
+            Rgba own = look(l.own);
             t = own;
             if (l.next != l.own) {
-                Rgb next = look(l.next);
-                t = {own.r + (((next.r - own.r) * l.frac) >> 4), own.g + (((next.g - own.g) * l.frac) >> 4),
-                     own.b + (((next.b - own.b) * l.frac) >> 4)};
+                Rgba next = look(l.next);
+                t = {{own.r + (((next.r - own.r) * l.frac) >> 4), own.g + (((next.g - own.g) * l.frac) >> 4),
+                      own.b + (((next.b - own.b) * l.frac) >> 4)}, own.a + (((next.a - own.a) * l.frac) >> 4)};
             }
         } else {
             t = look(levels ? mip_level(q, r.lod_base(), tex.last_level()) : 0);
         }
         c = {(t.r * (c.r + 1)) >> 8, (t.g * (c.g + 1)) >> 8, (t.b * (c.b + 1)) >> 8};
+        alpha = (t.a * (alpha + 1)) >> 8;
     }
     if (r.fog()) {
         int w = fog_weight(world.fog, depth);
@@ -186,7 +188,7 @@ Rgb shade_colour(const Record& r, const uint32_t value[Record::PLANES], int dept
         Rgb f = blend == BLEND_ADD ? Rgb{0, 0, 0} : blend == BLEND_MULTIPLY ? Rgb{255, 255, 255} : expand565(world.fog_colour);
         c = {c.r + (((f.r - c.r) * w) >> 8), c.g + (((f.g - c.g) * w) >> 8), c.b + (((f.b - c.b) * w) >> 8)};
     }
-    return c;
+    return {c, alpha};
 }
 
 uint16_t shade_pixel(const Record& r, const uint32_t value[Record::PLANES], int depth, int x, int y, const World& world,
@@ -266,7 +268,8 @@ int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, const std::vector
         Kept& c = kept[size_t(f.y * TILE + f.x)];
         fetch(f.number);
         fragments++;
-        c = {over(r.blend(), r.alpha(), colour(r, move(r), f.x, f.y, f.depth, true), c.c), r.dither()};
+        Rgba s = colour(r, move(r), f.x, f.y, f.depth, true);
+        c = {over(r.blend(), s.a, s, c.c), r.dither()};
     }
     for (int y = 0; y < TILE; y++)
         for (int x = 0; x < TILE; x++) {
@@ -407,8 +410,8 @@ Frame immediate_frame(const std::vector<Record>& pb, const World& world) {
                         for (int i = 0; i < Record::PLANES; i++)
                             value[i] = r.shade[3 * i] + r.shade[3 * i + 1] * uint32_t(x) + r.shade[3 * i + 2] * uint32_t(y);
                         Kept& c = kept[size_t(y * SCREEN_W + x)];
-                        Rgb s = shade_colour(r, value, d, translucent, world);
-                        c = {translucent ? over(r.blend(), r.alpha(), s, c.c) : s, r.dither()};
+                        Rgba s = shade_colour(r, value, d, translucent, world);
+                        c = {translucent ? over(r.blend(), s.a, s, c.c) : s, r.dither()};
                     }
                 }
             }

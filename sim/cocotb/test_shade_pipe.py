@@ -28,6 +28,13 @@ def memory_word(addr):
     return ((addr * 0x9E37 + 0x1234) ^ (addr >> 5)) & 0xFFFF
 
 
+GREY = 1 << 22                  # from here up a texel's four parts are one number: its alpha is its red, green and blue
+
+
+def texel_word(addr):
+    return (memory_word(addr) & 15) * 0x1111 if addr >= GREY else memory_word(addr)
+
+
 def fog_table(k):
     return [[0, 255, 4 * i, (i * i) & 255, (i * 73 + 19) & 255][k] for i in range(64)]
 
@@ -66,7 +73,7 @@ class Memory:
             dut.req_ready.value = int(self.rng.random() >= self.stall)
             if self.waiting and self.waiting[0][0] <= clock and self.rng.random() >= self.stall:
                 dut.rsp_valid.value = 1
-                dut.rsp_rdata.value = memory_word(self.waiting.popleft()[1])
+                dut.rsp_rdata.value = texel_word(self.waiting.popleft()[1])
             else:
                 dut.rsp_valid.value = 0
 
@@ -115,10 +122,13 @@ def give(dut, n, case):
     dut.in_tex_levels.value = case["levels"]
     dut.in_wrap.value = case.get("wrap", 0)
     dut.in_fade.value = case.get("fade", 0)
+    dut.in_alpha.value = case.get("alpha", 0)
+    dut.in_tex_format.value = case.get("format", 0)
 
 
-async def run_group(dut, k, group, rng, gaps, fog_colour=None):
-    """One fog table's cases through the pipeline; what came out."""
+async def run_group(dut, k, group, rng, gaps, fog_colour=None, before=None):
+    """One fog table's cases through the pipeline; what came out. `before`: a list for the colours of 24 bits and alphas."""
+    before = [] if before is None else before
     await FallingEdge(dut.clk)
     while int(dut.busy.value):
         await FallingEdge(dut.clk)
@@ -132,10 +142,13 @@ async def run_group(dut, k, group, rng, gaps, fog_colour=None):
     got = []
 
     async def collect():
+        last = None
         while True:
             await RisingEdge(dut.clk)
             if int(dut.out_valid.value):
                 got.append((int(dut.out_id.value), int(dut.out_color.value)))
+                before.append(last)
+            last = int(dut.out_rgb.value), int(dut.out_alpha.value)     # these come a clock before
 
     collector = cocotb.start_soon(collect())
     for n, case in enumerate(group):
@@ -194,6 +207,64 @@ async def fading_to_black_and_to_white(dut):
         assert FOG_COLOURS[k] == (0x0000 if fade == 1 else 0xFFFF)
         group = [dict(case, fade=fade) for case in cases()[k]]
         compare(group, await run_group(dut, k, group, random.Random(k), 0.0, fog_colour=0x5A3C))
+
+
+def channels(form, word):
+    """A texel's alpha, red, green, blue in 8 bits (docs/gpu-spec.md, TEX-2)."""
+    if form == 1:
+        parts = [(word >> 15, 1), (word >> 10 & 31, 5), (word >> 5 & 31, 5), (word & 31, 5)]
+    elif form == 2:
+        parts = [(word >> at & 15, 4) for at in (12, 8, 4, 0)]
+    else:
+        parts = [(1, 1), (word >> 11, 5), (word >> 5 & 63, 6), (word & 31, 5)]
+    return [int((format(value, f"0{bits}b") * 8)[:8], 2) for value, bits in parts]
+
+
+@cocotb.test()
+async def texels_with_alpha(dut):
+    """Each format's nearest texel by the specification, times the pixel's own colour and alpha; pixels without a
+    texture keep their own; formats change from pixel to pixel. Fog does nothing to the alpha."""
+    await start(dut, 6, 0.1)
+    rng = random.Random(8)
+    group, want = [], []
+    for _ in range(4000):
+        form, textured, fog = rng.randrange(3), rng.random() < 0.9, rng.random() < 0.3
+        own = [rng.choice([0, 255, rng.randrange(256)]) for _ in range(4)]
+        u, v, address = rng.randrange(8), rng.randrange(8), 64 * rng.randrange(300)
+        at = sum((u >> i & 1) << 2 * i | (v >> i & 1) << 2 * i + 1 for i in range(3))
+        group.append(dict(mode=textured << 4 | fog << 9, nu=3, nv=3, levels=0, base=0, x=0, y=0, depth=65535 if fog else 0, r=own[1], g=own[2],
+                          b=own[3], q=1 << 28, s=u << 16 | 0x8000, t=v << 16 | 0x8000, address=address, alpha=own[0], format=form))
+        texel = channels(form, memory_word(address + at)) if textured else None
+        out = [t * (c + 1) >> 8 for t, c in zip(texel, own)] if textured else own
+        want.append((out[0], None if fog else out[1] << 16 | out[2] << 8 | out[3]))
+    before = []
+    got = await run_group(dut, 1, group, rng, 0.0, before=before)
+    assert [n for n, _ in got] == [n & 0xFFF for n in range(len(group))]
+    wrong = [n for n, ((rgb, alpha), (a, c)) in enumerate(zip(before, want)) if alpha != a or c not in (None, rgb)]
+    for n in wrong[:5]:
+        cocotb.log.error(f"{before[n][0]:#08x}, alpha {before[n][1]}, by the specification {want[n]}: {group[n]}")
+    assert not wrong, f"{len(wrong)} of {len(group)} pixels differ"
+    assert len({a for a, _ in want}) > 200
+
+
+@cocotb.test()
+async def alpha_goes_the_way_of_the_colours(dut):
+    """Where a texel's alpha is its red, and the pixel's own too, so is what comes out: filtered, from two levels, beside
+    pixels of other formats."""
+    await start(dut, 7, 0.1)
+    rng = random.Random(9)
+    group = []
+    for n in range(4000):
+        nu, nv, own = rng.randint(0, 6), rng.randint(0, 6), rng.choice([255, rng.randrange(256)])
+        group.append(dict(mode=1 << 4 | rng.choice([0, 1, 1]) << 5 | 1 << 7 | rng.randrange(2) << 10, nu=nu, nv=nv, levels=1, base=rng.randrange(-96, 0) & 0xFFFF,
+                          x=0, y=0, depth=0, r=own, g=rng.randrange(256), b=rng.randrange(256), q=1 << 28, s=rng.randrange(1 << 23),
+                          t=rng.randrange(1 << 23), address=GREY + 64 * rng.randrange(200), alpha=own, format=rng.choice([2, 2, 1, 0]), wrap=rng.choice([0, 5, 10])))
+    before = []
+    got = await run_group(dut, 0, group, rng, 0.0, before=before)
+    assert [n for n, _ in got] == [n & 0xFFF for n in range(len(group))]
+    wrong = [n for n, (rgb, alpha) in enumerate(before) if group[n]["format"] == 2 and alpha != rgb >> 16]
+    assert not wrong, f"{len(wrong)} of {len(group)} pixels: the first {before[wrong[0]]}, {group[wrong[0]]}"
+    assert len({alpha for (_, alpha), case in zip(before, group) if case["format"] == 2}) > 200
 
 
 REPEAT, CLAMP, MIRROR = 0, 1, 2

@@ -39,12 +39,14 @@
 //                logarithms of its width and height;
 //                then [1:0], [3:2] what is seen beyond the texture's sides,
 //                across and down (0 it repeats, 1 its edge goes on, 2 it is
-//                mirrored);
+//                mirrored), [5:4] what a texel's word is (0 RGB565, 1 ARGB1555,
+//                2 ARGB4444);
 //                then 16 bits, signed: added to the depth of each vertex, the
 //                sum kept within 1 .. 65534;
 //                then, for its translucent triangles, [1:0] how they go over
 //                what is there (0 in its place, 1 added, 2 blended by the
-//                alpha, 3 multiplied), [15:8] the alpha;
+//                alpha, 3 multiplied), [15:8] the alpha, which a texel's is
+//                multiplied by;
 //                then a word of zeros
 //   301          where each tile's list starts among the entries; the last
 //                is where they end
@@ -115,7 +117,7 @@ inline constexpr int MAX_ENTRIES = 16384;      // over all the lists
 inline constexpr int CULL_NONE = 0, CULL_NEGATIVE = 1, CULL_POSITIVE = 2;
 inline constexpr uint16_t ENTRY_TRANSLUCENT = 0x8000;
 inline constexpr int POSITION_WORDS = 3, ATTRIBUTE_WORDS = 6, TRIANGLE_WORDS = 3, MATERIAL_WORDS = 8;
-inline constexpr int FRAME_FORMAT = 2;          // the renderer's register ID says which one it reads
+inline constexpr int FRAME_FORMAT = 3;          // the renderer's register ID says which one it reads
 
 struct IndexedVertex {
     int x = 0, y = 0;          // sixteenths of a pixel, 14 bits
@@ -141,6 +143,7 @@ struct IndexedMaterial {
     uint32_t tex_base = 0;
     int tex_nu = 0, tex_nv = 0;
     int wrap_u = WRAP_REPEAT, wrap_v = WRAP_REPEAT;
+    int tex_format = TEX_565;
     int depth_bias = 0;        // 16 bits, signed
     int blend = BLEND_REPLACE, alpha = 0;   // for translucent triangles
     auto operator<=>(const IndexedMaterial&) const = default;

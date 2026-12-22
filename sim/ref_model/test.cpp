@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <fstream>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string>
 
@@ -852,6 +853,91 @@ void test_glass() {
                 (unsigned long long)st.passes.shade.fragments, (unsigned long long)st.passes.hsr.quads_over, st.passes.shade.fragments / 300.0);
 }
 
+// Texels with alpha (docs/gpu-spec.md, TEX-2 and OUT-16).
+void test_texture_alpha() {
+    // 1. Every word, read as each format, by the specification: which bits, and widened by repeating the upper ones.
+    auto widen = [](int value, int bits) {
+        int out = 0;
+        for (int at = 7; at >= 0; at--) out |= (value >> (bits - 1 - (7 - at) % bits) & 1) << at;
+        return out;
+    };
+    for (int word = 0; word < 65536; word++) {
+        const int red[3] = {word / 2048, word / 1024 % 32, word / 256 % 16}, green[3] = {word / 32 % 64, word / 32 % 32, word / 16 % 16};
+        const int blue[3] = {word % 32, word % 32, word % 16}, bits[3] = {5, 5, 4};
+        const int want_a[3] = {255, word >= 32768 ? 255 : 0, widen(word / 4096, 4)};
+        for (int f = 0; f < 3; f++) {
+            Rgba c = expand(f, uint16_t(word));
+            CHECK(c.r == widen(red[f], bits[f]) && c.g == widen(green[f], f ? bits[f] : 6) && c.b == widen(blue[f], bits[f]) && c.a == want_a[f],
+                  "word %04x, format %d: %d %d %d, alpha %d", word, f, c.r, c.g, c.b, c.a);
+        }
+    }
+
+    // 2. The alpha goes the way the colours go: where every texel's alpha is its red, so is what comes out, filtered,
+    //    between two levels, with the material's alpha beside a red of the same at the vertices.
+    World world;
+    std::mt19937 rng(5);
+    world.mem.resize(64 + texture_words(5, 5, true));
+    for (uint16_t& w : world.mem) {
+        w = uint16_t(rng());
+        w = uint16_t((w & 0x0FFF) | (w & 0x0F00) << 4);
+    }
+    long cases = 0;
+    std::set<int> seen;
+    for (int n = 0; n < 60000; n++) {
+        int own = n % 3 ? int(rng() % 256) : 255;
+        Record r{};
+        r.shade[18] = uint32_t(rng() % 90) | 1u << 16 | uint32_t(rng() % 4 != 0) << 17 | uint32_t(rng() % 4 != 0) << 18 | uint32_t(rng() % 2) << 19 | 1u << 22 | uint32_t(TEX_4444) << 27;
+        r.shade[19] = 64 | 5u << 24 | 5u << 28;
+        r.shade[20] = uint32_t(BLEND_ALPHA) | uint32_t(own) << 8;
+        uint32_t value[Record::PLANES] = {uint32_t(own) << 16, uint32_t(rng() % 256) << 16, uint32_t(rng() % 256) << 16, uint32_t(rng()) >> 5, uint32_t(rng()) >> 5, 1u << 31};
+        Rgba c = shade_colour(r, value, 1000, true, world);
+        CHECK(c.a == c.r && c.a >= 0 && c.a <= 255, "alpha %d, red %d, material %08x, own %d", c.a, c.r, r.shade[18], own);
+        seen.insert(c.a);
+        // Read as 565 there is no alpha: the material's own. Without a texture too.
+        r.shade[18] &= ~(3u << 27);
+        CHECK(shade_colour(r, value, 1000, true, world).a == own, "565: the material's alpha %d", own);
+        r.shade[18] &= ~(1u << 16);
+        CHECK(shade_colour(r, value, 1000, true, world).a == own, "no texture: the material's alpha %d", own);
+        cases++;
+    }
+    CHECK(seen.size() > 200, "only %zu different alphas", seen.size());
+
+    // 3. MIP levels: a colour weighs as much as its texel is there. Three transparent green texels and a red one make red
+    //    of a quarter (4444), or nothing (1555), whose colour is still the red one's.
+    for (int format : {TEX_1555, TEX_4444}) {
+        World w;
+        Texture t = add_texture(w, 1, 1, true, format == TEX_1555 ? +[](int u, int v) { return uint16_t(u + v ? 0x03E0 : 0xFC00); }
+                                                                  : +[](int u, int v) { return uint16_t(u + v ? 0x00F0 : 0xFF00); }, format);
+        CHECK(t.format == format && w.mem[t.base + 4] == (format == TEX_1555 ? 0x7C00 : 0x4F00), "format %d: the smaller level is %04x", format, w.mem[t.base + 4]);
+    }
+
+    // 4. "sprites", with something left out.
+    World scene;
+    SourceLog log;
+    log_sources(&log);
+    auto pb = find_scene("sprites")->make(1, scene);
+    log_sources(nullptr);
+    IndexedFrame f = build_indexed(pb, log);
+    CHECK(f.fits(), "sprites does not fit a frame: %zu materials", f.materials.size());
+    Frame image = render_indexed(f, scene);
+    CHECK(image == render_indexed(IndexedFrame::unpack(f.pack()), scene), "sprites, packed and unpacked");
+    auto differ = [&](auto&& change) {
+        IndexedFrame g = f;
+        for (IndexedMaterial& m : g.materials) change(m);
+        Frame other = render_indexed(g, scene);
+        long n = 0;
+        for (size_t i = 0; i < image.size(); i++) n += image[i] != other[i];
+        return n;
+    };
+    for (int format = 0; format < 3; format++)
+        CHECK(differ([&](IndexedMaterial& m) { if (m.texture && m.tex_format == format) m.tex_format = (format + 1) % 3; }) > 5000, "format %d changes little", format);
+    CHECK(differ([](IndexedMaterial& m) { if (m.texture && m.alpha) m.alpha = 255; }) > 5000, "the material's alpha beside the texel's changes little");
+    IndexedFrame bad = f;
+    bad.materials[0].tex_format = 3;
+    CHECK(!bad.fits(), "format 3 fits");
+    std::printf("texture alpha: 3 x 65536 words, %ld pixels of which the alpha is the red; sprites: %zu materials\n", cases, f.materials.size());
+}
+
 }  // namespace
 
 int run_tests(const std::string& golden) {
@@ -865,6 +951,7 @@ int run_tests(const std::string& golden) {
     test_indexed();
     test_modes();
     test_glass();
+    test_texture_alpha();
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

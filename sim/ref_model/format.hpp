@@ -83,10 +83,12 @@
 //          [22] the texture has MIP levels
 //          [24:23], [26:25] beyond the texture's sides, across and down
 //               (0 it repeats, 1 its edge goes on, 2 it is mirrored)
+//          [28:27] what a texel's word is: 0 RGB565, 1 ARGB1555, 2 ARGB4444
 //   19     [23:0] the texture's address  [27:24], [31:28] logarithms of its
 //          width and height
 //   20     for a triangle in a translucent list: [1:0] how it goes over what is there
-//          (0 in its place, 1 added, 2 blended by the alpha, 3 multiplied), [15:8] the alpha
+//          (0 in its place, 1 added, 2 blended by the alpha, 3 multiplied), [15:8] the alpha,
+//          which the texel's is multiplied by
 //   21-31  0
 //
 // Pass 2B reads fields 0 to 20.
@@ -111,6 +113,8 @@ inline constexpr uint16_t DEPTH_FAR = 0xFFFF;
 inline constexpr int DEPTH_LESS = 0, DEPTH_ALWAYS = 1, DEPTH_LEQUAL = 2, DEPTH_EQUAL = 3;
 // What is seen beyond a texture's sides.
 inline constexpr int WRAP_REPEAT = 0, WRAP_CLAMP = 1, WRAP_MIRROR = 2;
+// What a texel's 16 bits are.
+inline constexpr int TEX_565 = 0, TEX_1555 = 1, TEX_4444 = 2;
 
 // How a translucent triangle's pixel goes over the colour that is there (pixel.hpp, over()).
 inline constexpr int BLEND_REPLACE = 0, BLEND_ADD = 1, BLEND_ALPHA = 2, BLEND_MULTIPLY = 3;
@@ -171,6 +175,7 @@ struct Record {
     bool tex_levels() const { return shade[18] >> 22 & 1; }
     int wrap_u() const { return shade[18] >> 23 & 3; }
     int wrap_v() const { return shade[18] >> 25 & 3; }
+    int tex_format() const { return shade[18] >> 27 & 3; }
     uint32_t tex_base() const { return shade[19] & 0xFFFFFF; }
     int tex_nu() const { return shade[19] >> 24 & 15; }
     int tex_nv() const { return shade[19] >> 28 & 15; }

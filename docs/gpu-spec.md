@@ -2,7 +2,8 @@
 
 Revision of 2026-12-21, describing the hardware with the material modes
 (`hist/2026-12-21-material-modes.md`), and translucent triangles (`hist/2026-12-21-translucent-triangles.md`), as run on
-the board that day.
+the board that day. Textures with alpha (`hist/2026-12-21-texture-alpha.md`) are built but have not run
+on the board.
 
 This document specifies the GPU as a programmer or a hardware engineer needs it: numeric
 formats, limits, the order of operations on a pixel, every piece of state and what it
@@ -11,7 +12,7 @@ selects. It is also the checklist of the project: each numbered item carries a s
 | Status | Meaning |
 | --- | --- |
 | `OK` | Implemented. Bit-exact against the reference model in simulation, and run on the board |
-| `PLAN` | Not implemented; decided, with a plan document named |
+| `PLAN` | Decided, with a document named; not implemented, or, where the item says so, in simulation only |
 | `?` | Open. A missing part, a gap or a finding of this revision's author: something a GPU of this class would be expected to have, or a question the design has not answered. Not decided |
 | `NO` | Not supported, by decision or as a consequence of the architecture |
 | `NO?` | Proposed as not supported; not yet confirmed |
@@ -67,8 +68,8 @@ coverage -> depth test -> [visible triangle per pixel] -> colour and S,T,Q plane
 | LIM-16 | Sub-pixel bits | 4 | `OK` |
 | LIM-17 | Depth bits | 16 | `OK` |
 | LIM-18 | Texture cache | 512 blocks of 64 texels | `OK` |
-| LIM-19 | System clock | 83.33 MHz; 8 of 8 placements meet it (88 to 94 MHz) | `OK` |
-| LIM-20 | 100 MHz | worst placement is 88 MHz | `?` |
+| LIM-19 | System clock | 83.33 MHz; 8 of 8 placements meet it (87 to 94 MHz) | `OK` |
+| LIM-20 | 100 MHz | worst placement is 87 MHz | `?` |
 
 Exceeding a limit: the host tool refuses to build the frame. The device clamps the counts
 in the header to the limits and skips list entries that name a triangle beyond the count
@@ -117,7 +118,7 @@ A frame is one block of 16-bit words at `FRAME_BASE`:
 | FRM-4 | Tile lists built by the host, by the triangles' edges | `OK` |
 | FRM-5 | Tile lists built by the device | `NO?` |
 | FRM-6 | Draw order: a tile's list order. Observable only with depth test or depth write off | `OK` |
-| FRM-7 | Reserved bits: 3 in the mode word, 12 in the sampler word, 6 in the blend word, a material's last word, 4 in a triangle's third word, 3 in an entry. The device ignores them; the host writes zeros | `OK` |
+| FRM-7 | Reserved bits: 3 in the mode word, 10 in the sampler word, 6 in the blend word, a material's last word, 4 in a triangle's third word, 3 in an entry. The device ignores them; the host writes zeros | `OK` |
 | FRM-8 | Frame format version field in the frame | `NO`: the device names the format it reads in a register (CTL-10), and scene files carry a version of their own |
 | FRM-9 | A tile's list has its opaque entries first, then its translucent ones in the order they are drawn. An opaque entry behind a translucent one is skipped and counted in `PASSED` | `OK`; the skipping in simulation only |
 
@@ -145,7 +146,7 @@ A frame is one block of 16-bit words at `FRAME_BASE`:
 ## 6. Material state
 
 A material is the only per-triangle state: 8 words. Word 0 is the mode word, word 1 the LOD
-word (MAT-1), words 2 and 3 the texture (MAT-2), word 4 the sampler word (TEX-16), word 5 the
+word (MAT-1), words 2 and 3 the texture (MAT-2), word 4 the sampler word (TEX-16, TEX-2), word 5 the
 depth bias (RAS-13), words 6 and 7 are reserved (zero). Mode word:
 
 | Bit | Name | Selects | Status |
@@ -185,7 +186,7 @@ depth bias (RAS-13), words 6 and 7 are reserved (zero). Mode word:
 | DEP-7 | Depth of a pixel won without depth write | later triangles test against the old depth; fog uses the visible pixel's own depth (both are kept) | `OK` |
 | DEP-8 | Depth buffer persistent across frames, or readable | does not exist outside the tile | `NO` |
 | DEP-9 | Stencil | none | `NO?` |
-| DEP-10 | Alpha test | none (no alpha in textures, OUT-4) | `?` |
+| DEP-10 | Alpha test | none; section 14, A | `?` |
 | DEP-11 | Early rejection of hidden work | shading is deferred: once a pixel for opaque triangles; translucent ones are tested before they are shaded | `OK` |
 | DEP-12 | Block rejection in the visibility pass (8 x 8, by edges and by depth) | `step5-walk.md`; a block's depth is lowered only by a triangle that covers it | `OK` |
 
@@ -208,7 +209,8 @@ depth bias (RAS-13), words 6 and 7 are reserved (zero). Mode word:
 | ID | Item | Specification | Status |
 | --- | --- | --- | --- |
 | TEX-1 | Internal format | RGB565 | `OK` |
-| TEX-2 | Formats with alpha (ARGB1555, ARGB4444) | none | `?` |
+| TEX-2 | Formats with alpha | sampler word [5:4]: 0 RGB565, 1 ARGB1555 (alpha [15], red [14:10], green [9:5], blue [4:0]), 2 ARGB4444 (alpha [15:12], red [11:8], green [7:4], blue [3:0]), 3 not to be used. Each channel is widened to 8 bits by repeating its upper bits (1555's alpha: 0 or 255; RGB565: alpha 255) before any filter; the alpha goes through the bilinear and the MIP filter as the colours do | `PLAN`: in the model and in simulation, not yet run on the board (`hist/2026-12-21-texture-alpha.md`) |
+| TEX-26 | Colours of transparent texels | the filter does not weight a texel's colour by its alpha: at an outline the colours of transparent texels show, so the host gives those a sensible colour | `PLAN`: as TEX-2 |
 | TEX-3 | Paletted 8-bit | none | `?` |
 | TEX-4 | Compressed formats | none | `NO?` |
 | TEX-5 | Storage | Morton order; MIP levels follow level 0 down to 1 x 1 | `OK` |
@@ -241,7 +243,8 @@ depth bias (RAS-13), words 6 and 7 are reserved (zero). Mode word:
 | OUT-2 | Fog by w or a vertex coordinate; linear / exponential modes | the table holds any curve over z | `NO?` |
 | OUT-3 | Translucent triangles | by the entry's bit 15. In each tile all opaque triangles are drawn, then the translucent ones. These are tested against the depths the opaque ones left, with every depth function and bias; they write depth unless the material says otherwise, as opaque ones do | `OK` (`hist/2026-12-21-translucent-triangles.md`) |
 | OUT-4 | Alpha as a constant of the material | blend word [15:8] | `OK` |
-| OUT-16 | Alpha at the vertex, in the texel | none | `?` (texel: TEX-2) |
+| OUT-16 | Alpha in the texel | the alpha that OUT-5 uses is texel alpha x (material's alpha + 1) >> 8: either one if the other is 255. Without a texture the material's. Functions 1 and 2 use it, 0 and 3 do not; opaque triangles do not. A texel of alpha 0 changes no colour with these, but the triangle still writes depth there unless its material says otherwise | `PLAN`: as TEX-2 |
+| OUT-18 | Alpha at the vertex | none | `?` |
 | OUT-5 | Blend functions | blend word [1:0], for translucent entries only. With w = alpha + (alpha >> 7), per channel: 0 replace: s; 1 add: min(255, d + (s w >> 8)) (SRC_ALPHA / ONE; with alpha 255 ONE / ONE); 2 blend: d + ((s - d) w >> 8), rounded down (SRC_ALPHA / ONE_MINUS_SRC_ALPHA); 3 multiply: d (s + 1) >> 8 (DST_COLOR / ZERO) | `OK` |
 | OUT-6 | Order of blended fragments | the order of the tile's list: the host's. The device does not sort | `OK` |
 | OUT-15 | Precision while blending | 8 bits a channel in the tile. A pixel is dithered once, when the tile is written out, if the triangle that wrote it last asks for it | `OK` |
@@ -285,7 +288,7 @@ Registers at `0x0400` (32 bits):
 | CTL-7 | Floor: 4.6 ms a frame for the framebuffer write | `OK` |
 | CTL-8 | Interrupts | `NO?` |
 | CTL-9 | Reading a register that does not exist returns 0 | `OK` |
-| CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words; 2: translucent triangles are drawn). A device without it reads as 0 | `OK` |
+| CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words; 2: translucent triangles are drawn; 3, in simulation: textures with alpha). A device without it reads as 0 | `OK` |
 
 ## 12. Host interface
 
@@ -318,9 +321,7 @@ Registers at `0x0400` (32 bits):
 Every `?` above, grouped by what would close it. This list is the input for the next
 planning round; nothing in it is decided.
 
-**A. The rest of alpha.** TEX-2 (texels with alpha), OUT-16, DEP-10 (alpha test). Blending
-itself is there (OUT-3 to OUT-6). Texel alpha needs a format bit, an alpha channel through
-the filter, and takes the place of the constant, or multiplies it, in front of the blender.
+**A. The rest of alpha.** DEP-10 (alpha test), OUT-18 (alpha at the vertex: a seventh plane).
 The alpha test does not fit deferred shading as it is: which pixel is visible would depend
 on a texel. Drawn as translucent triangles, texels of alpha 0 change nothing, except that
 they write depth.
@@ -336,7 +337,7 @@ the model:
 | TEX-9, TEX-14 filter and LOD controls | pixel pipeline | 1 to 2 |
 
 The material has room for these and for group A since it is 8 words: 3 bits in the mode
-word, 12 in the sampler word, 6 in the blend word, 1 word not used (FRM-7).
+word, 10 in the sampler word, 6 in the blend word, 1 word not used (FRM-7).
 
 Left out of the depth bias: a part that goes with the triangle's slope (OpenGL's `factor`).
 It would sit in a reserved word; it needs a cap for triangles thinner than a pixel.

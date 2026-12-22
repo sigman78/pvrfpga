@@ -111,7 +111,7 @@ module tile_render #(
     output logic [15:0]   fl_req_wdata
 );
     localparam int unsigned BLOCK = 6;
-    localparam logic [15:0] FRAME_FORMAT = 16'd2;
+    localparam logic [15:0] FRAME_FORMAT = 16'd3;
 
     // ---- registers ------------------------------------------------------------------
     logic [12:0]   triangles;
@@ -241,7 +241,7 @@ module tile_render #(
     logic [95:0]        att_q;
     logic [7:0]         mat_raddr, look_raddr;
     logic [20:0]        mat_q;
-    logic [77:0]        look_q;
+    logic [79:0]        look_q;
     // Pass 2B's own copies of the triangles and of a vertex's place.
     logic [11:0]        sh_tri_raddr, sh_vtx_raddr;
     logic [43:0]        sh_tri_q;
@@ -324,6 +324,7 @@ module tile_render #(
     logic [15:0]        px_lod;
     logic               px_texture, px_filter, px_mip, px_trilinear, px_fog, px_dither, px_tex_levels;
     logic [3:0]         px_wrap;
+    logic [1:0]         px_tex_format;
     logic [AW-1:0]      px_tex_base;
     logic [3:0]         px_tex_nu, px_tex_nv;
 
@@ -340,13 +341,12 @@ module tile_render #(
         .tri_raddr(sh_tri_raddr), .tri_q(sh_tri_q), .vtx_raddr(sh_vtx_raddr), .pos_q(sh_pos_q), .att_q, .look_raddr, .look_q,
         .px_valid, .px_ready, .px_id, .px_over, .px_blend, .px_alpha, .px_depth, .px_rgb, .px_s, .px_t, .px_q, .px_lod,
         .px_texture, .px_filter, .px_mip, .px_trilinear, .px_fog, .px_dither, .px_tex_base, .px_tex_nu, .px_tex_nv,
-        .px_tex_levels, .px_wrap
+        .px_tex_levels, .px_wrap, .px_tex_format
     );
 
     // What the blender needs of a pixel goes through the pipeline as its number.
     typedef struct packed {
         logic       dither;
-        logic [7:0] alpha;
         logic [1:0] blend;
         logic       over;
         logic [9:0] id;
@@ -355,6 +355,7 @@ module tile_render #(
     logic                     out_valid;
     number_t                  out_id;
     logic [23:0]              out_rgb;
+    logic [7:0]               out_alpha;
     logic                     blend_room, pipe_ready;
     assign px_ready = pipe_ready && blend_room;
     logic                     lk_valid, lk_hit, lk_miss, cache_busy;
@@ -371,9 +372,10 @@ module tile_render #(
         .fog_value    (fog_value),
         .in_valid     (px_valid && blend_room),
         .in_ready     (pipe_ready),
-        .in_id        ({px_dither, px_alpha, px_blend, px_over, px_id}),
+        .in_id        ({px_dither, px_blend, px_over, px_id}),
         .in_depth     (px_depth),
         .in_rgb       (px_rgb),
+        .in_alpha     (px_alpha),
         .in_s         (px_s),
         .in_t         (px_t),
         .in_q         (px_q),
@@ -389,8 +391,9 @@ module tile_render #(
         .in_tex_nu    (px_tex_nu),
         .in_tex_nv    (px_tex_nv),
         .in_tex_levels(px_tex_levels),
-        .in_wrap    (px_wrap),
-        .out_valid, .out_id, .out_rgb,
+        .in_wrap      (px_wrap),
+        .in_tex_format(px_tex_format),
+        .out_valid, .out_id, .out_rgb, .out_alpha,
         /* verilator lint_off PINCONNECTEMPTY */
         .busy         (),                   // the blender counts its pixels too
         /* verilator lint_on PINCONNECTEMPTY */
@@ -460,7 +463,7 @@ module tile_render #(
         .in_id    (out_id.id),
         .in_over  (out_id.over),
         .in_blend (out_id.blend),
-        .in_alpha (out_id.alpha),
+        .in_alpha (out_alpha),
         .in_dither(out_id.dither),
         .in_rgb   (out_rgb),
         .half     (fill_half),
