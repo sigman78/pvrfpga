@@ -23,6 +23,8 @@ ECP5_CELLS := $(TOOLS)/oss-cad-suite/share/yosys/ecp5/cells_bb.v
 
 # ULX3S 85F: LFE5U-85F-6BG381C
 NEXTPNR_DEVICE := --85k --package CABGA381 --speed 6
+# Where the block RAMs of the frame's memories go (the file says why).
+FLOORPLAN ?= scripts/ram_floorplan.py
 
 # Baud rate of the USB serial link: 3 Mbaud is the most the board's USB chip does. To try
 # another: make -B bit UART_BAUD=1000000, and --baud 1000000 for the programs in sw/host.
@@ -40,8 +42,9 @@ SDRAM_READ_DELAY ?= 6
 # reaches varies by several percent with the seed of that randomness. If a
 # build misses the clock frequency by a little, another seed may well meet it:
 #   make bit SEED=1
-# (5: with the passes overlapped, the one of the first eight that meets 83.33 MHz, with 84.92.)
-SEED ?= 5
+# (With the block RAMs placed by scripts/ram_floorplan.py all of the first eight meet 83.33 MHz,
+# 88.1 to 94.1; 7 is the best of them.)
+SEED ?= 7
 
 # How many lint runs, test files and formal jobs to run side by side.
 JOBS ?= $(shell nproc)
@@ -210,17 +213,17 @@ $(BUILD)/$(TOP).json: $(BOARD_RTL) $(RTL)
 #   make seeds            make seeds SEEDS="1 2 3"
 SEEDS ?= 1 2 3 4 5 6 7 8
 
-seeds: $(BUILD)/$(TOP).json $(LPF)
+seeds: $(BUILD)/$(TOP).json $(LPF) $(FLOORPLAN)
 	@mkdir -p $(BUILD)/seeds
 	@for n in $(SEEDS); do \
-	    nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $$n \
+	    nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $$n --pre-place $(FLOORPLAN) \
 	        --textcfg $(BUILD)/seeds/$$n.config --report $(BUILD)/seeds/$$n.json --detailed-timing-report \
 	        -q -l $(BUILD)/seeds/$$n.log > /dev/null 2>&1 & \
 	done; wait
 	@python scripts/seed_table.py $(patsubst %,$(BUILD)/seeds/%.log,$(SEEDS))
 
-$(BUILD)/$(TOP).config: $(BUILD)/$(TOP).json $(LPF)
-	nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $(SEED) \
+$(BUILD)/$(TOP).config: $(BUILD)/$(TOP).json $(LPF) $(FLOORPLAN)
+	nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $(SEED) --pre-place $(FLOORPLAN) \
 	    --textcfg $@ --report $(BUILD)/$(TOP).report.json -q -l $(BUILD)/nextpnr.log
 	@grep -E "TRELLIS_(FF|COMB|IO):|DP16KD:|MULT18X18D:|EHXPLLL:" $(BUILD)/nextpnr.log | tail -n 6
 	@grep -E "Max frequency" $(BUILD)/nextpnr.log | tail -n 4

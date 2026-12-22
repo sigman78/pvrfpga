@@ -113,6 +113,9 @@ With the display on, the floor is 485,000 clocks: the flush shares the memory wi
 
 ## Not done
 
+(The timing margin was fixed the same day by placing the block RAMs:
+`2026-12-21-block-rams-placed.md`.)
+
 - Timing has no margin (above). The vgafpga session has written down what worked there for
   memories of many block RAMs (`../vgafpga/docs/timing-notes.md`: the choice among RAMs
   before the first register, and the RAMs of a memory placed next to each other); not

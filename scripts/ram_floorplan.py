@@ -1,0 +1,64 @@
+# A hook for nextpnr (--pre-place): where the block RAMs of the frame's
+# memories go.
+#
+# The frame's copy in block RAM (rtl/tile/tile_load.sv) is wide memories of
+# 4,096 words: the attributes are 22 block RAMs, positions and triangles 8 to
+# 10 each, twice. Each RAM holds some bits of the word, its output is 6.2 ns
+# after the clock, and one register follows it; so that register has to be
+# near its RAM. Left alone, the placer put these RAMs where sites were left
+# (the attributes in the two lowest rows at the left, the logic that reads
+# them 50 tiles away), and one seed of eight met the clock.
+#
+# The ECP5-85 has four rows of 52 RAM sites, at y = 22, 46, 70 and 82, and its
+# multipliers in rows between them. PLAN gives a row the memories that stand
+# in it, side by side from the right, each memory's RAMs in the order of their
+# bits; KEEP_FREE sites at the right end of the row are left out. Every RAM
+# not named is left to the placer.
+#
+# The RAMs are found by their names in the design. If a memory named here has
+# none, the run is stopped: the names have changed, and a placement without
+# this is known not to meet the clock.
+import os
+import re
+import sys
+
+KEEP_FREE = 6
+PLAN = {
+    # Pass 2A's side: the two sets of depth and tag memories, and what its set-up reads.
+    0: [r"u_hsr\.g_set\[(\d+)\]\.g_bank\[(\d+)\]\.u_ram\.mem\.0\.(\d+)$", r"u_load\.u_tri\.mem\.0\.(\d+)$",
+        r"u_load\.u_pos\.mem\.0\.(\d+)$"],
+    # Pass 2B's side: what the shading's set-up reads.
+    1: [r"u_load\.u_tri2\.mem\.0\.(\d+)$", r"u_load\.u_att\.mem\.0\.(\d+)$", r"u_load\.u_pos2\.mem\.0\.(\d+)$"],
+}
+
+rows = {}
+for bel in ctx.getBels():
+    if ctx.getBelType(bel) == "DP16KD":
+        loc = ctx.getBelLocation(bel)
+        rows.setdefault(loc.y, []).append((loc.x, bel))
+ys = sorted(rows)
+for y in ys:
+    rows[y] = [bel for _x, bel in sorted(rows[y], reverse=True)]    # from the right
+
+rams = [(name, cell) for name, cell in ctx.cells if cell.type == "DP16KD"]
+placed, missing = 0, []
+for row, patterns in PLAN.items():
+    at = KEEP_FREE
+    for pattern in patterns:
+        found = []
+        for name, cell in rams:
+            m = re.search(pattern, name)
+            if m:
+                found.append((tuple(int(g) for g in m.groups()), cell))
+        if not found:
+            missing.append(pattern)
+        for _number, cell in sorted(found, key=lambda e: e[0]):
+            cell.setAttr("BEL", rows[ys[row]][at])
+            at += 1
+            placed += 1
+print(f"ram_floorplan: {placed} block RAMs given their sites")
+if missing:
+    print("ram_floorplan: no block RAMs found by name for " + ", ".join(missing), file=sys.stderr)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(1)

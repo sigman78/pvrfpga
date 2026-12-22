@@ -99,6 +99,7 @@ compute.**
 | 15 | Vertex attributes left in the SDRAM behind a cache keyed by vertex number, lines of 8 vertices (48 words, one run), the PC ordering vertices by tile (user) | attributes cost about 3 block RAMs instead of 22 and no longer bound the vertex count; they drop out of the copy at the frame's start (half of it); only visible triangles' vertices are ever read. Unlike the record cache (5) this one should hit: a vertex is shared by about six triangles | SDRAM slots for the misses (guess: 50,000 to 100,000 a frame against 250,000 uncached), stalls in shading set-up unless fetched ahead, a cache like `rast_cache`. At 4,095 block RAM is not short, so it is not needed there; it is the way to a higher cap: at 10,000, positions, triangles and lists are about 74 block RAMs | proposed; the model is to count distinct vertices a tile and the hit rate before anything is built |
 | 16 | Geometry set-up faster than a triangle every 46 clocks: a unit that takes a new triangle every few clocks, or two units, or the edges and plane kept for a triangle that is in the next tile too | Pass 2A no longer waits for set-up where triangles are small: about 320,000 clocks a frame in `mesh` (7,026 entries), over a quarter of it | multipliers no longer shared between the unit's steps (87 of 156 are in use with everything else), or a small memory of set-up triangles keyed by number | seen 2026-12-21 when step 2 ran; its share in the other scenes not measured |
 | 17 | Shading set-up that takes a new triangle before the one before is done. The unit is one triangle at a time, 44 clocks without a texture and 70 with the MIP word. Cheapest first: the MIP word's 23 clocks overlapped with the next triangle's start; then the read and the wait for the reciprocal (28 clocks) overlapped as well | pixels wait for a set-up for 67,000 clocks a frame in `town` (6%), 183,000 in `mesh` (20%), 317,000 in `fine` (33%): measured by the bench | the stages are there already (six planes go through one line); what a triangle holds for its whole set-up (vertices, differences, material) must be kept once per stage group | seen 2026-12-21 when step 3 ran; not worth it for `town`, where the texture cache and the pixels themselves are Pass 2B's time |
+| 18 | Depth test per 8x8 block (hierarchical Z; the user's, 2026-12-21): each of a tile's 16 blocks keeps the farthest depth still visible in it; a triangle whose nearest depth in the block is not nearer is not walked there. Shares the block step of 10 (edges at the block's corners; the depth plane at the same corners) | only Pass 2A's quads, and only those of hidden triangles: `large` visits each quad of the screen 21.9 times and `random` 11.3 (empty quads included; about 6 triangles deep at a pixel in `large`, estimate), `town` 3.3 and is not limited by Pass 2A. Estimate, not counted: most of `large`'s hidden quads if nearer triangles come first | 16 depths a set, a block step in the walk; the farthest depth is cheap to keep only when one triangle covers a whole block (then it is that triangle's farthest corner), exact needs a mask of 64 bits a block. Triangles without depth test are never rejected, those without depth write never lower it. Gains most if the PC gives a tile's opaque triangles nearest first | proposed with 10 as step 5; to be counted in the model first |
 
 With 6, 7, 8 and 9 the SDRAM would carry about 1.1 million slots a frame (700,000
 framebuffer traffic, 90,000 for one sequential vertex stream, 300,000 shading): 60 frames a
@@ -181,7 +182,8 @@ Replaces "Proposed order" below while the cap of 4,095 triangles (12-bit tags, `
    (`hist/2026-12-21-shading-set-up-on-the-board.md`).
 4. Pass 2A and 2B overlapped (4).
    Done 2026-12-21 (`hist/2026-12-21-passes-overlapped.md`).
-5. Then the walk (10): with the SDRAM out of Pass 2A, quads are what is left of its time.
+5. Then the walk (10, 18): with the SDRAM out of Pass 2A, quads are what is left of its
+   time. Planned in `step5-walk.md`.
 
 Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a second memory
 (14), a second tile core (11). The fast link itself is still a premise without a design.
@@ -340,3 +342,18 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
 - 2026-12-21: User asked for a fill by the hardware as the sibling has one. Here it is a
   frame without triangles (305 words, `BACKGROUND` the colour): 4.6 ms, no unit of its own.
   `hostlink.py` uses it for its marker colour and for `fb fill`.
+- 2026-12-21: The timing margin is back, by placement alone: `scripts/ram_floorplan.py`
+  gives the frame memories' 76 block RAMs sites in the two upper RAM rows (the placer had
+  left the attributes 50 tiles from the logic that reads them). 8 of 8 seeds meet 83.33
+  MHz, 88.1 to 94.1, where 1 of 8 did (`hist/2026-12-21-block-rams-placed.md`). So a
+  wide memory in block RAM costs sites, not the clock, as long as its RAMs are placed:
+  that holds for the ideas above that add such memories.
+- 2026-12-21: User: a depth test per 8x8 block against overdraw (18). It belongs in step 5
+  beside the block rejection of 10: same block step, a second test. It can only save quads
+  of Pass 2A, so it is for `large` and `random`; shading is already once a pixel. To count
+  in the model before RTL: quads today, with 10 alone, with 18 kept by whole-block cover,
+  with 18 exact, and each with the tile's triangles given nearest first.
+- 2026-12-21: Step 5 has a planning document, `step5-walk.md` (the user asked for one):
+  blocks of 8 x 8 rejected by the edges (10) and by depth (18), six variants to count in
+  the model before RTL, and three decisions left to the user: nearest-first order from the
+  PC, the cheap or the exact form of a block's depth, and whether `large` at 60 is a goal.
