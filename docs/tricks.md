@@ -123,6 +123,9 @@ stayed the same to the clock after a repair for perspective only, and did not (`
 - **A region whose side has no site on it.** nextpnr's refinement can push a cell out of its region and then looks for a new site at the region's nearest point for ever: 3 of 57 placements hung.
   Sides on rows and columns that have a site for the cell cannot (`scripts/ram_floorplan.py`). Found by reading the placer's source, in minutes, after two rounds of calling it bad luck.
 - **A checker that follows what it checks.** The bench replayed the blocks the hardware asked for, so asking for too many was right by definition. It now also adds up what each pixel should ask for, from the model.
+- **Giving away free sites on a floorplan.** Ten RAMs put into a row's free end pushed out what the placer had there, and it moved memories that have no fixed place to the other end of the chip,
+  80 columns from their logic: 4 of 16 seeds failed, in paths the change had not touched. After a RAM is added, look where those without a fixed place went.
+- **A region that nobody looked at again.** The shading set-up's multipliers were held in two rows, and their logic stood two rows higher. The slow paths' coordinates showed it at once; seeds never would have.
 - **Committing a timing change before its placements are read** (af7f763). And place exactly the source that is committed.
 - **Both textures at one visit**, for the clocks: with one lookup a clock it is only 1 to 3% faster than a second pass over the triangles, since the lookups are the work
   (`multitexture.md`). Look for what the bottleneck does, not for how often the pipeline is entered.

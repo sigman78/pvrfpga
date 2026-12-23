@@ -70,6 +70,7 @@ std::vector<Record> scene_mesh(unsigned seed, World&) { return mesh_over(seed, 4
 // at almost every step.
 std::vector<Record> scene_fine(unsigned seed, World&) { return mesh_over(seed, 245, 165, 150, 150, 0.6, 0.6); }
 uint16_t brick_texel(int x, int y);
+uint16_t floor_texel(int u, int v);
 
 // 48 squares of one texture that overlap their neighbours, each with a material of its own: the MIP level's
 // bias goes up from square to square, every second one is in fog, every third is drawn without depth test
@@ -462,6 +463,75 @@ void rectangle(std::vector<Record>& pb, double x, double y, double w, double h, 
     auto at = [&](double cx, double cy) { return Vertex{x + cx * w, y + cy * h, z, r, g, b, u * cx, v * cy}; };
     submit(pb, at(0, 0), at(1, 0), at(1, 1), translucent, m);
     submit(pb, at(0, 0), at(1, 1), at(0, 1), translucent, m);
+}
+
+// Two textures at each pixel. Squares side by side in perspective, each with a pair of its own: the six functions, the first
+// texture with every filter or none at all, the second with every filter, format and wrap mode, by the first pair of coordinates (with each
+// factor) or the second. From seed 5 on some are in fog, and small triangles are strewn over the lower half, most of them translucent, with one texture, two or
+// none, so that all kinds of pixels follow each other closely. (Without those, the image is that of two passes: test.cpp.)
+std::vector<Record> scene_pairs(unsigned seed, World& world) {
+    Rng rng(seed);
+    world.fog_colour = rgb565(130, 150, 180);
+    for (int i = 0; i < 64; i++) world.fog[size_t(i)] = uint8_t(std::min(255, i * 5));
+    const Texture brick = add_texture(world, 6, 6, true, brick_texel), flat = add_texture(world, 5, 5, false, floor_texel);
+    const Texture light = add_texture(world, 4, 4, false, [](int u, int v) {
+        int d = (2 * u - 15) * (2 * u - 15) + (2 * v - 11) * (2 * v - 11), c = std::max(20, 255 - d * 2 / 3);
+        return rgb565(c, c * 15 / 16, c * 3 / 4);
+    });
+    const Texture grain = add_texture(world, 5, 3, true, [](int u, int v) { return rgb565(90 + 7 * (u * 5 % 11), 120 + 9 * (v * 3 % 7), 100 + 5 * ((u ^ v) % 16)); });
+    const Texture hard = bush_texture(world, TEX_1555), soft = bush_texture(world, TEX_4444);
+    const Texture firsts[4] = {brick, flat, soft, hard}, seconds[5] = {light, grain, hard, soft, brick};
+    auto filters = [](Material& m, int how) {      // 0 nearest, 1 bilinear, 2 bilinear from the nearest level, 3 trilinear, 4 trilinear at a fixed level
+        m.texture = true, m.filter = how > 0, m.mip = how == 2 || how == 3, m.trilinear = how >= 3;
+        if (how == 4) m.level = 1;
+    };
+    auto pair = [&](int n) {
+        Material m;
+        filters(m, n / 6 % 5);
+        m.tex = firsts[rng() % 4], m.texture = n % 9 != 8;
+        m.wrap_u = int(rng() % 3), m.wrap_v = int(rng() % 3);
+        Material two;
+        filters(two, int(rng() % 5));
+        two.tex = seconds[n % 5];
+        two.wrap_u = int(rng() % 3), two.wrap_v = int(rng() % 3);
+        two.blend = n % 6, two.alpha = 80 + int(rng() % 176);
+        two.pair = int(rng() % 2), two.scale = int(rng() % 4);
+        two.mip_bias = int(rng() % 3) - 1;
+        m.dither = rng() % 4 != 0;
+        m.second = std::make_shared<Material>(two);
+        return m;
+    };
+    std::vector<Record> pb;
+    for (int n = 0; n < 72; n++) {
+        Material m = pair(n);
+        m.fog = seed >= 5 && n % 3 == 0;
+        double x = 3 + 71 * (n % 9), y = 3 + 59.5 * (n / 9), w = 67, h = 55, far = 1 + 0.4 * (n % 7), side = 20 + 12 * (rng() % 5);
+        auto at = [&](double cx, double cy, double z, double away) {
+            Vertex v{x + cx * w, y + cy * h, z, 160 + 90 * cx, 250 - 60 * cy, 200, side * cx - 8, side * cy - 8, away};
+            v.u2 = 40 * cy - 4, v.v2 = 30 * cx + 10 * cy;
+            return v;
+        };
+        Vertex a = at(0, 0, 0.7, far), b = at(1, 0.1, 0.5, 1 + far / 2), c = at(0.95, 1, 0.3, 1), d = at(0, 0.9, 0.4, 1.2);
+        submit(pb, a, b, c, false, m), submit(pb, a, c, d, false, m);
+    }
+    if (seed < 5) return pb;
+    std::vector<Material> looks;
+    for (int n = 0; n < 60; n++) {
+        Material m = pair(n);
+        if (n % 4 == 3) m.second = nullptr;
+        m.fog = rng() % 3 == 0, m.depth_write = rng() % 3 == 0;
+        m.blend = int(rng() % 6), m.alpha = 60 + int(rng() % 196), m.alpha_ref = n % 5 == 4 ? 100 : 0;
+        looks.push_back(m);
+    }
+    for (int n = 0; n < 400; n++) {
+        double x = uniform(rng, 0, SCREEN_W), y = uniform(rng, 250, SCREEN_H), big = uniform(rng, 2, 36), z = uniform(rng, 0.1, 0.6);
+        double r = rng() % 256, g = rng() % 256, b = rng() % 256, s = uniform(rng, 0.2, 2), u = uniform(rng, -20, 20), v = uniform(rng, -20, 20);
+        Vertex p{x, y - big, z, r, g, b, u, v, 1}, q{x + big, y + big, z + 0.05, g, b, r, u + s * big, v + s * big, 1.5},
+               o{x - big, y + big, z, b, r, g, u - s * big, v + s * big, 1};
+        p.u2 = v, p.v2 = u, q.u2 = v + big / 2, q.v2 = u, o.u2 = v, o.v2 = u + big / 3;
+        submit(pb, p, q, o, n % 5 != 0, looks[rng() % looks.size()]);
+    }
+    return pb;
 }
 
 // Textures with holes, drawn with an alpha test (docs/alpha-test.md).
@@ -1167,6 +1237,7 @@ const std::vector<Scene>& scenes() {
         {"levels", "strips of floor with every setting of the MIP switches, on textures with levels and without", scene_levels},
         {"glass", "translucent triangles: replacing, added, blended by an alpha, multiplied", scene_glass},
         {"overlays", "light maps and detail textures as a second pass: multiplied, multiplied twice, added signed", scene_overlays},
+        {"pairs", "two textures at each pixel, in every combination; from seed 5 on with small translucent triangles over them", scene_pairs},
         {"sprites", "textures with alpha: 1555 and 4444, filtered, with every way to blend", scene_sprites},
         {"leaves", "textures with holes by the alpha test, in any order, with everything else among them", scene_leaves},
         {"forest", "leaves over leaves over a ground, for timing; the seed says how many and in which order", scene_forest},

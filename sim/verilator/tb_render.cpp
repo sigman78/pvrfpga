@@ -399,7 +399,10 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
             for (int i = 0; i < 3; i++) inside &= r.e0(i) + 16 * r.a(i) * x + 16 * r.b(i) * y >= 0;
             if (!inside) continue;
             uint32_t value[Record::PLANES];
-            for (int i = 0; i < Record::PLANES; i++) value[i] = r.shade[3 * i] + r.shade[3 * i + 1] * uint32_t(x) + r.shade[3 * i + 2] * uint32_t(y);
+            for (int i = 0; i < Record::PLANES; i++) {
+                const uint32_t* p = &r.shade[size_t(Record::plane_at(i))];
+                value[i] = p[0] + p[1] * uint32_t(x) + p[2] * uint32_t(y);
+            }
             int d = int((r.z0() + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
             std::printf("\n    triangle %zu covers it: depth %d, colour %04x", n, d, shade_pixel(r, value, d, x, y, drawn));
         }

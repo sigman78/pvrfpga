@@ -101,47 +101,56 @@ std::optional<Record> setup(FixedVertex c0, FixedVertex c1, FixedVertex c2, bool
     plane(c[0].b, c[1].b, c[2].b, &r.shade[6]);
 
     uint32_t mode = uint32_t(material.fog) << 20 | uint32_t(material.dither) << 21;
-    if (material.texture) {
+    if (material.texture || material.second) {
         // Q is 1 / w scaled so that it is 2^31 at the vertex nearest the eye;
         // S and T are u / w and v / w on the same scale, less the 4096 that
         // the division puts back. The planes are made in units of 65536, as
         // the others are, so that the words come out as these whole numbers.
         double nearest = std::max({c[0].iw, c[1].iw, c[2].iw});
-        double q[3], sv[3], tv[3];
-        for (int i = 0; i < 3; i++) {
-            q[i] = std::round(2147483648.0 * c[i].iw / nearest);
-            sv[i] = c[i].uw / c[i].iw * q[i] / 4096;
-            tv[i] = c[i].vw / c[i].iw * q[i] / 4096;
-        }
-        double step[3][2];
-        plane(sv[0] / 65536, sv[1] / 65536, sv[2] / 65536, &r.shade[9], 0, step[0]);
-        plane(tv[0] / 65536, tv[1] / 65536, tv[2] / 65536, &r.shade[12], 0, step[1]);
-        plane(q[0] / 65536, q[1] / 65536, q[2] / 65536, &r.shade[15], 0, step[2]);
+        double q[3], q_step[2];
+        for (int i = 0; i < 3; i++) q[i] = std::round(2147483648.0 * c[i].iw / nearest);
+        plane(q[0] / 65536, q[1] / 65536, q[2] / 65536, &r.shade[15], 0, q_step);
 
-        // Where among the texture's MIP levels: the level that is right
-        // at the triangle's middle, as a word for pixel.hpp's mip_lod (the
-        // sibling's mip_base). Right is the log2 of the texels that a step
-        // of one pixel crosses, across or down, whichever is more.
-        double sm = (sv[0] + sv[1] + sv[2]) / 3, tm = (tv[0] + tv[1] + tv[2]) / 3, qm = (q[0] + q[1] + q[2]) / 3;
-        double most = 0;
-        for (int way = 0; way < 2; way++) {
-            double ss = step[0][way] * 65536, ts = step[1][way] * 65536, qs = step[2][way] * 65536;
-            most = std::max(most, std::hypot(ss - sm / qm * qs, ts - tm / qm * qs) * 4096 / qm);
+        // One texture: its S and T planes to `st`, its modes to `modes`, where it is to `where`.
+        auto texture = [&](const Material& look, const std::array<double, 3>& uw, const std::array<double, 3>& vw, uint32_t* st, uint32_t& modes, uint32_t& where) {
+            double sv[3], tv[3], s_step[2], t_step[2];
+            for (int i = 0; i < 3; i++) sv[i] = uw[size_t(i)] / c[i].iw * q[i] / 4096, tv[i] = vw[size_t(i)] / c[i].iw * q[i] / 4096;
+            plane(sv[0] / 65536, sv[1] / 65536, sv[2] / 65536, st, 0, s_step);
+            plane(tv[0] / 65536, tv[1] / 65536, tv[2] / 65536, st + 3, 0, t_step);
+
+            // Where among the texture's MIP levels: the level that is right
+            // at the triangle's middle, as a word for pixel.hpp's mip_lod (the
+            // sibling's mip_base). Right is the log2 of the texels that a step
+            // of one pixel crosses, across or down, whichever is more.
+            double sm = (sv[0] + sv[1] + sv[2]) / 3, tm = (tv[0] + tv[1] + tv[2]) / 3, qm = (q[0] + q[1] + q[2]) / 3;
+            double most = 0;
+            for (int way = 0; way < 2; way++) {
+                double ss = s_step[way] * 65536, ts = t_step[way] * 65536, qs = q_step[way] * 65536;
+                most = std::max(most, std::hypot(ss - sm / qm * qs, ts - tm / qm * qs) * 4096 / qm);
+            }
+            auto same = [&](int i, int j) { return uw[size_t(i)] / c[i].iw == uw[size_t(j)] / c[j].iw && vw[size_t(i)] / c[i].iw == vw[size_t(j)] / c[j].iw; };
+            int base = -32768;
+            if (most > 0 && !(same(0, 1) && same(1, 2))) {
+                double level = std::log2(most) + look.mip_bias + 0.5 - 0.086;
+                base = int(std::clamp(std::round(16 * level - 32 * (31 - std::log2(qm))), -32768.0, 32767.0));
+            }
+            if (!look.mip) base = 16 * look.level;
+            if (look.tex.base % 64) throw std::invalid_argument("a texture's address is a multiple of 64");
+            modes = (uint32_t(base) & 0xFFFF) | 1u << 16 | uint32_t(look.filter) << 17 | uint32_t(look.mip) << 18 |
+                    uint32_t(look.trilinear) << 19 | uint32_t(look.tex.levels) << 22 |
+                    uint32_t(look.wrap_u) << 23 | uint32_t(look.wrap_v) << 25 | uint32_t(look.tex.format) << 27;
+            where = (look.tex.base & 0xFFFFFF) | uint32_t(look.tex.nu) << 24 | uint32_t(look.tex.nv) << 28;
+        };
+        uint32_t modes = 0;
+        if (material.texture) texture(material, {c[0].uw, c[1].uw, c[2].uw}, {c[0].vw, c[1].vw, c[2].vw}, &r.shade[9], modes, r.shade[19]);
+        mode |= modes;
+        if (material.second) {
+            const Material& two = *material.second;
+            std::array<double, 3> uw, vw;
+            for (size_t i = 0; i < 3; i++) uw[i] = (two.pair ? c[i].uw2 : c[i].uw) * (1 << two.scale), vw[i] = (two.pair ? c[i].vw2 : c[i].vw) * (1 << two.scale);
+            texture(two, uw, vw, &r.shade[21], r.shade[27], r.shade[28]);
+            r.shade[29] = uint32_t(two.blend) | uint32_t(two.alpha) << 3 | 1u << 11;
         }
-        bool still = c[0].uw / c[0].iw == c[1].uw / c[1].iw && c[1].uw / c[1].iw == c[2].uw / c[2].iw &&
-                     c[0].vw / c[0].iw == c[1].vw / c[1].iw && c[1].vw / c[1].iw == c[2].vw / c[2].iw;
-        int base = -32768;
-        if (most > 0 && !still) {
-            double level = std::log2(most) + material.mip_bias + 0.5 - 0.086;
-            base = int(std::clamp(std::round(16 * level - 32 * (31 - std::log2(qm))), -32768.0, 32767.0));
-        }
-        if (!material.mip) base = 16 * material.level;
-        if (material.tex.base % 64) throw std::invalid_argument("a texture's address is a multiple of 64");
-        mode |= uint32_t(base) & 0xFFFF;
-        mode |= 1u << 16 | uint32_t(material.filter) << 17 | uint32_t(material.mip) << 18 |
-                uint32_t(material.trilinear) << 19 | uint32_t(material.tex.levels) << 22 |
-                uint32_t(material.wrap_u) << 23 | uint32_t(material.wrap_v) << 25 | uint32_t(material.tex.format) << 27;
-        r.shade[19] = (material.tex.base & 0xFFFFFF) | uint32_t(material.tex.nu) << 24 | uint32_t(material.tex.nv) << 28;
     }
     r.shade[18] = mode;
     if (translucent) r.shade[20] = Record::blend_bits(material.blend) | uint32_t(material.alpha) << 8 | uint32_t(material.alpha_ref) << 16 |
@@ -208,7 +217,7 @@ int submit(std::vector<Record>& out, Vertex p0, Vertex p1, Vertex p2, bool trans
     // (Sutherland-Hodgman). Depth and colour are linear on the screen, so
     // they are interpolated along; of the texture it is u / w, v / w and 1 / w that
     // are, so those stand in u, v and w while the clipping goes on.
-    for (Vertex* p : {&p0, &p1, &p2}) p->u /= p->w, p->v /= p->w, p->w = 1 / p->w;
+    for (Vertex* p : {&p0, &p1, &p2}) p->u /= p->w, p->v /= p->w, p->u2 /= p->w, p->v2 /= p->w, p->w = 1 / p->w;
     std::vector<Vertex> poly = {p0, p1, p2}, next;
     auto clip = [&](auto inside, auto cross) {
         next.clear();
@@ -224,14 +233,14 @@ int submit(std::vector<Record>& out, Vertex p0, Vertex p1, Vertex p2, bool trans
         return [x](Vertex a, Vertex b) {
             double t = (x - a.x) / (b.x - a.x);
             return Vertex{x, a.y + t * (b.y - a.y), a.z + t * (b.z - a.z), a.r + t * (b.r - a.r), a.g + t * (b.g - a.g), a.b + t * (b.b - a.b),
-                         a.u + t * (b.u - a.u), a.v + t * (b.v - a.v), a.w + t * (b.w - a.w)};
+                         a.u + t * (b.u - a.u), a.v + t * (b.v - a.v), a.w + t * (b.w - a.w), a.u2 + t * (b.u2 - a.u2), a.v2 + t * (b.v2 - a.v2)};
         };
     };
     auto at_y = [](double y) {
         return [y](Vertex a, Vertex b) {
             double t = (y - a.y) / (b.y - a.y);
             return Vertex{a.x + t * (b.x - a.x), y, a.z + t * (b.z - a.z), a.r + t * (b.r - a.r), a.g + t * (b.g - a.g), a.b + t * (b.b - a.b),
-                         a.u + t * (b.u - a.u), a.v + t * (b.v - a.v), a.w + t * (b.w - a.w)};
+                         a.u + t * (b.u - a.u), a.v + t * (b.v - a.v), a.w + t * (b.w - a.w), a.u2 + t * (b.u2 - a.u2), a.v2 + t * (b.v2 - a.v2)};
         };
     };
     clip([](Vertex p) { return p.x >= 0; }, at_x(0));
@@ -246,7 +255,7 @@ int submit(std::vector<Record>& out, Vertex p0, Vertex p1, Vertex p2, bool trans
                       std::clamp(int(std::lround(p.y * SUB)), 0, COORD_MAX),
                       std::clamp(int(std::lround(1 + p.z * 65533.0)), 1, 65534),
                       std::clamp(int(std::lround(p.r)), 0, 255), std::clamp(int(std::lround(p.g)), 0, 255),
-                      std::clamp(int(std::lround(p.b)), 0, 255), p.u, p.v, p.w};
+                      std::clamp(int(std::lround(p.b)), 0, 255), p.u, p.v, p.w, p.u2, p.v2};
     };
     int made = 0;
     for (size_t i = 1; i + 1 < poly.size(); i++) {

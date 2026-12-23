@@ -2,9 +2,10 @@
 // record, out of the vertices in block RAM (rtl/tile/tile_load.sv).
 //
 // What comes out is sim/ref_model/indexed.cpp, board_setup, word for word:
-// the shading record (sim/ref_model/format.hpp: six planes of start, step
+// the shading record (sim/ref_model/format.hpp: planes of start, step
 // across and step down for red, green, blue, S, T, Q; the modes with the MIP
-// word; the texture; the blending). It is only asked for triangles
+// word; the texture; the blending; and the same of a second texture, with S
+// and T of its own). It is only asked for triangles
 // that Pass 2A found visible, so nothing is culled here.
 //
 //   area    as in tile_setup; below 0: vertices 1 and 2 change places
@@ -25,11 +26,13 @@
 //           table of 16 for the four bits below, plus a constant and the
 //           material's bias
 //
-// One triangle at a time. The six planes go one behind the other through one
+// One triangle at a time. The planes go one behind the other through one
 // line of stages (13 clocks, 18 multipliers), the first when the reciprocal
 // is nearly there; the eight products of the MIP word go through one
 // multiplier of 34 x 34 bits. From `start` to `done`: 44 clocks without a
-// texture, 47 with mipmapping disabled or one level only, 70 with the MIP word.
+// texture, 47 with mipmapping disabled or one level only, 70 with the MIP word. With a second
+// texture there are eight planes, 49 clocks, or 71 with a MIP word for the first; one for the second goes
+// through the same multiplier behind that, 24 more.
 module tile_attr (
     input  logic          clk,
     input  logic          rst,        // synchronous, active high
@@ -38,16 +41,16 @@ module tile_attr (
     input  logic [11:0]   triangle,
     output logic          busy,
     output logic          done,       // one clock: `record` is there
-    output logic [663:0]  record,     // holds until the next `start`
+    output logic [959:0]  record,     // holds until the next `start`
 
     // The memories.
     output logic [11:0]   tri_raddr,
     input  logic [43:0]   tri_q,
     output logic [11:0]   vtx_raddr,  // positions and attributes
     input  logic [31:0]   pos_q,      // [13:0] x, [27:14] y, [31:28] e
-    input  logic [95:0]   att_q,
+    input  logic [135:0]  att_q,
     output logic [7:0]    look_raddr,
-    input  logic [88:0]   look_q
+    input  logic [99:0]   look_q
 );
     logic [6:0] step;                 // the clock within a triangle; 0: idle
 
@@ -59,11 +62,19 @@ module tile_attr (
     logic [23:0] q24 [3];
     logic signed [23:0] s24 [3], t24 [3];
     /* verilator lint_off UNUSEDSIGNAL */
-    logic [88:0] look;                // the material
+    logic [99:0] look, look2;         // the material, and the second one
     /* verilator lint_on UNUSEDSIGNAL */
 
     wire textured = look[0];
     wire fixed    = !(look[2] && look[8]);   // no LOD to be worked out: mipmapping is disabled, or there is one level only
+    wire second   = (look[96:89] != 8'd0);
+    wire fixed2   = !(look2[2] && look2[8]);
+    logic phase;                             // the MIP word being worked out is the second texture's
+    logic [15:0] lod1;                       // the first's, meanwhile
+    logic [19:0] s24a [3], t24a [3];         // the vertices' second pair of coordinates, without their lowest 4 bits,
+    logic signed [23:0] s24b [3], t24b [3];  //   and the second texture's: that or the first, times its factor
+    logic signed [31:0] sbv [3], tbv [3];
+    logic signed [33:0] s3b, t3b;
 
     // Q, S, T on the triangle's scale.
     logic [3:0]         emin, by [3];
@@ -108,7 +119,9 @@ module tile_attr (
             3'd2:    return {8'd0, colour[v][23:16], 16'd0};
             3'd3:    return sv[v];
             3'd4:    return tv[v];
-            default: return qv[v];
+            3'd5:    return qv[v];
+            3'd6:    return sbv[v];
+            default: return tbv[v];
         endcase
     endfunction
 
@@ -141,13 +154,13 @@ module tile_attr (
     logic [35:0]        tsum;                        // K
     /* verilator lint_on UNUSEDSIGNAL */
 
-    logic [95:0] plane [6];                          // L: [31:0] start, [63:32] step across, [95:64] step down
+    logic [95:0] plane [8];                          // L: [31:0] start, [63:32] step across, [95:64] step down
 
     always_ff @(posedge clk) begin
         k0   <= (step == 7'd27) ? 3'd0 : k0 + 3'd1;
         kk   <= (step == 7'd39) ? 3'd0 : kk + 3'd1;
         kl   <= kk;
-        l_on <= (step >= 7'd40 && step <= 7'd45);
+        l_on <= (step >= 7'd40 && step <= (second ? 7'd47 : 7'd45)) && !phase;
         va0  <= value(k0, 2'd0);
         va1  <= value(k0, 2'd1);
         va2  <= value(k0, 2'd2);
@@ -217,13 +230,23 @@ module tile_attr (
             plane[4] <= '0;
             plane[5] <= '0;
         end
+        if (step == 7'd14 && !second) begin
+            plane[6] <= '0;
+            plane[7] <= '0;
+        end
     end
 
     // ---- the MIP word -----------------------------------------------------------------
     // Product j is asked for in clock 47 + j and there in clock 51 + j.
     wire [2:0] kj = step[2:0] + 3'd1;      // (47 is 7 modulo 8)
-    wire signed [31:0] ss = kj[2] ? $signed(plane[3][95:64]) : $signed(plane[3][63:32]);
-    wire signed [31:0] ts = kj[2] ? $signed(plane[4][95:64]) : $signed(plane[4][63:32]);
+    // (In registers, a clock before they are used: of the two textures' planes one.)
+    logic [63:0] s_steps, t_steps;
+    always_ff @(posedge clk) begin
+        s_steps <= phase ? plane[6][95:32] : plane[3][95:32];
+        t_steps <= phase ? plane[7][95:32] : plane[4][95:32];
+    end
+    wire signed [31:0] ss = kj[2] ? $signed(s_steps[63:32]) : $signed(s_steps[31:0]);
+    wire signed [31:0] ts = kj[2] ? $signed(t_steps[63:32]) : $signed(t_steps[31:0]);
     wire signed [31:0] qs = kj[2] ? $signed(plane[5][95:64]) : $signed(plane[5][63:32]);
 
     logic signed [33:0] ma, mb;
@@ -296,9 +319,9 @@ module tile_attr (
     always_ff @(posedge clk) begin
         unique case (kj[1:0])
             2'd0:    begin ma <= 34'(ss); mb <= q3; end
-            2'd1:    begin ma <= s3;      mb <= 34'(qs); end
+            2'd1:    begin ma <= phase ? s3b : s3; mb <= 34'(qs); end
             2'd2:    begin ma <= 34'(ts); mb <= q3; end
-            default: begin ma <= t3;      mb <= 34'(qs); end
+            default: begin ma <= phase ? t3b : t3; mb <= 34'(qs); end
         endcase
         pll <= ma[16:0] * mb[16:0];
         plh <= $signed({1'b0, ma[16:0]}) * $signed(mb[33:17]);
@@ -315,8 +338,13 @@ module tile_attr (
 
     logic [43:0] tri_r;
     logic [31:0] pos_r;
-    logic [95:0] att_r;
-    logic [88:0] look_r;
+    logic [135:0] att_r;
+    logic [99:0] look_r;
+
+    // A vertex's coordinate for the second texture, by its material `m`.
+    function automatic logic [23:0] chosen(input logic [2:0] m, input logic [23:0] one, input logic [19:0] two);
+        return (m[0] ? {two, 4'd0} : one) << m[2:1];
+    endfunction
 
     always_ff @(posedge clk) begin
         tri_r  <= tri_q;
@@ -339,16 +367,18 @@ module tile_attr (
             7'd6: vtx_raddr <= v2;
             7'd8: begin
                 {e[0], y[0], x[0]}                <= pos_r;
-                {colour[0], t24[0], s24[0], q24[0]} <= att_r;
+                {t24a[0], s24a[0], colour[0], t24[0], s24[0], q24[0]} <= att_r;
                 look                              <= look_r;
+                look_raddr                        <= look_r[96:89];      // the second material's turn
+                phase                             <= 1'b0;
             end
             7'd9: begin
                 {e[1], y[1], x[1]}                <= pos_r;
-                {colour[1], t24[1], s24[1], q24[1]} <= att_r;
+                {t24a[1], s24a[1], colour[1], t24[1], s24[1], q24[1]} <= att_r;
             end
             7'd10: begin
                 {e[2], y[2], x[2]}                <= pos_r;
-                {colour[2], t24[2], s24[2], q24[2]} <= att_r;
+                {t24a[2], s24a[2], colour[2], t24[2], s24[2], q24[2]} <= att_r;
             end
             7'd11: begin
                 dx1  <= $signed({1'b0, x[1]}) - $signed({1'b0, x[0]});
@@ -360,14 +390,21 @@ module tile_attr (
             7'd12: begin
                 m1 <= dx1 * dy2;
                 m2 <= dx2 * dy1;
-                for (int i = 0; i < 3; i++) by[i] <= e[i] - emin;
+                look2 <= look_r;
+                for (int i = 0; i < 3; i++) begin
+                    by[i]   <= e[i] - emin;
+                    s24b[i] <= chosen(look_r[99:97], s24[i], s24a[i]);
+                    t24b[i] <= chosen(look_r[99:97], t24[i], t24a[i]);
+                end
             end
             7'd13: begin
                 area <= 31'(m1) - 31'(m2);
                 for (int i = 0; i < 3; i++) begin
                     qv[i] <= $signed({1'b0, q24[i], 7'd0} >> by[i]);
-                    sv[i] <= $signed({s24[i][23], s24[i], 7'd0}) >>> by[i];
-                    tv[i] <= $signed({t24[i][23], t24[i], 7'd0}) >>> by[i];
+                    sv[i] <= textured ? $signed({s24[i][23], s24[i], 7'd0}) >>> by[i] : 32'sd0;
+                    tv[i] <= textured ? $signed({t24[i][23], t24[i], 7'd0}) >>> by[i] : 32'sd0;
+                    sbv[i] <= $signed({s24b[i][23], s24b[i], 7'd0}) >>> by[i];
+                    tbv[i] <= $signed({t24b[i][23], t24b[i], 7'd0}) >>> by[i];
                 end
             end
             // A triangle of the other winding has vertices 1 and 2 change places.
@@ -375,8 +412,8 @@ module tile_attr (
                 if (area[30]) begin
                     colour[1] <= colour[2];
                     colour[2] <= colour[1];
-                    {qv[1], sv[1], tv[1]} <= {qv[2], sv[2], tv[2]};
-                    {qv[2], sv[2], tv[2]} <= {qv[1], sv[1], tv[1]};
+                    {qv[1], sv[1], tv[1], sbv[1], tbv[1]} <= {qv[2], sv[2], tv[2], sbv[2], tbv[2]};
+                    {qv[2], sv[2], tv[2], sbv[2], tbv[2]} <= {qv[1], sv[1], tv[1], sbv[1], tbv[1]};
                     {dx1, dy1} <= {dx2, dy2};
                     {dx2, dy2} <= {dx1, dy1};
                 end
@@ -389,6 +426,8 @@ module tile_attr (
                 my <= 15'd8 - 15'(y[0]);
                 s3 <= 34'(sv[0]) + 34'(sv[1]) + 34'(sv[2]);
                 t3 <= 34'(tv[0]) + 34'(tv[1]) + 34'(tv[2]);
+                s3b <= 34'(sbv[0]) + 34'(sbv[1]) + 34'(sbv[2]);
+                t3b <= 34'(tbv[0]) + 34'(tbv[1]) + 34'(tbv[2]);
                 q3 <= 34'(qv[0]) + 34'(qv[1]) + 34'(qv[2]);
             end
             7'd16: begin
@@ -398,16 +437,31 @@ module tile_attr (
             end
             // The reciprocal is there 16 clocks after its mantissa; the planes are timed by that (above).
             7'd43: begin
-                if (!textured) begin
+                if (!textured && !second) begin
                     done <= 1'b1;
                     step <= 7'd0;
                 end
             end
             7'd46: begin
                 most <= '0;
-                if (fixed) begin
+                if (fixed && !second) begin
                     done <= 1'b1;
                     step <= 7'd0;
+                end
+            end
+            // With a second texture: the first has its MIP word, or needs none, and it is the second's turn. That goes back to
+            // clock 46 with `phase` set; or it needs none either (its planes are there by now).
+            7'd48, 7'd70: begin
+                if (!phase && (step[1] || fixed || !textured)) begin
+                    lod1 <= lod;
+                    lod  <= look2[31:16];
+                    if (fixed2) begin
+                        done <= 1'b1;
+                        step <= 7'd0;
+                    end else begin
+                        phase <= 1'b1;
+                        step  <= 7'd46;
+                    end
                 end
             end
             // The MIP word: gu, gv for the step across, then for the step down.
@@ -446,8 +500,10 @@ module tile_attr (
                 else if (sum > 18'sd32767) lod <= 16'h7FFF;
                 else if (sum < -18'sd32768) lod <= 16'h8000;
                 else                       lod <= sum[15:0];
-                done <= 1'b1;
-                step <= 7'd0;
+                if (!second || phase) begin
+                    done <= 1'b1;
+                    step <= 7'd0;
+                end
             end
             default: ;
         endcase
@@ -465,12 +521,17 @@ module tile_attr (
         end
     end
 
-    // The record as Pass 2B reads it (sim/ref_model/format.hpp, fields 0 to 20).
+    // The record as Pass 2B reads it (sim/ref_model/format.hpp, fields 0 to 29).
     always_comb begin
         for (int i = 0; i < 6; i++) record[96 * i +: 96] = plane[i];
-        record[32 * 18 +: 32] = textured ? {3'd0, look[69:64], look[8], look[5], look[4], look[3], look[2], look[1], 1'b1, lod}
+        record[32 * 18 +: 32] = textured ? {3'd0, look[69:64], look[8], look[5], look[4], look[3], look[2], look[1], 1'b1, second ? lod1 : lod}
                                          : {10'd0, look[5], look[4], 20'd0};
         record[32 * 19 +: 32] = textured ? look[63:32] : 32'd0;
-        record[32 * 20 +: 24] = {look[87:72], 2'd0, look[88], look[7], look[12], look[6], look[71:70]};
+        record[32 * 20 +: 32] = {8'd0, look[87:72], 2'd0, look[88], look[7], look[12], look[6], look[71:70]};
+        record[32 * 21 +: 96] = plane[6];
+        record[32 * 24 +: 96] = plane[7];
+        record[32 * 27 +: 32] = second ? {3'd0, look2[69:64], look2[8], 2'b00, look2[3], look2[2], look2[1], 1'b1, lod} : 32'd0;
+        record[32 * 28 +: 32] = second ? look2[63:32] : 32'd0;
+        record[32 * 29 +: 32] = second ? {20'd0, 1'b1, look2[79:72], look2[88], look2[71:70]} : 32'd0;
     end
 endmodule

@@ -55,24 +55,43 @@ struct Unpacker {
 
 }  // namespace
 
+bool IndexedFrame::long_vertices() const {
+    return std::any_of(vertices.begin(), vertices.end(), [](const IndexedVertex& v) { return v.s2 || v.t2; });
+}
+
+// A vertex's coordinates for a second material's texture, as s and t are.
+static std::array<int32_t, 2> second_pair(const IndexedVertex& v, const IndexedMaterial& two) {
+    int by = 1 << two.scale;
+    return two.pair ? std::array{v.s2 * 16 * by, v.t2 * 16 * by} : std::array{v.s * by, v.t * by};
+}
+
 bool IndexedFrame::fits() const {
     if (vertices.size() > size_t(MAX_VERTICES) || triangles.size() > size_t(MAX_TRIANGLES) ||
         materials.size() > size_t(MAX_MATERIALS) || entries.size() > size_t(MAX_ENTRIES))
         return false;
     for (const IndexedVertex& v : vertices)
         if (v.x < 0 || v.x > COORD_MAX || v.y < 0 || v.y > COORD_MAX || v.z < 0 || v.z > 0xFFFF || v.e < 0 || v.e > 15 ||
-            v.q >= 1u << 24 || v.s < -(1 << 23) || v.s >= 1 << 23 || v.t < -(1 << 23) || v.t >= 1 << 23)
+            v.q >= 1u << 24 || v.s < -(1 << 23) || v.s >= 1 << 23 || v.t < -(1 << 23) || v.t >= 1 << 23 ||
+            v.s2 < -(1 << 19) || v.s2 >= 1 << 19 || v.t2 < -(1 << 19) || v.t2 >= 1 << 19)
             return false;
     for (const IndexedMaterial& m : materials)
         if (m.lod < -32768 || m.lod > 32767 || m.tex_base >= 1u << 24 || m.depth_bias < -32768 || m.depth_bias > 32767 ||
             m.blend < BLEND_REPLACE || m.blend > BLEND_SIGNED || m.alpha < 0 || m.alpha > 255 || m.wrap_u < WRAP_REPEAT || m.wrap_u > WRAP_MIRROR || m.wrap_v < WRAP_REPEAT || m.wrap_v > WRAP_MIRROR || m.tex_format < TEX_565 || m.tex_format > TEX_4444 ||
-            m.alpha_ref < 0 || m.alpha_ref > 255 || (m.alpha_ref && m.depth_func == DEPTH_ALWAYS && !m.no_write))
+            m.alpha_ref < 0 || m.alpha_ref > 255 || (m.alpha_ref && m.depth_func == DEPTH_ALWAYS && !m.no_write) ||
+            m.second < 0 || size_t(m.second) >= std::max(materials.size(), size_t(1)) || m.pair < 0 || m.pair > 1 || m.scale < 0 || m.scale > 3)
             return false;
+    for (const IndexedTriangle& t : triangles) {        // a second texture's coordinates, with their factor
+        if (t.material >= materials.size() || !materials[t.material].second) continue;
+        const IndexedMaterial& two = materials[size_t(materials[t.material].second)];
+        for (uint16_t n : t.v)
+            for (int32_t c : second_pair(vertices.at(n), two))
+                if (c < -(1 << 23) || c >= 1 << 23) return false;
+    }
     return true;
 }
 
 size_t IndexedFrame::words() const {
-    return 4 + vertices.size() * size_t(POSITION_WORDS + ATTRIBUTE_WORDS) + triangles.size() * size_t(TRIANGLE_WORDS) +
+    return 4 + vertices.size() * size_t(POSITION_WORDS + (long_vertices() ? ATTRIBUTE_WORDS_LONG : ATTRIBUTE_WORDS)) + triangles.size() * size_t(TRIANGLE_WORDS) +
            materials.size() * size_t(MATERIAL_WORDS) + offset.size() + entries.size();
 }
 
@@ -81,7 +100,8 @@ std::vector<uint16_t> IndexedFrame::pack() const {
     std::vector<uint16_t> w;
     w.reserve(words());
     Packer p{w};
-    p.put(uint32_t(vertices.size()), 16);
+    const bool longer = long_vertices();
+    p.put(uint32_t(vertices.size()) | uint32_t(longer) << 15, 16);
     p.put(uint32_t(triangles.size()), 16);
     p.put(uint32_t(materials.size()), 16);
     p.put(uint32_t(entries.size()), 16);
@@ -91,6 +111,7 @@ std::vector<uint16_t> IndexedFrame::pack() const {
     for (const IndexedVertex& v : vertices) {
         p.put(v.q, 24), p.put(uint32_t(v.s), 24), p.put(uint32_t(v.t), 24);
         p.put(uint32_t(v.r), 8), p.put(uint32_t(v.g), 8), p.put(uint32_t(v.b), 8);
+        if (longer) p.put(uint32_t(v.s2), 20), p.put(uint32_t(v.t2), 20), p.put(255, 8);
     }
     for (const IndexedTriangle& t : triangles) {
         p.put(t.v[0], 12), p.put(t.material & 15u, 4);
@@ -105,10 +126,10 @@ std::vector<uint16_t> IndexedFrame::pack() const {
               16);
         p.put(uint32_t(m.lod), 16);
         p.put(m.tex_base, 24), p.put(uint32_t(m.tex_nu), 4), p.put(uint32_t(m.tex_nv), 4);
-        p.put(uint32_t(m.wrap_u) | uint32_t(m.wrap_v) << 2 | uint32_t(m.tex_format) << 4, 16);
+        p.put(uint32_t(m.wrap_u) | uint32_t(m.wrap_v) << 2 | uint32_t(m.tex_format) << 4 | uint32_t(m.pair) << 6 | uint32_t(m.scale) << 7, 16);
         p.put(uint32_t(m.depth_bias), 16);
         p.put(uint32_t(m.blend) | uint32_t(m.alpha) << 8, 16);
-        p.put(uint32_t(m.alpha_ref), 16);
+        p.put(uint32_t(m.alpha_ref) | uint32_t(m.second) << 8, 16);
     }
     for (uint32_t o : offset) p.put(o, 16);
     for (uint16_t e : entries) p.put(e, 16);
@@ -118,7 +139,9 @@ std::vector<uint16_t> IndexedFrame::pack() const {
 IndexedFrame IndexedFrame::unpack(const std::vector<uint16_t>& words) {
     Unpacker u{words};
     IndexedFrame f;
-    f.vertices.resize(u.get(16));
+    const uint32_t vertices = u.get(16);
+    const bool longer = vertices >> 15;
+    f.vertices.resize(vertices & 0x7FFF);
     f.triangles.resize(u.get(16));
     f.materials.resize(u.get(16));
     f.entries.resize(u.get(16));
@@ -126,6 +149,7 @@ IndexedFrame IndexedFrame::unpack(const std::vector<uint16_t>& words) {
     for (IndexedVertex& v : f.vertices) {
         v.q = u.get(24), v.s = u.get_signed(24), v.t = u.get_signed(24);
         v.r = int(u.get(8)), v.g = int(u.get(8)), v.b = int(u.get(8));
+        if (longer) v.s2 = u.get_signed(20), v.t2 = u.get_signed(20), u.get(8);
     }
     for (IndexedTriangle& t : f.triangles) {
         uint32_t low, high;
@@ -142,11 +166,12 @@ IndexedFrame IndexedFrame::unpack(const std::vector<uint16_t>& words) {
         m.lod = u.get_signed(16);
         m.tex_base = u.get(24), m.tex_nu = int(u.get(4)), m.tex_nv = int(u.get(4));
         w = u.get(16);
-        m.wrap_u = int(w & 3), m.wrap_v = int(w >> 2 & 3), m.tex_format = int(w >> 4 & 3);
+        m.wrap_u = int(w & 3), m.wrap_v = int(w >> 2 & 3), m.tex_format = int(w >> 4 & 3), m.pair = int(w >> 6 & 1), m.scale = int(w >> 7 & 3);
         m.depth_bias = u.get_signed(16);
         w = u.get(16);
         m.blend = int(w & 7), m.alpha = int(w >> 8);
-        m.alpha_ref = int(u.get(16) & 255);
+        w = u.get(16);
+        m.alpha_ref = int(w & 255), m.second = int(w >> 8);
     }
     for (uint32_t& o : f.offset) o = u.get(16);
     for (uint16_t& e : f.entries) e = uint16_t(u.get(16));
@@ -252,56 +277,70 @@ std::optional<Record> board_setup(const IndexedFrame& frame, size_t n, IndexedSt
 
     r.shade[20] = Record::blend_bits(m.blend) | uint32_t(m.alpha) << 8 | uint32_t(m.alpha_ref) << 16 | Record::end_bits(m.depth_func, m.no_write);
     uint32_t mode = uint32_t(m.fog) << 20 | uint32_t(m.dither) << 21;
-    if (m.texture) {
+    if (m.texture || m.second) {
         // Q, S and T on one scale: the nearest vertex's.
         int nearest = std::min({c[0].e, c[1].e, c[2].e});
-        int64_t q[3], s[3], t[3];
-        for (int i = 0; i < 3; i++) {
-            int by = c[i].e - nearest;
-            q[i] = int64_t(uint64_t(c[i].q) << 7 >> by);
-            s[i] = (int64_t(c[i].s) * 128) >> by;
-            t[i] = (int64_t(c[i].t) * 128) >> by;
-        }
-        Plane ps = plane(s[0], s[1], s[2], 0), pt = plane(t[0], t[1], t[2], 0), pq = plane(q[0], q[1], q[2], 0);
-        store(ps, &r.shade[9]), store(pt, &r.shade[12]), store(pq, &r.shade[15]);
-        if (stats)
-            for (int k = 1; k < 3; k++) {
-                double qk = double(q[k]) + pq.error[k - 1];
-                if (q[k] <= 0 || qk <= 0) continue;
-                for (auto [value, error] : {std::pair{s[k], ps.error[k - 1]}, std::pair{t[k], pt.error[k - 1]}}) {
-                    double off = std::abs(4096 * ((double(value) + error) / qk - double(value) / double(q[k])));
-                    stats->texel_error_max = std::max(stats->texel_error_max, off);
-                    stats->texel_error_sum += off;
-                    stats->texel_errors++;
+        int64_t q[3];
+        for (int i = 0; i < 3; i++) q[i] = int64_t(uint64_t(c[i].q) << 7 >> (c[i].e - nearest));
+        Plane pq = plane(q[0], q[1], q[2], 0);
+        store(pq, &r.shade[15]);
+
+        // One texture, from the vertices' s and t: its planes to `out`, its modes and where it is.
+        auto texture = [&](const IndexedMaterial& m, const std::array<std::array<int32_t, 2>, 3>& st, uint32_t* out, uint32_t& modes, uint32_t& where) {
+            int64_t s[3], t[3];
+            for (size_t i = 0; i < 3; i++) {
+                int by = c[i].e - nearest;
+                s[i] = (int64_t(st[i][0]) * 128) >> by;
+                t[i] = (int64_t(st[i][1]) * 128) >> by;
+            }
+            Plane ps = plane(s[0], s[1], s[2], 0), pt = plane(t[0], t[1], t[2], 0);
+            store(ps, out), store(pt, out + 3);
+            if (stats)
+                for (int k = 1; k < 3; k++) {
+                    double qk = double(q[k]) + pq.error[k - 1];
+                    if (q[k] <= 0 || qk <= 0) continue;
+                    for (auto [value, error] : {std::pair{s[k], ps.error[k - 1]}, std::pair{t[k], pt.error[k - 1]}}) {
+                        double off = std::abs(4096 * ((double(value) + error) / qk - double(value) / double(q[k])));
+                        stats->texel_error_max = std::max(stats->texel_error_max, off);
+                        stats->texel_error_sum += off;
+                        stats->texel_errors++;
+                    }
+                }
+
+            int base = m.lod;
+            if (m.mip && m.tex_levels) {       // else `lod` is the fixed level, or there is but one
+                int64_t s3 = s[0] + s[1] + s[2], t3 = t[0] + t[1] + t[2], q3 = q[0] + q[1] + q[2];
+                Wide most = 0;
+                for (int way = 0; way < 2; way++) {
+                    int64_t ss = int32_t(way ? ps.step_y : ps.step_x), ts = int32_t(way ? pt.step_y : pt.step_x),
+                            qs = int32_t(way ? pq.step_y : pq.step_x);
+                    Wide gu = Wide(ss) * q3 - Wide(s3) * qs, gv = Wide(ts) * q3 - Wide(t3) * qs;
+                    if (gu < 0) gu = -gu;
+                    if (gv < 0) gv = -gv;
+                    Wide larger = std::max(gu, gv), smaller = std::min(gu, gv);
+                    most = std::max({most, larger, larger - (larger >> 3) + (smaller >> 1)});
+                }
+                if (most == 0) {
+                    base = -32768;
+                } else {
+                    int first = 0;
+                    for (Wide v = most; v > 1; v >>= 1) first++;
+                    int below = int((first >= 4 ? most >> (first - 4) : most << (4 - first)) & 15);
+                    base = std::clamp(16 * first + LOG_TABLE[below] + MIP_CONSTANT + m.lod, -32768, 32767);
                 }
             }
-
-        int base = m.lod;
-        if (m.mip && m.tex_levels) {       // else `lod` is the fixed level, or there is but one
-            int64_t s3 = s[0] + s[1] + s[2], t3 = t[0] + t[1] + t[2], q3 = q[0] + q[1] + q[2];
-            Wide most = 0;
-            for (int way = 0; way < 2; way++) {
-                int64_t ss = int32_t(way ? ps.step_y : ps.step_x), ts = int32_t(way ? pt.step_y : pt.step_x),
-                        qs = int32_t(way ? pq.step_y : pq.step_x);
-                Wide gu = Wide(ss) * q3 - Wide(s3) * qs, gv = Wide(ts) * q3 - Wide(t3) * qs;
-                if (gu < 0) gu = -gu;
-                if (gv < 0) gv = -gv;
-                Wide larger = std::max(gu, gv), smaller = std::min(gu, gv);
-                most = std::max({most, larger, larger - (larger >> 3) + (smaller >> 1)});
-            }
-            if (most == 0) {
-                base = -32768;
-            } else {
-                int first = 0;
-                for (Wide v = most; v > 1; v >>= 1) first++;
-                int below = int((first >= 4 ? most >> (first - 4) : most << (4 - first)) & 15);
-                base = std::clamp(16 * first + LOG_TABLE[below] + MIP_CONSTANT + m.lod, -32768, 32767);
-            }
+            modes = (uint32_t(base) & 0xFFFF) | 1u << 16 | uint32_t(m.filter) << 17 | uint32_t(m.mip) << 18 | uint32_t(m.trilinear) << 19 |
+                    uint32_t(m.tex_levels) << 22 | uint32_t(m.wrap_u) << 23 | uint32_t(m.wrap_v) << 25 | uint32_t(m.tex_format) << 27;
+            where = (m.tex_base & 0xFFFFFF) | uint32_t(m.tex_nu) << 24 | uint32_t(m.tex_nv) << 28;
+        };
+        uint32_t modes = 0;
+        if (m.texture) texture(m, {{{c[0].s, c[0].t}, {c[1].s, c[1].t}, {c[2].s, c[2].t}}}, &r.shade[9], modes, r.shade[19]);
+        mode |= modes;
+        if (m.second) {
+            const IndexedMaterial& two = frame.materials[size_t(m.second)];
+            texture(two, {second_pair(c[0], two), second_pair(c[1], two), second_pair(c[2], two)}, &r.shade[21], r.shade[27], r.shade[28]);
+            r.shade[29] = uint32_t(two.blend) | uint32_t(two.alpha) << 3 | 1u << 11;
         }
-        mode |= uint32_t(base) & 0xFFFF;
-        mode |= 1u << 16 | uint32_t(m.filter) << 17 | uint32_t(m.mip) << 18 | uint32_t(m.trilinear) << 19 |
-                uint32_t(m.tex_levels) << 22 | uint32_t(m.wrap_u) << 23 | uint32_t(m.wrap_v) << 25 | uint32_t(m.tex_format) << 27;
-        r.shade[19] = (m.tex_base & 0xFFFFFF) | uint32_t(m.tex_nu) << 24 | uint32_t(m.tex_nv) << 28;
     }
     r.shade[18] = mode;
     return r;
@@ -334,7 +373,7 @@ IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, 
         const Source* s = log.find(r);
         if (!s) throw std::invalid_argument("a record that submit() did not log");
         sources.push_back(s);
-        if (s->material.texture)
+        if (s->material.texture || s->material.second)
             for (const FixedVertex& v : s->v) nearest = std::max(nearest, v.iw);
     }
 
@@ -348,11 +387,22 @@ IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, 
             m.blend = look.blend, m.alpha_ref = look.alpha_ref;
             if (m.blend == BLEND_ADD || m.blend == BLEND_ALPHA || m.alpha_ref) m.alpha = look.alpha;   // the others do not use it
         }
-        if (look.texture) {
+        auto texture_of = [](IndexedMaterial& m, const Material& look) {
             m.texture = true, m.filter = look.filter, m.mip = look.mip, m.trilinear = look.trilinear;
             m.tex_levels = look.tex.levels, m.tex_base = look.tex.base, m.tex_nu = look.tex.nu, m.tex_nv = look.tex.nv;
             m.wrap_u = look.wrap_u, m.wrap_v = look.wrap_v, m.tex_format = look.tex.format;
             m.lod = look.mip ? int(std::lround(16 * look.mip_bias)) : 16 * look.level;
+        };
+        if (look.texture) texture_of(m, look);
+        if (look.second) {
+            IndexedMaterial two;
+            texture_of(two, *look.second);
+            two.blend = look.second->blend, two.pair = look.second->pair, two.scale = look.second->scale;
+            if (two.blend == BLEND_ADD || two.blend == BLEND_ALPHA) two.alpha = look.second->alpha;
+            if (f.materials.empty()) f.materials.push_back({});       // number 0 says that there is none
+            auto [at, added] = material_at.try_emplace(two, uint8_t(f.materials.size()));
+            if (added) f.materials.push_back(two);
+            m.second = at->second;
         }
         auto [mat, new_material] = material_at.try_emplace(m, uint8_t(f.materials.size()));
         if (new_material) f.materials.push_back(m);
@@ -363,7 +413,7 @@ IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, 
             const FixedVertex& p = s->v[k];
             IndexedVertex v;
             v.x = p.x, v.y = p.y, v.z = p.z, v.r = p.r, v.g = p.g, v.b = p.b;
-            if (look.texture) {
+            if (look.texture || look.second) {
                 int exponent;
                 double mantissa = std::frexp(p.iw / nearest, &exponent);   // 1/2 .. 1, times 2^exponent
                 int64_t q = std::llround(mantissa * 16777216.0);
@@ -371,9 +421,11 @@ IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, 
                 v.e = 1 - exponent;
                 if (v.e > 15) q = std::max<int64_t>(q >> std::min(v.e - 15, 24), 1), v.e = 15;
                 v.q = uint32_t(q);
-                const double limit = (1 << 23) - 1;
-                v.s = int32_t(std::clamp(std::round(p.uw / p.iw * double(q) / 4096), -limit, limit));
-                v.t = int32_t(std::clamp(std::round(p.vw / p.iw * double(q) / 4096), -limit, limit));
+                auto whole = [&](double over_w, double unit, double limit) {
+                    return int32_t(std::clamp(std::round(over_w / p.iw * double(q) / 4096 / unit), -limit, limit));
+                };
+                if (look.texture || !look.second->pair) v.s = whole(p.uw, 1, (1 << 23) - 1), v.t = whole(p.vw, 1, (1 << 23) - 1);
+                if (look.second && look.second->pair) v.s2 = whole(p.uw2, 16, (1 << 19) - 1), v.t2 = whole(p.vw2, 16, (1 << 19) - 1);
             }
             auto [at, new_vertex] = vertex_at.try_emplace(v, uint16_t(f.vertices.size()));
             if (new_vertex) f.vertices.push_back(v);

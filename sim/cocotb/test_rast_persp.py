@@ -1,7 +1,7 @@
 """cocotb test for rtl/shade/rast_persp.sv, the division for perspective.
 
-The module is a pipeline: three numbers in, three out 20 clocks later, a new
-set in every clock. The test feeds it a new set every clock and compares what
+The module is a pipeline: S, T and Q in, u and v out 20 clocks later, a new
+set in every clock; and a second S and T beside them with the same Q, which here are always others. The test feeds it a new set every clock and compares what
 comes out with `perspective` in the reference model (sim/models/raster_model.py), which
 sim/cocotb/test_raster_model.py in turn compares with exact fractions. The MIP level comes in with
 every set (test_rast_level.py is about where it comes from) and changes with every one: each pixel
@@ -51,13 +51,16 @@ async def run(dut, inputs, rng=None):
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     on_the_way = deque()
     checked, seen = 0, set()
+    other = random.Random(9)
     for s, t, q in list(inputs) + [(0, 0, 0)] * LATENCY:
         await FallingEdge(dut.clk)
         # What is at the output now went in LATENCY rising edges ago.
         if len(on_the_way) == LATENCY:
             was = on_the_way.popleft()
             got = [dut.u.value.to_signed(), dut.v.value.to_signed(), int(dut.level.value)]
-            assert got == expected(*was), f"s {was[0]:#x}, t {was[1]:#x}, q {was[2]:#x}, level {was[3]}"
+            assert got == expected(*was[:4]), f"s {was[0]:#x}, t {was[1]:#x}, q {was[2]:#x}, level {was[3]}"
+            second = [dut.ub.value.to_signed(), dut.vb.value.to_signed(), int(dut.levelb.value)]
+            assert second == expected(was[4], was[5], was[2], was[6]), f"the second: {was}"
             seen.add(got[2])
             checked += 1
         level = rng.randrange(16) if rng else 0
@@ -65,7 +68,9 @@ async def run(dut, inputs, rng=None):
         dut.t.value = t & M32
         dut.q.value = q & M32
         dut.level_in.value = level
-        on_the_way.append((s, t, q, level))
+        sb, tb, levelb = other.getrandbits(32), other.getrandbits(32) >> other.randrange(32), other.randrange(16)
+        dut.sb.value, dut.tb.value, dut.levelb_in.value = sb, tb, levelb
+        on_the_way.append((s, t, q, level, sb, tb, levelb))
     return checked, seen
 
 
@@ -134,6 +139,7 @@ async def no_perspective(dut):
         if i < len(values):
             dut.s.value, dut.t.value, dut.q.value = values[i]
             dut.level_in.value = 0
+            dut.sb.value = dut.tb.value = dut.levelb_in.value = 0
 
 
 def test_rast_persp():

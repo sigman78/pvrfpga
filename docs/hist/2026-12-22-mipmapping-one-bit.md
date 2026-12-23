@@ -15,6 +15,6 @@ before the second texture, which has the same settings, and on its own, so that 
 Seed 6, the default: 91.97.
 
 **Checks.** The model's tests, lint, five deliberate faults (the fixed level ignored, taken from the wrong bit, the LOD left out where it is needed, worked out where it is not), all
-stopped by `live`; four of them by `levels` too.
+stopped by `live` and by `levels`.
 
 Not on the board: the next bitstream there is to have the second texture.

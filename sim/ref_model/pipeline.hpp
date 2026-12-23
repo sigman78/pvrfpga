@@ -46,7 +46,7 @@ struct World {
 // lowest bits. With two, a block that is fetched takes the place of the one that was not filled last. This is the rule of
 // rtl/shade/rast_cache.sv, and the bench holds the RTL's fetches to it.
 //
-// A lookup is of all the texels a pixel needs, up to four from each of two MIP levels. They must be there together, so it fetches the first
+// A lookup is of up to four texels from each of two MIP levels: of one texture, or one of each of a pixel's two textures. They must be there together, so it fetches the first
 // that is missing and looks again, until none is: a block of the one level can push out one of the other, which is then fetched again
 // (`twice`). At most two of a lookup's blocks are of one set, one of each level, so that ends. With one block in a set it need not, so there each
 // address is looked up for itself.
@@ -54,14 +54,15 @@ struct TexCache {
     int block, sets, ways;
     std::vector<uint32_t> kept;                    // block number + 1, or 0; a set's blocks side by side
     std::vector<uint8_t> filled;                   // for each set: the way filled last
-    uint64_t looked = 0, fetched = 0, twice = 0;
+    uint64_t looked = 0, fetched = 0, twice = 0;   // texels, blocks, blocks again in the same lookup
+    uint64_t lookups = 0;
     uint64_t asked = 0;                            // a sum over the lookups and each one's different blocks, whatever their order;
                                                    // clear() leaves it. Two that asked for the same blocks have the same
     TexCache(int block_words, int n, int in_a_set = 1) : block(block_words), sets(n), ways(in_a_set) { clear(); }
     void clear() {
         kept.assign(size_t(sets * ways), 0);
         filled.assign(size_t(sets), 1);            // the first way is filled first
-        looked = fetched = twice = 0;
+        looked = fetched = twice = lookups = 0;
     }
     bool has(uint32_t addr) const {
         uint32_t b = addr / uint32_t(block), at = b % uint32_t(sets) * uint32_t(ways);
@@ -76,6 +77,7 @@ struct TexCache {
     void use(uint32_t addr) { use(&addr, 1); }
     void use(const uint32_t* addr, int count) {
         looked += uint64_t(count);
+        lookups++;
         for (int i = 0; i < count; i++) {
             bool before = false;
             for (int j = 0; j < i; j++) before |= addr[j] / uint32_t(block) == addr[i] / uint32_t(block);
@@ -98,7 +100,7 @@ struct TexCache {
 };
 
 // A pixel's colour, and the alpha that a translucent one has, from its triangle's record and the six plane values there
-// (red, green, blue, S, T, Q), its depth and its screen position. If
+// (red, green, blue, S, T, Q, the second texture's S and T), its depth and its screen position. If
 // `caches` is given, every texel address is passed to each of them.
 Rgba shade_colour(const Record& r, const uint32_t value[Record::PLANES], int depth, bool translucent, const World& world,
                  std::vector<TexCache>* caches = nullptr);

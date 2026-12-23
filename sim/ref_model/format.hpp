@@ -94,9 +94,19 @@
 //          (DEPTH_LESS ..) and [4] no depth write once more, for the test at the end, [15:8] the alpha,
 //          which the texel's is multiplied by, [23:16] the reference of the alpha test: a pixel
 //          whose alpha is below it is not there, neither its colour nor its depth (0: no test)
-//   21-31  0
+//   21-23  S of the second texture, if there is one (its Q is the first's)
+//   24-26  T of it
+//   27     as 18, [28:0], for the second texture ([20] and [21] are 0)
+//   28     as 19 for it
+//   29     [2:0] how its colour goes over the first's (the functions of field 20, all three bits here), [10:3] its
+//          material's alpha, which its texel's is multiplied by, [11] there is a second texture
+//   30, 31 0
 //
-// Pass 2B reads fields 0 to 20.
+// Pass 2B reads fields 0 to 29.
+//
+// Two textures. The pixel's colour with the first texture (or without one) is what the second goes over, as a translucent
+// pixel goes over the tile's; then comes the fog. The second texture's colour is taken as it is: the vertices' colour has gone into the
+// first. The alpha a translucent triangle has is the first's.
 #pragma once
 #include <array>
 #include <cstdint>
@@ -130,7 +140,7 @@ inline constexpr int COORD_MAX = 1024 * SUB - 1;     // largest vertex coordinat
 inline constexpr int GEOM_RECORD_FIELDS = 16;
 inline constexpr int HSR_FIELDS = 11;                // what Pass 2A reads
 inline constexpr int SHADE_RECORD_FIELDS = 32;
-inline constexpr int SHADE_FIELDS = 21;              // what Pass 2B reads
+inline constexpr int SHADE_FIELDS = 30;              // what Pass 2B reads
 
 struct Record {
     std::array<uint32_t, GEOM_RECORD_FIELDS> geom{};    // the geometry record
@@ -176,7 +186,17 @@ struct Record {
         return c < 0 ? 0 : c > 255 ? 255 : c;
     }
 
-    static constexpr int PLANES = 6;   // of the shading record: red, green, blue, S, T, Q
+    static constexpr int PLANES = 8;   // of the shading record: red, green, blue, S, T, Q, and the second texture's S and T
+    static constexpr int plane_at(int i) { return i < 6 ? 3 * i : 21 + 3 * (i - 6); }   // the field of plane i's start
+    bool has_second() const { return shade[29] >> 11 & 1; }
+    int second_blend() const { return int(shade[29] & 7); }
+    int second_alpha() const { return int(shade[29] >> 3 & 255); }
+    // The second texture as the first of a record.
+    Record second() const {
+        Record r;
+        r.shade[18] = shade[27], r.shade[19] = shade[28];
+        return r;
+    }
     uint16_t lod_base() const { return uint16_t(shade[18]); }
     bool textured() const { return shade[18] >> 16 & 1; }
     bool filtered() const { return shade[18] >> 17 & 1; }

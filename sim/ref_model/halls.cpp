@@ -234,11 +234,11 @@ const Eye EYES[8] = {
 }  // namespace
 
 // The seed: its last digit, 1 to 8, is where the eye is. Tens: 0 the light maps as a second pass, 1 none; plus 2: the walls
-// bilinear with the nearest MIP level, not trilinear.
+// bilinear with the nearest MIP level, not trilinear; plus 4: the light maps as the walls' second texture.
 std::vector<Record> scene_halls(unsigned seed, World& world) {
     static const Level level = build();
     const Eye& eye = EYES[(seed % 10 + 7) % 8];
-    const bool lit = !(seed / 10 & 1), trilinear = !(seed / 10 & 2);
+    const bool lit = !(seed / 10 & 1), trilinear = !(seed / 10 & 2), at_once = seed / 10 & 4;
 
     const std::array<Texture, LOOKS> looks = all_looks(world, std::make_integer_sequence<int, LOOKS>());
     std::vector<Texture> pages;
@@ -289,16 +289,18 @@ std::vector<Record> scene_halls(unsigned seed, World& world) {
         wall.tex = looks[size_t(f.look)], wall.trilinear = trilinear;
         light.tex = pages[size_t(f.page)], light.mip = light.trilinear = false;
         light.blend = BLEND_MULTIPLY, light.depth_func = DEPTH_EQUAL, light.depth_write = false;
+        light.pair = 1;
+        if (lit && at_once) wall.second = std::make_shared<Material>(light);
         std::vector<Vertex> a, b;
         for (const Corner& c : shape) {
-            Vertex v{SCREEN_W / 2 + focal * c.e.x / c.e.z, SCREEN_H / 2 - focal * c.e.y / c.e.z, far * (c.e.z - near) / (c.e.z * (far - near)), 255, 255, 255, c.u, c.v, c.e.z};
+            Vertex v{SCREEN_W / 2 + focal * c.e.x / c.e.z, SCREEN_H / 2 - focal * c.e.y / c.e.z, far * (c.e.z - near) / (c.e.z * (far - near)), 255, 255, 255, c.u, c.v, c.e.z, c.lu, c.lv};
             a.push_back(v);
             v.u = c.lu, v.v = c.lv;
             b.push_back(v);
         }
         for (size_t i = 1; i + 1 < shape.size(); i++) {
             submit(first, a[0], a[i], a[i + 1], false, wall);
-            if (lit) submit(second, b[0], b[i], b[i + 1], true, light);
+            if (lit && !at_once) submit(second, b[0], b[i], b[i + 1], true, light);
         }
     }
     first.insert(first.end(), second.begin(), second.end());

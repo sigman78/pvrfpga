@@ -85,10 +85,8 @@ module shade_pipe #(
     input  logic [31:0]          in_t,
     input  logic [31:0]          in_q,
     input  logic [3:0]           in_level,      // the texture's MIP level it is drawn from
-    input  logic [3:0]           in_frac,       // and how far it is from there to the next, in sixteenths
     input  logic                 in_texture,
     input  logic                 in_filter,
-    input  logic                 in_trilinear,  // a blend of that level and the next: there is one, and in_frac is not 0
     input  logic                 in_fog,
     input  logic [1:0]           in_fade,       // what it fades to: 0 the fog's colour, 1 black, 2 white, 3 the grey 128
     /* verilator lint_off UNUSEDSIGNAL */
@@ -99,6 +97,29 @@ module shade_pipe #(
     input  logic [3:0]           in_wrap,       // beyond the texture's sides, [1:0] across, [3:2] down:
                                                 // 0 it repeats, 1 its edge goes on, 2 it is mirrored
     input  logic [1:0]           in_tex_format, // a texel's word: 0 RGB565, 1 ARGB1555, 2 ARGB4444
+
+    // A second lookup in the same clock, with everything of its own but Q: the same texture's next MIP level, or the
+    // pixel's second texture.
+    input  logic                 in_two,        // there is one
+    input  logic [3:0]           in_frac,       // the next level: how far it is to there, in sixteenths; 0 for a second texture
+    input  logic [31:0]          in_sb,
+    input  logic [31:0]          in_tb,
+    input  logic [3:0]           in_levelb,
+    input  logic                 in_filterb,
+    /* verilator lint_off UNUSEDSIGNAL */
+    input  logic [AW-1:0]        in_tex_baseb,
+    /* verilator lint_on UNUSEDSIGNAL */
+    input  logic [3:0]           in_tex_nub,
+    input  logic [3:0]           in_tex_nvb,
+    input  logic [3:0]           in_wrapb,
+    input  logic [1:0]           in_tex_formatb,
+
+    // The second texture's colour over the first's (rast_over.sv). A pixel with a texture of two levels comes twice, once for each texture.
+    input  logic                 in_pair,       // the second lookup is the second texture
+    input  logic                 in_first,      // the pixel's first of two visits: nothing comes out, its colour is kept
+    input  logic                 in_second,     // the second, next after it: the textures' own colour goes over the kept one
+    input  logic [2:0]           in_over,       // how
+    input  logic [7:0]           in_over_alpha, // the second material's alpha
 
     output logic                 out_valid,
     output logic [IW-1:0]        out_id,
@@ -135,8 +156,8 @@ module shade_pipe #(
     // ---- the texture coordinates ------------------------------------------------
     localparam int unsigned DIV = 20;
 
-    logic signed [17:0] u_div, v_div;
-    logic [3:0]  level_div;
+    logic signed [17:0] u_div, v_div, ub_div, vb_div;
+    logic [3:0]  level_div, levelb_div;
 
     rast_persp u_persp (
         .clk        (clk),
@@ -144,9 +165,15 @@ module shade_pipe #(
         .t          (in_t),
         .q          (in_q),
         .level_in   (in_level),
+        .sb         (in_sb),
+        .tb         (in_tb),
+        .levelb_in  (in_levelb),
         .u          (u_div),
         .v          (v_div),
-        .level      (level_div)
+        .level      (level_div),
+        .ub         (ub_div),
+        .vb         (vb_div),
+        .levelb     (levelb_div)
     );
 
     // ---- small sums (the sibling's) ---------------------------------------------
@@ -197,8 +224,9 @@ module shade_pipe #(
     localparam int unsigned HIT = QO + 5;     // 29: the cache's answer
     localparam int unsigned MIX = HIT + 5;    // 34: has the texture's colour, from one level
     localparam int unsigned TEX = MIX + 2;    // 36: has it from both
-    localparam int unsigned FOG = TEX + 2;    // 38: has the amount of fog
-    localparam int unsigned OUT = FOG + 2;    // 40: is in the fog
+    localparam int unsigned OVR = TEX + 5;    // 41: the second texture is over the first
+    localparam int unsigned FOG = OVR + 1;    // 42: has the amount of fog
+    localparam int unsigned OUT = FOG + 2;    // 44: is in the fog
 
     // What goes with the pixel all the way, as one word.
     typedef struct packed {
@@ -206,8 +234,11 @@ module shade_pipe #(
         logic [IW-1:0]  id;
         logic [31:0]    c;        // its own colour: alpha, red, green, blue
         logic [1:0]     fade;
-        logic           trilinear;      // it is of two levels,
-        logic [3:0]     frac;     //   this far from the first to the second; 0 if it is not
+        logic           two;      // there is a second lookup
+        logic [3:0]     frac;     // this far from the first lookup's colour to the second's; 0 unless they are two levels
+        logic           pair, first, second;
+        logic [2:0]     over;
+        logic [7:0]     over_alpha;
         logic           texture;
         logic           filter;
         logic           fog;
@@ -215,13 +246,19 @@ module shade_pipe #(
         logic [BKW-1:0] base;     // the texture's address, in blocks
         logic [3:0]     nu;
         logic [3:0]     nv;
+        logic           filterb;  // the second lookup's
+        logic [1:0]     howb;
+        logic [BKW-1:0] baseb;
+        logic [3:0]     nub;
+        logic [3:0]     nvb;
     } along_t;
 
     along_t along_in, along_21;
     assign along_in = '{z: in_depth, id: in_id, c: {in_alpha, clamp8(in_rgb[2]), clamp8(in_rgb[1]), clamp8(in_rgb[0])},
-                        fade: in_fade, trilinear: in_trilinear, frac: in_trilinear ? in_frac : 4'd0,
+                        fade: in_fade, two: in_two, frac: in_frac, pair: in_pair, first: in_first, second: in_second, over: in_over, over_alpha: in_over_alpha,
                         texture: in_texture, filter: in_filter, fog: in_fog, how: in_tex_format, base: in_tex_base[AW-1:BLOCK],
-                        nu: in_tex_nu, nv: in_tex_nv};
+                        nu: in_tex_nu, nv: in_tex_nv, filterb: in_filterb, howb: in_tex_formatb, baseb: in_tex_baseb[AW-1:BLOCK],
+                        nub: in_tex_nub, nvb: in_tex_nvb};
 
     delay_line #(.WIDTH($bits(along_t)), .DELAY(QIN + 1)) u_wait (
         .clk, .in(along_in), .out(along_21)
@@ -230,9 +267,12 @@ module shade_pipe #(
     // What the stages around the division's end need of it, two clocks earlier.
     logic [3:0] nu_19, nv_19, wrap_19, wrap_20;
     logic       filter_19, filter_20;
+    logic [3:0] nub_19, nvb_19, wrapb_19, wrapb_20;
+    logic       filterb_19, filterb_20;
 
-    delay_line #(.WIDTH(13), .DELAY(QIN - 1)) u_early (
-        .clk, .in({in_wrap, in_tex_nu, in_tex_nv, in_filter}), .out({wrap_19, nu_19, nv_19, filter_19})
+    delay_line #(.WIDTH(26), .DELAY(QIN - 1)) u_early (
+        .clk, .in({in_wrap, in_tex_nu, in_tex_nv, in_filter, in_wrapb, in_tex_nub, in_tex_nvb, in_filterb}),
+        .out({wrap_19, nu_19, nv_19, filter_19, wrapb_19, nub_19, nvb_19, filterb_19})
     );
 
     logic           pv [0:QIN];        // there is a pixel in the stage
@@ -240,7 +280,7 @@ module shade_pipe #(
     logic signed [18:0] uq_20, vq_20;
     logic [3:0]     ku_20, kv_20;
     logic [TB:0]    wide_20, high_20;  // the level's size, 1 << ku and 1 << kv
-    logic signed [18:0] uq_20b, vq_20b;     // the same for the next level
+    logic signed [18:0] uq_20b, vq_20b;     // the same for the second lookup
     logic [3:0]     ku_20b, kv_20b;
     logic [TB:0]    wide_20b, high_20b;
 
@@ -278,12 +318,11 @@ module shade_pipe #(
     wire [3:0]      ku_div = (nu_19 > level_div) ? nu_19 - level_div : 4'd0;
     wire [3:0]      kv_div = (nv_19 > level_div) ? nv_19 - level_div : 4'd0;
 
-    // The next level's size: half, but one texel at least.
-    wire [3:0]      ku_divb = (nu_19 > level_div) ? nu_19 + ~level_div : 4'd0;
-    wire [3:0]      kv_divb = (nv_19 > level_div) ? nv_19 + ~level_div : 4'd0;
+    wire [3:0]      ku_divb = (nub_19 > levelb_div) ? nub_19 - levelb_div : 4'd0;
+    wire [3:0]      kv_divb = (nvb_19 > levelb_div) ? nvb_19 - levelb_div : 4'd0;
 
     // The queue, and what comes out of it.
-    localparam int unsigned LW = 12 + 2 * $bits(place_t) + 8;       // of each level
+    localparam int unsigned LW = 12 + 2 * $bits(place_t) + 8;       // of each lookup
     localparam int unsigned QW = $bits(along_t) + 2 * LW;
 
     logic           v_24;
@@ -312,11 +351,14 @@ module shade_pipe #(
     logic [7:0]      from [QO+2:HIT];      // which quarter each of the four texels comes from
     logic [7:0]      fromb [QO+2:HIT];
     logic [3:0][15:0] texel_30, texel_30b;
-    logic [3:0][7:0] tex_32, tex_32b;      // the colour of each level
+    logic [3:0][7:0] tex_32, tex_32b;      // the colour of each lookup
+    logic [31:0]     t_33b, tex_33b;       // the second's by itself, as a second texture
     logic [7:0]      t_33 [4];             // the first a stage on,
     logic signed [8:0] gap_33 [4];         //   and the second less the first
     logic [7:0]      tex_33 [4];
-    logic [31:0]       c_34, c_35;
+    logic [31:0]       c_34, c_34o, c_35;
+    logic [31:0]       s_34;            // the second texture's colour
+    logic [31:0]       kept;            // what a pixel's first visit gave
     logic [8:0]        by1 [4];         // the colour's channels plus one, for stage TEX
     logic signed [8:0] step_35 [3];
     logic [8:0]        weight_35;
@@ -325,9 +367,20 @@ module shade_pipe #(
     logic [23:0]       c_37f;           // in the fog
     logic [7:0]        a_37;
 
-    // What the pixel in stage TEX + 1 fades to.
-    wire [23:0]        fog_wide = (sa[TEX+1].fade == 2'd3) ? 24'h808080 : (sa[TEX+1].fade == 2'd1) ? 24'd0
-                                : (sa[TEX+1].fade == 2'd2) ? 24'hFFFFFF : expand565(fog_color);
+    // The second texture over the first.
+    rast_over u_over (
+        .clk,
+        .on   (sa[TEX+1].pair || sa[TEX+1].second),
+        .how  (sa[TEX+1].over),
+        .alpha(sa[TEX+1].over_alpha),
+        .s    (s_34),
+        .d    (sa[TEX+1].second ? kept : c_34),
+        .c    (c_34o)
+    );
+
+    // What the pixel in stage OVR fades to.
+    wire [23:0]        fog_wide = (sa[OVR].fade == 2'd3) ? 24'h808080 : (sa[OVR].fade == 2'd1) ? 24'd0
+                                : (sa[OVR].fade == 2'd2) ? 24'hFFFFFF : expand565(fog_color);
 
     // The amount of fog at the pixel's depth; none for a pixel without fog.
     rast_fog u_fog (
@@ -416,14 +469,14 @@ module shade_pipe #(
         if (!sa[QO+1].texture)     need_25 = 4'b0000;
         else if (!sa[QO+1].filter) need_25 = 4'b0001 << q00_25;
         else                       need_25 = 4'b1111;
-        if (!sa[QO+1].trilinear)   need_25b = 4'b0000;          // (it has a texture then)
-        else if (!sa[QO+1].filter) need_25b = 4'b0001 << q00_25b;
-        else                       need_25b = 4'b1111;
+        if (!sa[QO+1].two)          need_25b = 4'b0000;
+        else if (!sa[QO+1].filterb) need_25b = 4'b0001 << q00_25b;
+        else                        need_25b = 4'b1111;
     end
 
     // 31 to 34
     rast_bilinear u_filter  (.clk, .texel(texel_30),  .how(sa[HIT+1].how), .fu(fu[HIT+2]),  .fv(fv[HIT+4]),  .color(tex_32));
-    rast_bilinear u_filterb (.clk, .texel(texel_30b), .how(sa[HIT+1].how), .fu(fub[HIT+2]), .fv(fvb[HIT+4]), .color(tex_32b));
+    rast_bilinear u_filterb (.clk, .texel(texel_30b), .how(sa[HIT+1].howb), .fu(fub[HIT+2]), .fv(fvb[HIT+4]), .color(tex_32b));
 
     always_ff @(posedge clk) begin
         pv[0] <= emit && !rst;
@@ -438,8 +491,10 @@ module shade_pipe #(
         kv_20     <= kv_div;
         wide_20   <= (TB + 1)'(1) << ku_div;
         high_20   <= (TB + 1)'(1) << kv_div;
-        uq_20b    <= filter_19 ? 19'(u_div >>> 1) - 19'sd8 : 19'(u_div >>> 1);
-        vq_20b    <= filter_19 ? 19'(v_div >>> 1) - 19'sd8 : 19'(v_div >>> 1);
+        uq_20b    <= filterb_19 ? 19'(ub_div) - 19'sd8 : 19'(ub_div);
+        vq_20b    <= filterb_19 ? 19'(vb_div) - 19'sd8 : 19'(vb_div);
+        filterb_20 <= filterb_19;
+        wrapb_20  <= wrapb_19;
         ku_20b    <= ku_divb;
         kv_20b    <= kv_divb;
         wide_20b  <= (TB + 1)'(1) << ku_divb;
@@ -456,10 +511,10 @@ module shade_pipe #(
         ku_21b    <= ku_20b;
         kv_21b    <= kv_20b;
         turns_21b <= (ku_20b < kv_20b) ? ku_20b : kv_20b;
-        pu_21b    <= place(uq_20b[18:4], wide_20b, wrap_20[1:0]);
-        pv_21b    <= place(vq_20b[18:4], high_20b, wrap_20[3:2]);
-        fu_21b    <= filter_20 ? uq_20b[3:0] : 4'd0;
-        fv_21b    <= filter_20 ? vq_20b[3:0] : 4'd0;
+        pu_21b    <= place(uq_20b[18:4], wide_20b, wrapb_20[1:0]);
+        pv_21b    <= place(vq_20b[18:4], high_20b, wrapb_20[3:2]);
+        fu_21b    <= filterb_20 ? uq_20b[3:0] : 4'd0;
+        fv_21b    <= filterb_20 ? vq_20b[3:0] : 4'd0;
 
         // After the queue. A miss empties stages 25 to 29: the queue gives
         // those pixels again.
@@ -494,7 +549,7 @@ module shade_pipe #(
         su1_25b   <= interleave(u1_24b, turns_24b, 1'b0);
         sv0_25b   <= interleave(v0_24b, turns_24b, 1'b1);
         sv1_25b   <= interleave(v1_24b, turns_24b, 1'b1);
-        start_25b <= starts(along_24.nu, along_24.nv) & above(5'(ku_24b) + 5'(kv_24b));
+        start_25b <= starts(along_24.nub, along_24.nvb) & above(5'(ku_24b) + 5'(kv_24b));
 
         // 26: the cache is asked.
         lk_valid <= sv[QO+1] && !lk_miss && !rst;
@@ -502,7 +557,7 @@ module shade_pipe #(
         for (int qt = 0; qt < 4; qt++) begin
             lk_block[qt] <= sa[QO+1].base + BKW'(addr_25[qt][2*TB+1:BLOCK]);
             lk_word[qt]  <= addr_25[qt][BLOCK-1:2];
-            lk_block[qt+4] <= sa[QO+1].base + BKW'(addr_25b[qt][2*TB+1:BLOCK]);
+            lk_block[qt+4] <= sa[QO+1].baseb + BKW'(addr_25b[qt][2*TB+1:BLOCK]);
             lk_word[qt+4]  <= addr_25b[qt][BLOCK-1:2];
         end
         from[QO+2]  <= {q11_25, q10_25, q01_25, q00_25};
@@ -524,25 +579,29 @@ module shade_pipe #(
             gap_33[ch] <= $signed({1'b0, tex_32b[ch]}) - $signed({1'b0, tex_32[ch]});
             tex_33[ch] <= lerp_level(t_33[ch], gap_33[ch], sa[TEX-1].frac);
         end
+        t_33b   <= tex_32b;
+        tex_33b <= t_33b;
 
         // 34
         c_34 <= sa[TEX].texture ? {modulate(tex_33[3], by1[3]), modulate(tex_33[2], by1[2]),
                                    modulate(tex_33[1], by1[1]), modulate(tex_33[0], by1[0])}
                                 : sa[TEX].c;
+        s_34 <= sa[TEX].pair ? tex_33b : {tex_33[3], tex_33[2], tex_33[1], tex_33[0]};
+        if (sv[TEX+1] && sa[TEX+1].first) kept <= c_34;
 
         // 35, 36, 37: the fog
         for (int ch = 0; ch < 4; ch++) by1[ch] <= 9'(sa[TEX-1].c[8*ch +: 8]) + 9'd1;
-        c_35 <= c_34;
+        c_35 <= c_34o;
         c_36 <= c_35;
         a_37 <= c_36[31:24];
         for (int ch = 0; ch < 3; ch++) begin
-            step_35[ch]      <= $signed({1'b0, fog_wide[8*ch +: 8]}) - $signed({1'b0, c_34[8*ch +: 8]});
+            step_35[ch]      <= $signed({1'b0, fog_wide[8*ch +: 8]}) - $signed({1'b0, c_34o[8*ch +: 8]});
             share_36[ch]     <= share_of(step_35[ch], weight_35);
             c_37f[8*ch +: 8] <= fog_blend(c_36[8*ch +: 8], share_36[ch]);
         end
     end
 
-    assign out_valid = sv[OUT];
+    assign out_valid = sv[OUT] && !sa[OUT].first;
     assign out_id    = sa[OUT].id;
     assign out_rgb   = c_37f;
     assign out_alpha = a_37;
@@ -552,8 +611,8 @@ module shade_pipe #(
             on_the_way <= '0;
             room       <= 1'b1;
         end else begin
-            on_the_way <= on_the_way + CW'(emit) - CW'(out_valid);
-            room       <= (on_the_way + CW'(emit) - CW'(out_valid)) != CW'(DEPTH);
+            on_the_way <= on_the_way + CW'(emit) - CW'(sv[OUT]);
+            room       <= (on_the_way + CW'(emit) - CW'(sv[OUT])) != CW'(DEPTH);
         end
     end
 
@@ -561,10 +620,19 @@ module shade_pipe #(
 
     // ---- the pipeline's own claims, checked in simulation -------------------------
 `ifndef SYNTHESIS
+    logic expect_second;
     always_ff @(posedge clk) begin
+        if (rst) expect_second <= 1'b0;
+        else if (emit) expect_second <= in_first;
         if (!rst) begin
-            assert (!(emit && in_trilinear && !(in_texture && in_frac != 4'd0)))
-                else $error("shade_pipe: a pixel of two levels without a texture, or whose second level has no weight");
+            assert (!(emit && in_frac != 4'd0 && !(in_texture && in_two && !in_pair)))
+                else $error("shade_pipe: a way to the next level, and it is not looked up");
+            assert (!(emit && in_two && !in_pair && in_frac == 4'd0))
+                else $error("shade_pipe: a next level that has no weight");
+            assert (!(emit && (in_first && in_second || in_pair && (in_first || in_second))))
+                else $error("shade_pipe: a pixel's visit is of two kinds");
+            if (emit) assert (in_second == expect_second)
+                else $error("shade_pipe: a pixel's second visit is not right behind its first");
         end
     end
 `endif

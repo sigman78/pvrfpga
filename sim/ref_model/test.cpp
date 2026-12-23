@@ -485,7 +485,7 @@ void test_indexed() {
             CHECK(s.depth_error_max < 4, "%s: depth %.2f units off at a vertex", name, s.depth_error_max);
             CHECK(s.texel_error_max < 0.1, "%s: texture coordinates %.3f texels off at a vertex", name, s.texel_error_max);
             CHECK(s.lod_off_max <= 6, "%s: MIP level %d sixteenths from the PC's", name, s.lod_off_max);
-            CHECK(frame.words() == 4 + 9 * frame.vertices.size() + 3 * frame.triangles.size() + 8 * frame.materials.size() + 301 +
+            CHECK(frame.words() == 4 + (frame.long_vertices() ? 12 : 9) * frame.vertices.size() + 3 * frame.triangles.size() + 8 * frame.materials.size() + 301 +
                                        frame.entries.size(), "%s: words", name);
             if (frame.fits()) {
                 std::vector<uint16_t> words = frame.pack();
@@ -514,12 +514,15 @@ void test_indexed() {
         IndexedFrame f, g;
         IndexedMaterial m;
         m.texture = true, m.tex_nu = m.tex_nv = 6;
-        f.materials = {m};
+        IndexedMaterial two = m;
+        two.pair = 1, m.second = 1;
+        f.materials = {m, two};
         f.triangles = {IndexedTriangle{{0, 1, 2}, 0}};
         for (int k = 0; k < 3; k++) {
             IndexedVertex v;
             v.x = any(16 * 500), v.y = any(16 * 400), v.z = 1 + any(65533), v.r = any(255), v.g = any(255), v.b = any(255);
             v.e = any(3), v.q = (1u << 23) + uint32_t(any((1 << 23) - 1)), v.s = any(1 << 22) - (1 << 21), v.t = any(1 << 22) - (1 << 21);
+            v.s2 = any(1 << 18) - (1 << 17), v.t2 = any(1 << 18) - (1 << 17);
             f.vertices.push_back(v);
         }
         g = f;
@@ -535,8 +538,8 @@ void test_indexed() {
             same &= p[1] == q[1] && p[2] == q[2] && p[0] == q[0] + q[1] * uint32_t(TILE) + q[2] * uint32_t(TILE);
         };
         plane(&a->geom[8], &b->geom[8]);
-        for (int i = 0; i < Record::PLANES; i++) plane(&a->shade[size_t(3 * i)], &b->shade[size_t(3 * i)]);
-        same &= a->shade[18] == b->shade[18];
+        for (int i = 0; i < Record::PLANES; i++) plane(&a->shade[size_t(Record::plane_at(i))], &b->shade[size_t(Record::plane_at(i))]);
+        same &= a->shade[18] == b->shade[18] && a->shade[27] == b->shade[27];
         CHECK(same, "round %d: a triangle moved by a tile is set up differently", round);
     }
     CHECK(moved > 1000, "only %ld triangles moved", moved);
@@ -761,6 +764,82 @@ void test_modes() {
     std::printf("modes: %ld places beyond a texture's sides by OpenGL's definitions, 3000 biased triangles, the panels and posters\n", looked);
 }
 
+// Two textures at once are the second as a pass of its own over the first: a frame with every triangle of two textures made into
+// two of one, the second translucent, white, where the depth is equal, gives the same image to the last bit. Where two surfaces are at the same
+// depth both second passes show, and not so in one; and fog comes in between. So: scenes without the one, and without the other but in few places.
+IndexedFrame second_as_a_pass(const IndexedFrame& f) {
+    IndexedFrame g = f;
+    std::vector<int> pass_of(f.triangles.size(), -1);
+    for (size_t n = 0; n < f.triangles.size(); n++) {
+        const IndexedMaterial& m = f.materials[f.triangles[n].material];
+        if (!m.second) continue;
+        IndexedMaterial two = f.materials[size_t(m.second)];
+        IndexedTriangle t = f.triangles[n];
+        for (uint16_t& at : t.v) {
+            IndexedVertex v = f.vertices[at];
+            int by = 1 << two.scale;
+            v.s = two.pair ? v.s2 * 16 * by : v.s * by, v.t = two.pair ? v.t2 * 16 * by : v.t * by;
+            v.r = v.g = v.b = 255;
+            at = uint16_t(g.vertices.size());
+            g.vertices.push_back(v);
+        }
+        two.depth_func = DEPTH_EQUAL, two.no_write = true, two.dither = m.dither, two.depth_bias = m.depth_bias, two.cull = m.cull;
+        two.pair = two.scale = 0;
+        t.material = uint8_t(g.materials.size());
+        auto same = std::find(g.materials.begin() + long(f.materials.size()), g.materials.end(), two);
+        if (same != g.materials.end()) t.material = uint8_t(same - g.materials.begin());
+        else g.materials.push_back(two);
+        pass_of[n] = int(g.triangles.size());
+        g.triangles.push_back(t);
+    }
+    for (IndexedMaterial& m : g.materials) m.second = 0;
+    for (IndexedVertex& v : g.vertices) v.s2 = v.t2 = 0;
+    g.entries.clear();
+    for (size_t tile = 0; tile < size_t(TILES); tile++) {
+        uint32_t from = f.offset[tile], to = f.offset[tile + 1];
+        g.offset[tile] = uint32_t(g.entries.size());
+        for (bool pass : {false, true})
+            for (uint32_t i = from; i < to; i++) {
+                int n = pass_of[f.entries[i] & 0xFFF];
+                if (!pass) g.entries.push_back(f.entries[i]);
+                else if (n >= 0) g.entries.push_back(uint16_t(n) | ENTRY_TRANSLUCENT);
+            }
+    }
+    g.offset[TILES] = uint32_t(g.entries.size());
+    return g;
+}
+
+void test_two_textures() {
+    long triangles = 0, most = 0;
+    struct Case {
+        const char* name;
+        unsigned seed;
+        long allowed;
+    };
+    for (auto [name, seed, allowed] : {Case{"pairs", 1, 0}, Case{"pairs", 2, 0}, Case{"pairs", 3, 0}, Case{"pairs", 4, 0}, Case{"halls", 41, 200}, Case{"halls", 44, 200},
+                                       Case{"halls", 63, 200}}) {
+        World world;
+        SourceLog log;
+        log_sources(&log);
+        auto pb = find_scene(name)->make(seed, world);
+        log_sources(nullptr);
+        IndexedFrame once = build_indexed(pb, log), twice = second_as_a_pass(once);
+        CHECK(once.fits() && once.long_vertices() && !twice.long_vertices(), "%s %u: the frame", name, seed);
+        IndexedStats a, b;
+        Frame one = render_indexed(once, world, &a), two = render_indexed(twice, world, &b);
+        long differ = 0;
+        for (size_t i = 0; i < one.size(); i++) differ += one[i] != two[i];
+        CHECK(differ <= allowed, "%s %u: %ld pixels are not as with a second pass", name, seed, differ);
+        triangles += long(twice.triangles.size() - once.triangles.size()), most = std::max(most, differ);
+        CHECK(twice.triangles.size() > once.triangles.size() + 50, "%s %u: only %zu triangles of two textures", name, seed, twice.triangles.size() - once.triangles.size());
+        // One lookup a pixel, unless one of the textures is of two levels there.
+        const TexCache &c = a.passes.shade.caches[0], &d = b.passes.shade.caches[0];
+        CHECK(c.lookups <= d.lookups && (allowed ? c.looked <= d.looked : c.looked == d.looked), "%s %u: %llu lookups of %llu texels in one pass, %llu of %llu in two", name, seed,
+              (unsigned long long)c.lookups, (unsigned long long)c.looked, (unsigned long long)d.lookups, (unsigned long long)d.looked);
+    }
+    std::printf("two textures: %ld triangles as with a second pass, at most %ld pixels not (surfaces at equal depth)\n", triangles, most);
+}
+
 // A material with a fixed MIP level is sampled from that level, with perspective and without, bilinear and trilinear.
 void test_fixed_level() {
     World world;
@@ -780,7 +859,7 @@ void test_fixed_level() {
                 const Record& r = pb.at(0);
                 for (int y = 2; y < 190; y += 17) {
                     uint32_t value[Record::PLANES];
-                    for (int i = 0; i < Record::PLANES; i++) value[i] = r.shade[3 * i] + r.shade[3 * i + 1] * 4 + r.shade[3 * i + 2] * uint32_t(y);
+                    for (int i = 0; i < 6; i++) value[i] = r.shade[size_t(3 * i)] + r.shade[size_t(3 * i + 1)] * 4 + r.shade[size_t(3 * i + 2)] * uint32_t(y);
                     int got = to565(shade_colour(r, value, 0, false, world), 0, 0, false) >> 11;
                     CHECK(got == level, "fixed level %d, w %g at the far vertex, line %d: sampled from level %d", level, away, y, got);
                     looked++;
@@ -1204,6 +1283,7 @@ int run_tests(const std::string& golden) {
     test_indexed();
     test_modes();
     test_fixed_level();
+    test_two_textures();
     test_glass();
     test_texture_alpha();
     test_alpha_test();

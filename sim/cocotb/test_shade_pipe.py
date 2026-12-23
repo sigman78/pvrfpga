@@ -118,12 +118,25 @@ def give(dut, n, case):
     last = max(case["nu"], case["nv"]) if mode >> 7 & 1 and case["levels"] else 0
     level, _, frac = rm.mip_levels(case["q"], case["base"], last)
     level, frac = case.get("level", (level, frac))
-    dut.in_level.value, dut.in_frac.value = level, frac
     dut.in_dither.value = mode >> 3 & 1
     dut.in_texture.value = mode >> 4 & 1
     dut.in_filter.value = mode >> 5 & 1
     dut.in_fog.value = mode >> 9 & 1
-    dut.in_trilinear.value = int(mode >> 10 & 1 and mode >> 4 & 1 and frac != 0)
+    two = int(mode >> 10 & 1 and mode >> 4 & 1 and frac != 0)
+    dut.in_level.value, dut.in_frac.value = level, frac if two else 0
+    # The second lookup is the next level of the same texture, or `pair`, another case's: a second texture's.
+    pair = case.get("pair")
+    other = pair or case
+    dut.in_two.value = int(two or pair is not None)
+    dut.in_pair.value = int(pair is not None)
+    dut.in_sb.value, dut.in_tb.value = other["s"], other["t"]
+    dut.in_levelb.value = pair["level"][0] if pair else min(level + 1, 15)
+    dut.in_filterb.value = other["mode"] >> 5 & 1
+    dut.in_tex_baseb.value = other["address"]
+    dut.in_tex_nub.value, dut.in_tex_nvb.value = other["nu"], other["nv"]
+    dut.in_wrapb.value, dut.in_tex_formatb.value = other.get("wrap", 0), other.get("format", 0)
+    dut.in_first.value, dut.in_second.value = int(case.get("visit") == 1), int(case.get("visit") == 2)
+    dut.in_over.value, dut.in_over_alpha.value = case.get("over", 0), case.get("over_alpha", 0)
     dut.in_tex_base.value = case["address"]
     dut.in_tex_nu.value = case["nu"]
     dut.in_tex_nv.value = case["nv"]
@@ -172,7 +185,7 @@ async def run_group(dut, k, group, rng, gaps, fog_colour=None, before=None):
                 break
     dut.in_valid.value = 0
     for _ in range(200000):
-        if len(got) >= len(group) and not int(dut.busy.value):
+        if len(got) >= len(group) - sum(case.get("visit") == 1 for case in group) and not int(dut.busy.value):
             break
         await FallingEdge(dut.clk)
     await ClockCycles(dut.clk, 50)
@@ -382,6 +395,71 @@ async def two_levels_are_each_of_them_weighted(dut):
     assert not wrong, f"{len(wrong)} of {len(group) // 3} pixels of two levels differ"
 
 
+def over(how, alpha, s, d):
+    """Colour `s` over colour `d` in one of the six ways (docs/gpu-spec.md, OUT-1)."""
+    weight = alpha + (alpha >> 7)
+    way = [lambda s, d: s, lambda s, d: d + (s * weight >> 8), lambda s, d: d + ((s - d) * weight >> 8), lambda s, d: d * (s + 1) >> 8,
+           lambda s, d: 2 * d * (s + 1) >> 8, lambda s, d: d + s - 128][how]
+    return [max(0, min(255, way(a, b))) for a, b in zip(s, d)]
+
+
+@cocotb.test()
+async def two_textures(dut):
+    """A pixel with two textures is the second's colour over the first's, in each of the six ways, whether it goes through once with a
+    lookup of both or twice, once with each: four cases go in for each, the first texture by itself, the second by itself on white, and the two
+    ways of both. Where either has two levels only the second way is there. What each has of its own (place, level, size,
+    wrap, filter, format, address) differs."""
+    await start(dut, 9, 0.1)
+    rng = random.Random(13)
+    group, plan = [], []
+
+    def texture(q):
+        nu, nv = rng.randint(0, 8), rng.randint(0, 8)
+        last = max(nu, nv)
+        level = rng.randint(0, last)
+        return dict(mode=1 << 4 | rng.randrange(2) << 5 | 1 << 7, nu=nu, nv=nv, levels=1, base=0, address=64 * rng.randrange(400), q=q,
+                    s=int(rng.uniform(-1.5, 2.5) * (1 << nu) * q / 4096) & 0xFFFFFFFF, t=int(rng.uniform(-1.5, 2.5) * (1 << nv) * q / 4096) & 0xFFFFFFFF,
+                    level=(level, rng.randint(1, 15) if level < last else 0), wrap=rng.randrange(3) | rng.randrange(3) << 2, format=rng.randrange(3))
+
+    for _ in range(2500):
+        q = rng.choice([1 << 28, 1 << 31, rng.randrange(1 << 27, 1 << 31)])
+        own = {k: rng.choice([0, 255, 128, rng.randrange(256)]) for k in ("r", "g", "b", "alpha")}
+        one, two = (dict(texture(q), x=0, y=0, depth=0, **own) for _ in range(2))
+        if rng.random() < 0.1:
+            one["mode"] = 0                     # no first texture: the pixel's own colour
+        for case in one, two:
+            case["mode"] |= rng.choice([0, 0, 1]) << 10 if case["mode"] else 0
+        how, alpha = rng.randrange(6), rng.choice([0, 127, 128, 255, rng.randrange(256)])
+        blend = dict(over=how, over_alpha=alpha)
+        levels = any(case["mode"] >> 10 & 1 and case["level"][1] for case in (one, two))
+        at = len(plan)
+        group += [one, dict(two, r=255, g=255, b=255, alpha=255)]
+        plan += [("one", at), ("two", at)]
+        ways = [[dict(one, visit=1), dict(two, visit=2, **blend)]] + ([] if levels else [[dict(one, pair=two, **blend)]])
+        rng.shuffle(ways)
+        for way in ways:
+            group += way
+            plan.append(("both" if len(way) == 1 else "twice", at, how, alpha))
+    before = []
+    got = await run_group(dut, 0, group, rng, 0.05, before=before)
+    assert [n for n, _ in got] == [n & 0xFFF for n, case in enumerate(group) if case.get("visit") != 1]
+    colours = [[rgb >> 16, rgb >> 8 & 255, rgb & 255, alpha] for rgb, alpha in before]
+    wrong, seen = [], set()
+    for n, (kind, at, *blend) in enumerate(plan):
+        if not blend:
+            continue
+        how, alpha = blend
+        d, s = colours[at], colours[at + 1]
+        want = over(how, s[3] * (alpha + 1) >> 8, s[:3], d[:3]) + [d[3]]
+        seen.add((kind, how))
+        if colours[n] != want:
+            wrong.append((n, kind, how, alpha, s, d, colours[n], want))
+    for line in wrong[:5]:
+        cocotb.log.error(f"{line}")
+    assert not wrong, f"{len(wrong)} pixels differ"
+    assert len(seen) == 12
+
+
 def wraps_word(wrap):
     return wrap[0] | wrap[1] << 2
 
@@ -393,7 +471,7 @@ def test_shade_pipe():
     runner.build(
         sources=[ROOT / "sim" / "cocotb" / "tb_shade.sv", rtl / "shade" / "shade_pipe.sv", rtl / "shade" / "dither.sv", rtl / "shade" / "rast_persp.sv",
                  rtl / "shade" / "rast_recip.sv", rtl / "common" / "leading_zeros.sv", rtl / "shade" / "rast_fog.sv", rtl / "shade" / "rast_queue.sv",
-                 rtl / "shade" / "rast_cache.sv", rtl / "shade" / "rast_texram.sv", rtl / "shade" / "rast_bilinear.sv", rtl / "common" / "ram_write_or_read.sv", rtl / "common" / "delay_line.sv",
+                 rtl / "shade" / "rast_cache.sv", rtl / "shade" / "rast_texram.sv", rtl / "shade" / "rast_bilinear.sv", rtl / "shade" / "rast_over.sv", rtl / "common" / "ram_write_or_read.sv", rtl / "common" / "delay_line.sv",
                  rtl / "common" / "ram_dual_clock.sv", rtl / "common" / "promise.sv"],
         hdl_toplevel="tb_shade",
         build_args=["-Wall", "-Wno-fatal", "--assert"],

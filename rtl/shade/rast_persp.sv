@@ -45,10 +45,16 @@ module rast_persp (
     input  logic [31:0] t,          // signed
     input  logic [31:0] q,          // not signed; 0 is taken as 1
     input  logic [3:0]  level_in,   // the texture's MIP level to draw from
+    input  logic [31:0] sb,         // another place, of the same pixel, with the same Q: the same for it
+    input  logic [31:0] tb,
+    input  logic [3:0]  levelb_in,
 
     output logic signed [17:0] u,   // 20 clocks later: sixteenths of a texel of the level
     output logic signed [17:0] v,
-    output logic [3:0]  level       // with them: level_in
+    output logic [3:0]  level,      // with them: level_in
+    output logic signed [17:0] ub,
+    output logic signed [17:0] vb,
+    output logic [3:0]  levelb
 );
     localparam int unsigned DIV = 16;   // clocks the reciprocal takes
 
@@ -64,7 +70,7 @@ module rast_persp (
     // Clock 1.
     logic [4:0]  zeros;
     logic [4:0]  n_1;
-    logic [31:0] s_1, t_1, q_1;
+    logic [31:0] s_1, t_1, q_1, sb_1, tb_1;
 
     leading_zeros u_zeros (
         .x(q),
@@ -78,12 +84,14 @@ module rast_persp (
     logic [14:0] mantissa_2;
 
     // The level waits for the division: [19] is 19 clocks after it came in.
-    logic [3:0]  level_19;
-    delay_line #(.WIDTH(4), .DELAY(19)) u_level (.clk, .in(level_in), .out(level_19));
+    logic [3:0]  level_19, levelb_19;
+    delay_line #(.WIDTH(8), .DELAY(19)) u_level (.clk, .in({level_in, levelb_in}), .out({level_19, levelb_19}));
 
     // S and T wait for the reciprocal: [k] is k clocks after clock 2.
     logic signed [17:0] sw [0:DIV];
     logic signed [17:0] tw [0:DIV];
+    logic signed [17:0] sbw [0:DIV];
+    logic signed [17:0] tbw [0:DIV];
 
     logic [16:0] r;
 
@@ -97,28 +105,41 @@ module rast_persp (
     /* verilator lint_off UNUSEDSIGNAL */
     wire signed [35:0] su = sw[DIV] * $signed({1'b0, r});
     wire signed [35:0] tv = tw[DIV] * $signed({1'b0, r});
+    wire signed [35:0] sub = sbw[DIV] * $signed({1'b0, r});
+    wire signed [35:0] tvb = tbw[DIV] * $signed({1'b0, r});
     /* verilator lint_on UNUSEDSIGNAL */
-    logic signed [17:0] u_19, v_19;
+    logic signed [17:0] u_19, v_19, ub_19, vb_19;
 
     always_ff @(posedge clk) begin
         n_1 <= zeros;
         s_1 <= s;
         t_1 <= t;
         q_1 <= q;
+        sb_1 <= sb;
+        tb_1 <= tb;
 
         mantissa_2 <= q_shifted[30:16];
         sw[0]      <= window(s_1, n_1);
         tw[0]      <= window(t_1, n_1);
+        sbw[0]     <= window(sb_1, n_1);
+        tbw[0]     <= window(tb_1, n_1);
         for (int k = 1; k <= DIV; k++) begin
             sw[k] <= sw[k-1];
             tw[k] <= tw[k-1];
+            sbw[k] <= sbw[k-1];
+            tbw[k] <= tbw[k-1];
         end
 
         u_19 <= su[33:16];
         v_19 <= tv[33:16];
+        ub_19 <= sub[33:16];
+        vb_19 <= tvb[33:16];
 
         u     <= u_19 >>> level_19;
         v     <= v_19 >>> level_19;
         level <= level_19;
+        ub     <= ub_19 >>> levelb_19;
+        vb     <= vb_19 >>> levelb_19;
+        levelb <= levelb_19;
     end
 endmodule

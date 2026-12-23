@@ -1,8 +1,9 @@
 # Two textures on a pixel
 
-Planning document, 2026-12-22. **Proposed; only what "Decided" lists is decided.** A prototype of the two-way cache and of both textures at each pixel is on
+**Built 2026-12-22 on branch `dual-texturing`, frame format 8, all but the alpha at the vertex and the "white" bit: `hist/2026-12-22-two-textures.md`.** With the display's load `halls` with light maps takes 24% (bilinear) and 12% (trilinear)
+fewer clocks than with a second pass. What follows is the planning document from before that. A prototype of the two-way cache and of both textures at each pixel is on
 the branch `multitexture`. It gave the frame times below in simulation and meets the clock in 13 of 16 placements; "The prototype" says what it is and is not.
-Would close TEX-24 (its multitexture part), OUT-18, FRM-3 and SHD-6 of `gpu-spec.md`. Numbers called estimates are
+Closes TEX-27, FRM-3 and SHD-6 in part, and with the alpha at the vertex OUT-18 of `gpu-spec.md`. Numbers called estimates are
 estimates; the rest is counted in the model or measured in simulation of today's RTL. The scenes are made up: a corridor
 that fills the screen, and the town with a coarser floor, each with a light map on everything, no fog.
 

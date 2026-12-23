@@ -6,9 +6,9 @@
 // What comes out is sim/ref_model/pipeline.cpp, Shade::tile ("way B"): one
 // pass over the tile's pixels in order, whatever triangle each belongs to.
 //
-// The records. A shading record is 40 words (sim/ref_model/format.hpp: six
+// The records. A shading record is 30 words (sim/ref_model/format.hpp: eight
 // planes of start, per pixel across and per pixel down; the modes; the
-// texture), set up from the triangle's vertices by rtl/tile/tile_attr.sv. As
+// textures), set up from the triangle's vertices by rtl/tile/tile_attr.sv. As
 // in the model the records of the last 16 triangles set up are kept, from
 // tile to tile, and the one set up first goes first: RECORDS counts the same
 // set-ups as the model.
@@ -60,7 +60,10 @@
 //   S   the products, in halves of 16 bits
 //   V   the halves put together
 //   P   the sums: what the pixel pipeline takes, into the queue; and in the four clocks after that
-//       the pixel's MIP level (rtl/shade/rast_level.sv), into the same queue
+//       the pixel's MIP level (rtl/shade/rast_level.sv) in each of its textures, into the same queue
+//   O   out of the queue, and as the pixel pipeline takes it: two lookups in the texture cache at once. They are the two
+//       levels of one texture, or one level of each of two; a pixel with two textures of which one is of two levels
+//       goes twice, once for each texture
 module tile_shade #(
     parameter int unsigned AW = 24
 ) (
@@ -95,11 +98,11 @@ module tile_shade #(
     input  logic [43:0]          tri_q,
     output logic [11:0]          vtx_raddr,
     input  logic [31:0]          pos_q,
-    input  logic [95:0]          att_q,
+    input  logic [135:0]         att_q,
     output logic [7:0]           look_raddr,
-    input  logic [88:0]          look_q,
+    input  logic [99:0]          look_q,
 
-    // To the pixel pipeline.
+    // To the pixel pipeline (what there is of these in shade_pipe.sv is said there).
     output logic                 px_valid,
     input  logic                 px_ready,
     output logic [9:0]           px_id,
@@ -119,16 +122,35 @@ module tile_shade #(
     output logic [3:0]           px_frac,       //   and the sixteenths from there to the next
     output logic                 px_texture,
     output logic                 px_filter,
-    output logic                 px_trilinear,  // the next one counts too
     output logic                 px_fog,
     output logic                 px_dither,
     output logic [AW-1:0]        px_tex_base,
     output logic [3:0]           px_tex_nu,
     output logic [3:0]           px_tex_nv,
     output logic [3:0]           px_wrap,
-    output logic [1:0]           px_tex_format
+    output logic [1:0]           px_tex_format,
+    output logic                 px_two,        // the second lookup: the next level, or the second texture
+    output logic [31:0]          px_sb,
+    output logic [31:0]          px_tb,
+    output logic [3:0]           px_levelb,
+    output logic                 px_filterb,
+    output logic [AW-1:0]        px_tex_baseb,
+    output logic [3:0]           px_tex_nub,
+    output logic [3:0]           px_tex_nvb,
+    output logic [3:0]           px_wrapb,
+    output logic [1:0]           px_tex_formatb,
+    output logic                 px_pair,       // it is the second texture
+    output logic                 px_first,      // the pixel goes twice: this is the first time, with the first texture,
+    output logic                 px_second,     //   and this the second
+    output logic [2:0]           px_second_blend,   // how the second texture goes over the first
+    output logic [7:0]           px_second_alpha
 );
-    localparam int unsigned RW     = 32 * 20 + 24;  // a record: 20 fields of 32 bits, and most of one
+    localparam int unsigned RW     = 32 * 30;       // a record: 30 fields of 32 bits
+    localparam int unsigned PLANES = 8;
+    // Where a plane is in the record: red, green, blue, S, T, Q; behind the modes the second S and T.
+    function automatic int unsigned plane_at(input int unsigned i);
+        return 32 * (i < 6 ? 3 * i : 21 + 3 * (i - 6));
+    endfunction
     localparam int unsigned KEPT   = 16;            // keys
     localparam int unsigned PLACES = 32;            // records
 
@@ -143,19 +165,21 @@ module tile_shade #(
     logic [KEPT-1:0]   there;
     logic [KEPT-1:0]   upper;                       // a key's place is {upper, the key's number}
 
-    logic              su_start, su_busy, su_done, su_run;
+    logic              su_start, su_done, su_run;
     logic [11:0]       su_triangle;
     logic [RW-1:0]     su_record;
 
+    /* verilator lint_off PINCONNECTEMPTY */
     tile_attr u_attr (
         .clk, .rst,
         .start   (su_start),
         .triangle(su_triangle),
-        .busy    (su_busy),
+        .busy    (),                        // (`su_run`)
         .done    (su_done),
         .record  (su_record),
         .tri_raddr, .tri_q, .vtx_raddr, .pos_q, .att_q, .look_raddr, .look_q
     );
+    /* verilator lint_on PINCONNECTEMPTY */
 
     always_ff @(posedge clk) if (su_done) store[todo] <= su_record;
 
@@ -227,21 +251,23 @@ module tile_shade #(
     logic [11:0]   s_id;
     logic [15:0]   s_depth;
     logic          s_none;
-    logic [31:0]   s_start [6];
-    logic [25:0]   s_xl [6], s_yl [6];     // the lower 16 bits times x, times y
-    logic [15:0]   s_xh [6], s_yh [6];     // the upper 16 bits' products, as far as they count
+    logic [31:0]   s_start [PLANES];
+    logic [25:0]   s_xl [PLANES], s_yl [PLANES];     // the lower 16 bits times x, times y
+    logic [15:0]   s_xh [PLANES], s_yh [PLANES];     // the upper 16 bits' products, as far as they count
 
     logic          v_valid;        // V
     logic [11:0]   v_id;
     logic [15:0]   v_depth;
     logic          v_none;
-    logic [31:0]   v_start [6];
-    logic [31:0]   v_px [6], v_py [6];
+    logic [31:0]   v_start [PLANES];
+    logic [31:0]   v_px [PLANES], v_py [PLANES];
     /* verilator lint_off UNUSEDSIGNAL */
     logic [87:0]   v_modes;
+    logic [95:0]   v_modes2;
     /* verilator lint_on UNUSEDSIGNAL */
     /* verilator lint_off UNUSEDSIGNAL */
     logic [87:0]   s_modes;        // fields 18 to 20
+    logic [95:0]   s_modes2;       // fields 27 to 29: the second texture
     /* verilator lint_on UNUSEDSIGNAL */
 
     // T's tag against the keys.
@@ -266,8 +292,8 @@ module tile_shade #(
     logic [4:0] span;
     logic       span_ok;
 
-    localparam int unsigned QUEUE = 16;
-    logic [4:0] on_the_way;                 // pixels past W that the pipeline has not taken
+    localparam int unsigned QUEUE = 16;     // the queue behind P
+    logic [4:0] on_the_way;                 // pixels past W that have not left the queue behind P
     logic       room;                       // on_the_way != QUEUE, in a register of its own
     wire        w_go   = w_ok && room;      // W's pixel goes on
     wire        w_load = !w_valid || w_go;
@@ -311,10 +337,28 @@ module tile_shade #(
         logic [1:0]      tex_format;
         logic [AW-1:0]   tex_base;
         logic [3:0]      tex_nu, tex_nv;
+        logic            pair;              // there is a second texture
+        logic [31:0]     sb, tb;
+        logic            filterb;
+        logic [3:0]      wrapb;
+        logic [1:0]      tex_formatb;
+        logic [AW-1:0]   tex_baseb;
+        logic [3:0]      tex_nub, tex_nvb;
+        logic [2:0]      second_blend;
+        logic [7:0]      second_alpha;
     } pixel_t;
+
+    // What a texture's MIP level at a pixel is.
+    typedef struct packed {
+        logic            two;               // and the next one counts too
+        logic [3:0]      level, frac;
+    } level_t;
 
     logic   p_valid;
     pixel_t p, px;
+    logic   q_valid, q_ready;               // px is the queue's first pixel
+    level_t q_level, q_levelb;              //   its level in the first texture, and in the second
+    logic   q_twice;                        //   it goes twice
 
     // The pixel's MIP level comes four clocks after P, straight into the queue: the pixel is in it by then, and is offered
     // when it has its level.
@@ -323,8 +367,11 @@ module tile_shade #(
     logic        p_trilinear;
     logic        p_fixed;                   // fixed MIP level: p_lod is it
     logic [3:0]  l_valid;                   // P's pixel, one to four clocks later
-    logic [3:0]  l_level, l_frac;
-    logic        l_two;
+    level_t      l_level, l_levelb;
+    logic [15:0] p_lodb;                    // the same for the second texture
+    logic [3:0]  p_lastb;
+    logic        p_trilinearb, p_fixedb;
+    logic [3:0]  l_pair;
 
     rast_level u_level (
         .clk,
@@ -333,52 +380,122 @@ module tile_shade #(
         .fixed     (p_fixed),
         .last_level(p_last),
         .trilinear (p_trilinear),
-        .level     (l_level),
-        .frac      (l_frac),
-        .two       (l_two)
+        .level     (l_level.level),
+        .frac      (l_level.frac),
+        .two       (l_level.two)
+    );
+    rast_level u_levelb (
+        .clk,
+        .q         (p.q),
+        .lod_base  (p_lodb),
+        .fixed     (p_fixedb),
+        .last_level(p_lastb),
+        .trilinear (p_trilinearb),
+        .level     (l_levelb.level),
+        .frac      (l_levelb.frac),
+        .two       (l_levelb.two)
     );
 
-    fifo_late #(.EARLY($bits(pixel_t)), .LATE(9), .DEPTH(QUEUE)) u_queue (
+    fifo_late #(.EARLY($bits(pixel_t)), .LATE(2 * $bits(level_t) + 1), .DEPTH(QUEUE)) u_queue (
         .clk, .rst,
         .early_data (p),
         .early_valid(p_valid),              // there is room, by `on_the_way`
-        .late_data  ({l_two, l_level, l_frac}),
+        .late_data  ({l_pair[3] && (l_level.two || l_levelb.two), l_levelb, l_level}),
         .late_valid (l_valid[3]),
         .out_early  (px),
-        .out_late   ({px_trilinear, px_level, px_frac}),
-        .out_valid  (px_valid),
-        .out_ready  (px_ready)
+        .out_late   ({q_twice, q_levelb, q_level}),
+        .out_valid  (q_valid),
+        .out_ready  (q_ready)
     );
 
-    assign px_id         = px.id[9:0];
-    assign px_over       = px.id[10];
-    assign px_blend      = px.blend;
-    assign px_alpha      = px.alpha;
-    assign px_alpha_ref  = px.alpha_ref;
-    assign px_func       = px.func;
-    assign px_no_write   = px.no_write;
-    assign px_won        = px.id[11];
-    assign px_depth      = px.depth;
-    assign px_rgb        = px.rgb;
-    assign px_s          = px.s;
-    assign px_t          = px.t;
-    assign px_q          = px.q;
-    assign px_texture    = px.texture;
-    assign px_filter     = px.filter;
-    assign px_fog        = px.fog;
-    assign px_dither     = px.dither;
-    assign px_wrap       = px.wrap;
-    assign px_tex_format = px.tex_format;
-    assign px_tex_base   = px.tex_base;
-    assign px_tex_nu     = px.tex_nu;
-    assign px_tex_nv     = px.tex_nv;
+    // O. `again`: the queue's pixel has been here once and goes for the second time. Whether it goes twice comes with it out
+    // of the queue: were it worked out here, the queue would wait for it.
+    logic again;
+    logic o_ready;                                      // a register: what stands behind O does not reach the queue in the same clock
+    assign q_ready = o_ready && (!q_twice || again);
+    wire  b_second = px.pair && (!q_twice || again);    // the second lookup is in the second texture
+    wire level_t o_level  = again    ? q_levelb : q_level;             // of the texture of the one lookup,
+    wire  [3:0] o_levelb = b_second ? q_levelb.level : q_level.level; //   and of the other's
+    wire  o_pair   = px.pair && !q_twice;
 
-    // (A pixel taken by the pipeline is taken off the count a clock late:
+    always_ff @(posedge clk) begin
+        if (rst) again <= 1'b0;
+        else if (o_ready) again <= q_valid && q_twice && !again;
+    end
+
+    // As the pipe takes it (the outputs' names without px_).
+    typedef struct packed {
+        logic [9:0]        id;
+        logic              over, won, no_write, fog, dither, pair, first, second, texture, filter, two, filterb;
+        logic [2:0]        blend, second_blend;
+        logic [7:0]        alpha, alpha_ref, second_alpha;
+        logic [1:0]        func, tex_format, tex_formatb;
+        logic [15:0]       depth;
+        logic [2:0][9:0]   rgb;
+        logic [31:0]       q, s, t, sb, tb;
+        logic [3:0]        level, wrap, tex_nu, tex_nv, frac, levelb, wrapb, tex_nub, tex_nvb;
+        logic [AW-1:0]     tex_base, tex_baseb;
+    } visit_t;
+    visit_t o;
+    always_comb begin
+        o.id            = px.id[9:0];
+        o.over          = px.id[10];
+        o.won           = px.id[11];
+        o.blend         = px.blend;
+        o.alpha         = px.alpha;
+        o.alpha_ref     = px.alpha_ref;
+        o.func          = px.func;
+        o.no_write      = px.no_write;
+        o.depth         = px.depth;
+        o.rgb           = px.rgb;
+        o.q             = px.q;
+        o.fog           = px.fog;
+        o.dither        = px.dither;
+        o.second_blend  = px.second_blend;
+        o.second_alpha  = px.second_alpha;
+        o.pair          = o_pair;
+        o.first         = q_twice && !again;
+        o.second        = again;
+        // One lookup: the first texture's, or in the second visit the second's.
+        o.texture       = px.texture || again;
+        o.level         = o_level.level;
+        {o.s, o.t}     = again ? {px.sb, px.tb} : {px.s, px.t};
+        o.filter        = again ? px.filterb : px.filter;
+        o.wrap          = again ? px.wrapb : px.wrap;
+        o.tex_format    = again ? px.tex_formatb : px.tex_format;
+        o.tex_base      = again ? px.tex_baseb : px.tex_base;
+        {o.tex_nu, o.tex_nv}    = again ? {px.tex_nub, px.tex_nvb} : {px.tex_nu, px.tex_nv};
+        // The other: the second texture's, or the same texture's next level.
+        o.two           = o_pair || o_level.two;
+        o.frac          = (!o_pair && o_level.two) ? o_level.frac : 4'd0;
+        o.levelb        = o_levelb + 4'(!o_pair);
+        {o.sb, o.tb}   = b_second ? {px.sb, px.tb} : {px.s, px.t};
+        o.filterb       = b_second ? px.filterb : px.filter;
+        o.wrapb         = b_second ? px.wrapb : px.wrap;
+        o.tex_formatb   = b_second ? px.tex_formatb : px.tex_format;
+        o.tex_baseb     = b_second ? px.tex_baseb : px.tex_base;
+        {o.tex_nub, o.tex_nvb}  = b_second ? {px.tex_nub, px.tex_nvb} : {px.tex_nu, px.tex_nv};
+    end
+
+    pipe_reg #(.WIDTH($bits(visit_t)), .REGISTER_READY(1'b1)) u_visit (
+        .clk, .rst,
+        .in_data  (o),
+        .in_valid (q_valid),
+        .in_ready (o_ready),
+        .out_data ({px_id, px_over, px_won, px_no_write, px_fog, px_dither, px_pair, px_first, px_second, px_texture, px_filter,
+                    px_two, px_filterb, px_blend, px_second_blend, px_alpha, px_alpha_ref, px_second_alpha, px_func, px_tex_format,
+                    px_tex_formatb, px_depth, px_rgb, px_q, px_s, px_t, px_sb, px_tb, px_level, px_wrap, px_tex_nu, px_tex_nv,
+                    px_frac, px_levelb, px_wrapb, px_tex_nub, px_tex_nvb, px_tex_base, px_tex_baseb}),
+        .out_valid(px_valid),
+        .out_ready(px_ready)
+    );
+
+    // (A pixel that leaves the queue is taken off the count a clock late:
     // the count is then never too low, and "taken" need not get through an
     // adder in the clock it is worked out.)
     logic taken;
     always_ff @(posedge clk) begin
-        taken <= px_valid && px_ready && !rst;
+        taken <= q_valid && q_ready && !rst;
         if (rst) begin
             on_the_way <= 5'd0;
             room       <= 1'b1;
@@ -473,14 +590,15 @@ module tile_shade #(
             s_id    <= m_id;
             s_depth <= m_depth;
             s_none  <= m_none;
-            for (int i = 0; i < 6; i++) begin
-                s_start[i] <= m_rec[96 * i +: 32];
-                s_xl[i]    <= m_rec[96 * i + 32 +: 16] * 26'(screen_x);
-                s_xh[i]    <= 16'(m_rec[96 * i + 48 +: 16] * 26'(screen_x));
-                s_yl[i]    <= m_rec[96 * i + 64 +: 16] * 26'(screen_y);
-                s_yh[i]    <= 16'(m_rec[96 * i + 80 +: 16] * 26'(screen_y));
+            for (int i = 0; i < PLANES; i++) begin
+                s_start[i] <= m_rec[plane_at(i) +: 32];
+                s_xl[i]    <= m_rec[plane_at(i) + 32 +: 16] * 26'(screen_x);
+                s_xh[i]    <= 16'(m_rec[plane_at(i) + 48 +: 16] * 26'(screen_x));
+                s_yl[i]    <= m_rec[plane_at(i) + 64 +: 16] * 26'(screen_y);
+                s_yh[i]    <= 16'(m_rec[plane_at(i) + 80 +: 16] * 26'(screen_y));
             end
-            s_modes <= m_rec[32 * 18 +: 88];
+            s_modes  <= m_rec[32 * 18 +: 88];
+            s_modes2 <= m_rec[32 * 27 +: 96];
         end
         // V
         v_valid <= s_valid;
@@ -488,15 +606,16 @@ module tile_shade #(
         v_depth <= s_depth;
         v_none  <= s_none;
         v_modes <= s_modes;
-        for (int i = 0; i < 6; i++) begin
+        v_modes2 <= s_modes2;
+        for (int i = 0; i < PLANES; i++) begin
             v_start[i] <= s_start[i];
             v_px[i]    <= 32'(s_xl[i]) + {s_xh[i], 16'd0};
             v_py[i]    <= 32'(s_yl[i]) + {s_yh[i], 16'd0};
         end
         // P
         begin
-            logic [31:0] value [6];
-            for (int i = 0; i < 6; i++) value[i] = v_start[i] + v_px[i] + v_py[i];
+            logic [31:0] value [PLANES];
+            for (int i = 0; i < PLANES; i++) value[i] = v_start[i] + v_px[i] + v_py[i];
             p_valid <= v_valid;
             p.id    <= v_id;
             p.depth <= v_depth;
@@ -530,9 +649,26 @@ module tile_shade #(
             p.tex_base   <= v_modes[32 +: AW];
             p.tex_nu     <= v_modes[56 +: 4];
             p.tex_nv     <= v_modes[60 +: 4];
+            // The second texture: fields 27 and 28 are as 18 and 19.
+            p.pair         <= v_modes2[64 + 11] && !v_none;
+            p.sb           <= value[6];
+            p.tb           <= value[7];
+            p_lodb         <= v_modes2[15:0];
+            p_fixedb       <= !v_modes2[18];
+            p.filterb      <= v_modes2[17];
+            p_lastb        <= !v_modes2[22] ? 4'd0 : (v_modes2[56 +: 4] > v_modes2[60 +: 4]) ? v_modes2[56 +: 4] : v_modes2[60 +: 4];
+            p_trilinearb   <= v_modes2[19];
+            p.wrapb        <= v_modes2[26:23];
+            p.tex_formatb  <= v_modes2[28:27];
+            p.tex_baseb    <= v_modes2[32 +: AW];
+            p.tex_nub      <= v_modes2[56 +: 4];
+            p.tex_nvb      <= v_modes2[60 +: 4];
+            p.second_blend <= v_modes2[64 +: 3];
+            p.second_alpha <= v_modes2[64 + 3 +: 8];
         end
 
         l_valid <= {l_valid[2:0], p_valid};
+        l_pair  <= {l_pair[2:0], p.pair};
 
         // The set-ups, in the order the places were given.
         su_start <= 1'b0;
@@ -582,7 +718,7 @@ module tile_shade #(
     end
 
     assign busy = !a_next[10] || fr_more || (ahead != 7'd0) || w_valid || r_valid || m_valid || s_valid || v_valid || p_valid || px_valid || taken
-                  || (on_the_way != 5'd0) || (todo != fill) || su_run || su_busy;
+                  || (on_the_way != 5'd0) || (todo != fill) || su_run;
 `ifndef SYNTHESIS
     always_ff @(posedge clk) begin
         if (!rst) begin

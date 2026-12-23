@@ -113,7 +113,7 @@ module tile_render #(
     output logic [15:0]   fl_req_wdata
 );
     localparam int unsigned BLOCK = 6;
-    localparam logic [15:0] FRAME_FORMAT = 16'd7;
+    localparam logic [15:0] FRAME_FORMAT = 16'd8;
 
     // ---- registers ------------------------------------------------------------------
     logic [12:0]   triangles;
@@ -242,10 +242,10 @@ module tile_render #(
     logic [11:0]        tri_raddr, pos_raddr;
     logic [43:0]        tri_q;
     logic [43:0]        pos_q;
-    logic [95:0]        att_q;
+    logic [135:0]       att_q;
     logic [7:0]         mat_raddr, look_raddr;
     logic [21:0]        mat_q;
-    logic [88:0]        look_q;
+    logic [99:0]        look_q;
     // Pass 2B's own copies of the triangles and of a vertex's place.
     logic [11:0]        sh_tri_raddr, sh_vtx_raddr;
     logic [43:0]        sh_tri_q;
@@ -333,11 +333,18 @@ module tile_render #(
     logic [2:0][9:0]    px_rgb;
     logic [31:0]        px_s, px_t, px_q;
     logic [3:0]         px_level, px_frac;
-    logic               px_texture, px_filter, px_trilinear, px_fog, px_dither;
+    logic               px_texture, px_filter, px_fog, px_dither;
     logic [3:0]         px_wrap;
     logic [1:0]         px_tex_format;
     logic [AW-1:0]      px_tex_base;
     logic [3:0]         px_tex_nu, px_tex_nv;
+    logic               px_two, px_filterb, px_pair, px_first, px_second;
+    logic [31:0]        px_sb, px_tb;
+    logic [3:0]         px_levelb, px_tex_nub, px_tex_nvb, px_wrapb;
+    logic [1:0]         px_tex_formatb;
+    logic [AW-1:0]      px_tex_baseb;
+    logic [2:0]         px_second_blend;
+    logic [7:0]         px_second_alpha;
 
     tile_shade #(.AW(AW)) u_shade (
         .clk, .rst,
@@ -351,8 +358,9 @@ module tile_render #(
         .fr_valid, .fr_ready, .fr_id, .fr_won, .fr_tag, .fr_depth, .fr_more(b_over || !qd_empty),
         .tri_raddr(sh_tri_raddr), .tri_q(sh_tri_q), .vtx_raddr(sh_vtx_raddr), .pos_q(sh_pos_q), .att_q, .look_raddr, .look_q,
         .px_valid, .px_ready, .px_id, .px_over, .px_blend, .px_alpha, .px_alpha_ref, .px_func, .px_no_write, .px_won, .px_depth, .px_rgb, .px_s, .px_t, .px_q, .px_level, .px_frac,
-        .px_texture, .px_filter, .px_trilinear, .px_fog, .px_dither, .px_tex_base, .px_tex_nu, .px_tex_nv,
-        .px_wrap, .px_tex_format
+        .px_texture, .px_filter, .px_fog, .px_dither, .px_tex_base, .px_tex_nu, .px_tex_nv,
+        .px_wrap, .px_tex_format, .px_two, .px_sb, .px_tb, .px_levelb, .px_filterb, .px_tex_baseb, .px_tex_nub, .px_tex_nvb, .px_wrapb, .px_tex_formatb,
+        .px_pair, .px_first, .px_second, .px_second_blend, .px_second_alpha
     );
 
     // What the blender needs of a pixel goes through the pipeline as its number.
@@ -394,7 +402,6 @@ module tile_render #(
         .in_frac      (px_frac),
         .in_texture   (px_texture),
         .in_filter    (px_filter),
-        .in_trilinear (px_trilinear),
         .in_fog       (px_fog),
         // Multiplied: to white; added: to black; the two for a second texture (4, 5): to grey.
         .in_fade      ({px_blend[2] || px_blend[1:0] == 2'd3, px_blend[2] || px_blend[1:0] == 2'd1}),
@@ -403,6 +410,21 @@ module tile_render #(
         .in_tex_nv    (px_tex_nv),
         .in_wrap      (px_wrap),
         .in_tex_format(px_tex_format),
+        .in_two       (px_two),
+        .in_sb        (px_sb),
+        .in_tb        (px_tb),
+        .in_levelb    (px_levelb),
+        .in_filterb   (px_filterb),
+        .in_tex_baseb (px_tex_baseb),
+        .in_tex_nub   (px_tex_nub),
+        .in_tex_nvb   (px_tex_nvb),
+        .in_wrapb     (px_wrapb),
+        .in_tex_formatb(px_tex_formatb),
+        .in_pair      (px_pair),
+        .in_first     (px_first),
+        .in_second    (px_second),
+        .in_over      (px_second_blend),
+        .in_over_alpha(px_second_alpha),
         .out_valid, .out_id, .out_rgb, .out_alpha,
         /* verilator lint_off PINCONNECTEMPTY */
         .busy         (),                   // the blender counts its pixels too
@@ -466,7 +488,7 @@ module tile_render #(
 
     tile_blend u_blend (
         .clk, .rst,
-        .sent     (px_valid && px_ready),
+        .sent     (px_valid && px_ready && !px_first),      // (a pixel that goes twice comes out once)
         .sent_depth(px_depth), .sent_ref(px_alpha_ref), .sent_func(px_func), .sent_no_write(px_no_write), .sent_won(px_won),
         .room     (blend_room),
         .busy     (blend_busy),

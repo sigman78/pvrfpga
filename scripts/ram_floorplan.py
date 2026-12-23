@@ -2,7 +2,7 @@
 # memories go, and in which part of the chip some multipliers.
 #
 # The frame's copy in block RAM (rtl/tile/tile_load.sv) is wide memories of
-# 4,096 words: the attributes are 22 block RAMs, positions and triangles 8 to
+# 4,096 words: the attributes are 22 block RAMs and 10 more for a second pair of texture coordinates, positions and triangles 8 to
 # 10 each, twice. Each RAM holds some bits of the word, its output is 6.2 ns
 # after the clock, and one register follows it; so that register has to be
 # near its RAM. Left alone, the placer put these RAMs where sites were left
@@ -24,10 +24,10 @@
 # multipliers of the shading, and those of the texture pipe's colours (docs/hist/2026-12-22-cache-floorplan.md).
 #
 # The multipliers of the shading's set-up (rtl/tile/tile_attr.sv) are kept in
-# the left half of two rows. That is where the placer has them anyway, but the
-# upper of the two rows is nearly full, and in one placement of four it put one of them at
+# the left half of the two upper rows, y = 10 and 34, where the logic around them stands. Without that one of them could be at
 # the other end of the chip, 100 tiles from its registers: 63 to 73 MHz
-# (docs/hist/2026-12-22-look-before-shading.md).
+# (docs/hist/2026-12-22-look-before-shading.md). For a while they had the rows 34 and 58: too far down. Those of Pass 2A's set-up have the
+# right part of the same two rows (docs/hist/2026-12-22-two-textures.md).
 #
 # The RAMs are found by their names in the design. If a memory named here has
 # none, the run is stopped: the names have changed, and a placement without
@@ -44,6 +44,15 @@ PLAN = {
         r"u_load\.u_pos\.mem\.0\.(\d+)$"],
     # Pass 2B's side: what the shading's set-up reads.
     1: [r"u_load\.u_tri2\.mem\.0\.(\d+)$", r"u_load\.u_att\.mem\.0\.(\d+)$", r"u_load\.u_pos2\.mem\.0\.(\d+)$"],
+    # Pass 2A's lists, right of the texture cache. (Left to the placer some went to the other end of the chip when the row's left end was given
+    # away below: 4 of 16 seeds failed, docs/hist/2026-12-22-two-textures.md.)
+    2: [r"u_load\.u_list\.mem\.0\.(\d+)$"],
+}
+FREE = {2: 0}         # another number of sites left free at the right end
+# The same from the left. The vertices' second texture coordinates have no room left in row 1: they stand at the free end of the next
+# row, which is where the set-up that reads them is.
+PLAN_LEFT = {
+    2: [r"u_load\.u_att2\.mem\.0\.(\d+)$"],
 }
 
 # The texture cache's first column, counted from the left, and the columns of a quarter: four of texels, one of tags, one free.
@@ -56,9 +65,10 @@ CACHE_TAGS = r"u_cache\.g_quarter\[(\d+)\]\.g_way\[(\d+)\]\.u_tags\.mem\.0\.0$"
 # multipliers there: with a side between two rows nextpnr can hang. Its refinement lets a swap push a cell out of its region, then
 # looks for a new site around the nearest point of the region, a few tiles each way, for as long as it takes; so at that point there has to be one
 # (docs/hist/2026-12-22-two-levels-a-clock.md).
-KEEP = [("attr", r"u_shade\.u_attr\.", (0, 24, 60, 60)),
+KEEP = [("attr", r"u_shade\.u_attr\.", (0, 0, 60, 36)),
+        ("setup", r"u_hsr\.u_setup\.", (44, 0, 112, 36)),
         ("span", r"u_shade\.s_[xy][lh]\[", (0, 0, 72, 60)),
-        ("texel", r"u_pipe\.(?:c_34|share_36)", (36, 24, 84, 60))]
+        ("texel", r"u_pipe\.(?:c_34|share_36|u_over)", (36, 24, 84, 60))]
 
 rows = {}
 for bel in ctx.getBels():
@@ -71,8 +81,8 @@ for y in ys:
 
 rams = [(name, cell) for name, cell in ctx.cells if cell.type == "DP16KD"]
 placed, missing = 0, []
-for row, patterns in PLAN.items():
-    at = KEEP_FREE
+for row, patterns, left in [(*e, False) for e in PLAN.items()] + [(*e, True) for e in PLAN_LEFT.items()]:
+    at = 0 if left else FREE.get(row, KEEP_FREE)
     for pattern in patterns:
         found = []
         for name, cell in rams:
@@ -82,7 +92,7 @@ for row, patterns in PLAN.items():
         if not found:
             missing.append(pattern)
         for _number, cell in sorted(found, key=lambda e: e[0]):
-            cell.setAttr("BEL", rows[ys[row]][at])
+            cell.setAttr("BEL", rows[ys[row]][-1 - at if left else at])
             at += 1
             placed += 1
 if CACHE_AT >= 0:

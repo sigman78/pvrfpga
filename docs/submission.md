@@ -43,7 +43,7 @@ the PC chooses and tells the renderer by register:
 
 | Data | Size | Register | Written by |
 | --- | --- | --- | --- |
-| The frame: vertices, triangles, materials and the tiles' lists (below) | 9 words a vertex, 3 a triangle, 8 a material, 1 a list entry, 305 fixed | `FRAME_BASE` | PC |
+| The frame: vertices, triangles, materials and the tiles' lists (below) | 9 or 12 words a vertex, 3 a triangle, 8 a material, 1 a list entry, 305 fixed | `FRAME_BASE` | PC |
 | Textures: texels of 16 bits (RGB565, or with an alpha ARGB1555 or ARGB4444, as the material says) in Morton order, MIP levels behind level 0 | at a multiple of 64 words; the address is in the material | - | PC, or the renderer (render to texture) |
 | Framebuffer: 640x480 RGB565, lines 1,024 words apart | 491,520 words | `FB_BASE` | the renderer, Pass 2C |
 
@@ -55,7 +55,7 @@ words, in this order from `FRAME_BASE` (the fields bit by bit are in the header 
 | --- | --- | --- |
 | Header | 4 | how many vertices, triangles, materials, list entries |
 | Positions | 3 a vertex | x and y in sixteenths of a pixel, depth, the exponent of 1/w |
-| Attributes | 6 a vertex | 1/w, u/w, v/w and the colour |
+| Attributes | 6 or 9 a vertex | 1/w, u/w, v/w and the colour; 9 with a second pair of texture coordinates (one bit in the header, for all vertices) |
 | Triangles | 3 a triangle | three vertex numbers and a material number |
 | Materials | 8 a material | the switches (texture, filter, MIP, fog, depth function and write, culling), the MIP offset, the texture's address and size, what is seen beyond its sides, whether its texels have an alpha (RGB565, ARGB1555 or ARGB4444), the depth bias, how a translucent triangle goes over what is there and its alpha, the reference of its alpha test |
 | Offsets | 301 | where each of the 300 tiles' lists begins among the entries, and where the last ends |

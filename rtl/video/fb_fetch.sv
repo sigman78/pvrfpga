@@ -60,9 +60,18 @@ module fb_fetch #(
     // arbiter's choice among all users of the memory starts from here, so it
     // should not start behind a comparison. (In simulation the two are
     // compared in every clock: below.)
-    assign buf_we    = busy && rsp_valid;
-    assign buf_addr  = {half, column};
-    assign buf_data  = rsp_rdata;
+    // An answer goes into registers first: the arbiter's word whose it is comes late in the clock. And it is written from
+    // registers, as the line buffer may be far away. (So `busy` ends a clock later, and the last write is another one behind.)
+    logic        there;
+    logic [15:0] answer;
+    wire         take = busy && there;
+    always_ff @(posedge clk) begin
+        there    <= rsp_valid && !rst;
+        answer   <= rsp_rdata;
+        buf_we   <= take && !rst;
+        buf_addr <= {half, column};
+        buf_data <= answer;
+    end
 
     always_ff @(posedge clk) begin
         if (rst) begin
@@ -77,7 +86,7 @@ module fb_fetch #(
                 to_ask   <= to_ask - 1'b1;
                 if (to_ask == (CW + 1)'(1)) req_valid <= 1'b0;
             end
-            if (buf_we) begin
+            if (take) begin
                 column <= column + 1'b1;
                 to_get <= to_get - 1'b1;
                 if (to_get == (CW + 1)'(1)) busy <= 1'b0;

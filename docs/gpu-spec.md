@@ -101,9 +101,9 @@ A frame is one block of 16-bit words at `FRAME_BASE`:
 
 | Part | Words | Contents |
 | --- | --- | --- |
-| Header | 4 | vertex, triangle, material and entry counts |
+| Header | 4 | vertex, triangle, material and entry counts; bit 15 of the vertex count: vertices of 12 words (FRM-3) |
 | Positions | 3 a vertex | x[13:0], y[27:14], z[43:28], e[47:44] |
-| Attributes | 6 a vertex | q[23:0], s[47:24], t[71:48], R[79:72], G[87:80], B[95:88] |
+| Attributes | 6 a vertex | q[23:0], s[47:24], t[71:48], R[79:72], G[87:80], B[95:88]. Of 12-word vertices 9: also s2[115:96], t2[135:116], the upper 20 of 24 bits, signed, on the scale of s and t; [143:136] 255, reserved for OUT-18 |
 | Triangles | 3 a triangle | three 12-bit vertex indices, an 8-bit material index |
 | Materials | 8 a material | mode word, LOD word, texture address and size (2), sampler word, depth bias, blend word (OUT-5), alpha test word (DEP-10) |
 | Offsets | 301 | start of each tile's list in the entries; the last is the end |
@@ -112,12 +112,12 @@ A frame is one block of 16-bit words at `FRAME_BASE`:
 | ID | Item | Status |
 | --- | --- | --- |
 | FRM-1 | Indexed triangles with shared vertices | `OK` |
-| FRM-2 | Every vertex carries every attribute (9 words) whether used or not | `OK` |
-| FRM-3 | Vertex layouts that omit unused attributes | `?` (a bandwidth matter, not a functional one) |
+| FRM-2 | Every vertex carries every attribute (9 words, or 12 with a second pair of texture coordinates) whether used or not | `OK` |
+| FRM-3 | Vertex layouts that omit unused attributes | `OK` for the second pair of texture coordinates: one bit of the header, for the whole frame. Else `?` (a bandwidth matter, not a functional one) |
 | FRM-4 | Tile lists built by the host, by the triangles' edges | `OK` |
 | FRM-5 | Tile lists built by the device | `NO?` |
 | FRM-6 | Draw order: a tile's list order. Observable only with depth test or depth write off | `OK` |
-| FRM-7 | Reserved bits: 4 in the mode word, 10 in the sampler word, 5 in the blend word, the upper 8 of the alpha test word, 4 in a triangle's third word, 3 in an entry. The device ignores them; the host writes zeros | `OK` |
+| FRM-7 | Reserved bits: 4 in the mode word, 7 in the sampler word, 5 in the blend word, 4 in a triangle's third word, 3 in an entry. The device ignores them; the host writes zeros | `OK` |
 | FRM-8 | Frame format version field in the frame | `NO`: the device names the format it reads in a register (CTL-10), and scene files carry a version of their own |
 | FRM-9 | A tile's list has its opaque entries first, then its translucent ones in the order they are drawn. An opaque entry behind a translucent one is skipped and counted in `PASSED` | `OK`; the skipping in simulation only |
 
@@ -140,7 +140,7 @@ A frame is one block of 16-bit words at `FRAME_BASE`:
 | RAS-13 | Depth bias (Glide's `grDepthBiasLevel`) | per material: a signed 16-bit number of depth units, added to the depth of each of the triangle's vertices in set-up; the sum is limited to 1..65,534 there. Below 0 is nearer. Fog goes by the depth with the bias. No part that goes with the slope (OpenGL's `factor`) | `OK` |
 | RAS-14 | Anti-aliasing | none | `NO?` |
 | RAS-15 | Wireframe or point fill modes | none | `NO?` |
-| RAS-16 | Set-up cost | 46 clocks an entry for geometry; 44 (untextured), 47 (textured, mipmapping disabled or no mip chain) or 70 for shading, once per visible triangle | `OK` |
+| RAS-16 | Set-up cost | 46 clocks an entry for geometry; 44 (untextured), 47 (textured, mipmapping disabled or no mip chain) or 70 for shading, once per visible triangle. With a second texture 49, or 71 if the first needs an LOD; 24 more if the second does | `OK` |
 
 ## 6. Material state
 
@@ -169,6 +169,7 @@ Mode word:
 | --- | --- | --- |
 | MAT-1 | LOD word. Mipmapping enabled: the LOD bias (signed sixteenths of a level). Disabled: the fixed level x 16, 0 for the topmost | `OK` |
 | MAT-2 | Texture address (24 bits, low 6 ignored: must be a multiple of 64), log2 width, log2 height | `OK` |
+| MAT-5 | Second texture | alpha test word [15:8]: the number of a second material, 0: none (so material 0 cannot be one). Of it count: the texture with filter, mipmapping, wrap and format, the LOD word, the blend function and the alpha. Sampler word of the second material: [6] its coordinates are the vertices' second pair (else the first), [8:7] times 1, 2, 4 or 8. The product has to fit s and t (FMT-6); `fits()` refuses it otherwise | `OK` in simulation (`hist/2026-12-22-two-textures.md`) |
 | MAT-3 | Invalid combinations (e.g. `TRILINEAR` without `TEX_LEVELS`, `CULL` = 3) | `?` behaviour not specified; the host tool does not produce them |
 | MAT-4 | Global state: `BACKGROUND`, `FOG_COLOR`, fog table, render target | `OK` (registers, section 11) |
 
@@ -201,7 +202,7 @@ Mode word:
 | SHD-3 | Perspective-correct colour | none | `NO?` |
 | SHD-4 | Texture environment | MODULATE: texel x (colour + 1) / 256, per channel | `OK` |
 | SHD-5 | Environment REPLACE / DECAL | not a mode; equals MODULATE with white vertices | `OK` by convention |
-| SHD-6 | Environment ADD, BLEND | none | `?` |
+| SHD-6 | Environment ADD, BLEND | for a second texture (TEX-27); none for the first | `OK` for the second, else `?` |
 | SHD-7 | Second (specular) colour added after texturing | none | `?` |
 | SHD-8 | Lighting | host, into vertex colours | `NO` |
 | SHD-9 | Programmable shading, per-pixel lighting, bump mapping | none | `NO` |
@@ -234,7 +235,8 @@ Mode word:
 | TEX-21 | Partial cache invalidation | all or nothing | `?` (a texture updated every frame flushes every other texture) |
 | TEX-22 | Render to texture | powers of two to 256 x 256; a separate frame; written in Morton order | `OK` |
 | TEX-23 | MIP generation on the device | one render pass a level | `OK` |
-| TEX-24 | Cube maps, 3D textures, multitexture | none | `NO?` |
+| TEX-24 | Cube maps, 3D textures | none | `NO?` |
+| TEX-27 | Two textures a pixel | first texture x vertex colour, then the second texture's colour over that by one of the six blend functions (OUT-5, OUT-19), weighted by its texel's alpha x (its material's alpha + 1) / 256; then the fog. The pixel's alpha, for the alpha test and the blender, is the first texture's. The first may be left out: the vertex colour then. Opaque and translucent triangles. One clock a pixel; two where either texture is blended from two MIP levels at that pixel. More than two: another pass over the triangles | `OK` in simulation |
 | TEX-25 | Non-power-of-two textures | none | `NO` |
 
 ## 10. Fog, blending and output
@@ -292,7 +294,7 @@ Registers at `0x0400` (32 bits):
 | CTL-7 | Floor: 4.6 ms a frame for the framebuffer write | `OK` |
 | CTL-8 | Interrupts | `NO?` |
 | CTL-9 | Reading a register that does not exist returns 0 | `OK` |
-| CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words; 2: translucent triangles are drawn; 3: textures with alpha; 4: an alpha test; 5: the prototype on branch `multitexture`; 6: blend functions 4 and 5; 7: mipmapping is enabled or disabled by one bit). A device without it reads as 0 | `OK` |
+| CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words; 2: translucent triangles are drawn; 3: textures with alpha; 4: an alpha test; 5: the prototype on branch `multitexture`; 6: blend functions 4 and 5; 7: mipmapping is enabled or disabled by one bit; 8: a second texture). A device without it reads as 0 | `OK` |
 
 ## 12. Host interface
 
@@ -339,7 +341,7 @@ the model:
 | TEX-9, TEX-14 filter and LOD controls | pixel pipeline | 1 to 2 |
 
 The material has room for these and for group A since it is 8 words: 4 bits in the mode
-word, 10 in the sampler word, 5 in the blend word, 8 in the alpha test word (FRM-7).
+word, 7 in the sampler word, 5 in the blend word (FRM-7).
 
 Left out of the depth bias: a part that goes with the triangle's slope (OpenGL's `factor`).
 It would sit in a reserved word; it needs a cap for triangles thinner than a pixel.

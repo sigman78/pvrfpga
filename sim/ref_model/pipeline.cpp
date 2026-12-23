@@ -147,49 +147,71 @@ int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty, std::vector<
     return visited;
 }
 
+namespace {
+
+// The texels one of a pixel's textures needs, for the cache: a level after the other, each in the order of the
+// addresses' lowest two bits, each once.
+struct Needed {
+    uint32_t addr[8];
+    int count = 0;
+    bool two = false;      // from two MIP levels
+    void add(const Around& a) {
+        for (uint32_t low = 0; low < 4; low++) {
+            for (int i = 0; i < a.count; i++) {
+                bool again = false;
+                for (int j = 0; j < i; j++) again |= a.addr[j] == a.addr[i];
+                if ((a.addr[i] & 3) == low && !again) addr[count++] = a.addr[i];
+            }
+        }
+    }
+};
+
+// The first texture of a record at S, T, Q.
+Rgba sample(const Record& r, uint32_t s, uint32_t t, uint32_t q, const World& world, Needed* needed) {
+    Texture tex{r.tex_base(), r.tex_nu(), r.tex_nv(), r.tex_levels(), r.wrap_u(), r.wrap_v(), r.tex_format()};
+    TexCoord p = perspective(s, t, q);
+    uint32_t far = r.mip() ? q : 1u << 31;           // Q for the pixel's LOD: with a fixed level 1/w has no say
+    auto look = [&](int level) {
+        if (needed) needed->add(texels_around(tex, r.filtered(), p.u, p.v, level));
+        return texel(tex, r.filtered(), p.u, p.v, level, [&](uint32_t addr) { return world.read(addr); });
+    };
+    if (!tex.levels) return look(0);
+    if (!r.trilinear()) return look(mip_level(far, r.lod_base(), tex.last_level()));
+    Levels l = mip_levels(far, r.lod_base(), tex.last_level());
+    Rgba own = look(l.own);
+    if (!l.frac) return own;     // (at the last level, nearer than the first, or exactly on one)
+    if (needed) needed->two = true;
+    Rgba next = look(l.next);
+    return {{own.r + (((next.r - own.r) * l.frac) >> 4), own.g + (((next.g - own.g) * l.frac) >> 4),
+             own.b + (((next.b - own.b) * l.frac) >> 4)}, own.a + (((next.a - own.a) * l.frac) >> 4)};
+}
+
+}  // namespace
+
 Rgba shade_colour(const Record& r, const uint32_t value[Record::PLANES], int depth, bool translucent, const World& world,
                  std::vector<TexCache>* caches) {
     Rgb c = {Record::channel(value[0]), Record::channel(value[1]), Record::channel(value[2])};
     int alpha = r.alpha();
+    Needed first, second;
     if (r.textured()) {
-        Texture tex{r.tex_base(), r.tex_nu(), r.tex_nv(), r.tex_levels(), r.wrap_u(), r.wrap_v(), r.tex_format()};
-        uint32_t q = value[5];
-        TexCoord p = perspective(value[3], value[4], q);
-        bool levels = tex.levels;
-        uint32_t far = r.mip() ? q : 1u << 31;           // Q for the pixel's LOD: with a fixed level 1/w has no say
-        uint32_t needed[8];                              // the texels, for the cache: a level after the other,
-        int needs = 0;
-        auto look = [&](int level) {
-            if (caches) {
-                // each in the order of the addresses' lowest two bits, each once, as the cache looks for them.
-                Around a = texels_around(tex, r.filtered(), p.u, p.v, level);
-                for (uint32_t low = 0; low < 4; low++) {
-                    for (int i = 0; i < a.count; i++) {
-                        bool again = false;
-                        for (int j = 0; j < i; j++) again |= a.addr[j] == a.addr[i];
-                        if ((a.addr[i] & 3) == low && !again) needed[needs++] = a.addr[i];
-                    }
-                }
-            }
-            return texel(tex, r.filtered(), p.u, p.v, level, [&](uint32_t addr) { return world.read(addr); });
-        };
-        Rgba t;
-        if (levels && r.trilinear()) {
-            Levels l = mip_levels(far, r.lod_base(), tex.last_level());
-            Rgba own = look(l.own);
-            t = own;
-            if (l.frac) {            // (0: at the last level, nearer than the first, or exactly on one)
-                Rgba next = look(l.next);
-                t = {{own.r + (((next.r - own.r) * l.frac) >> 4), own.g + (((next.g - own.g) * l.frac) >> 4),
-                      own.b + (((next.b - own.b) * l.frac) >> 4)}, own.a + (((next.a - own.a) * l.frac) >> 4)};
-            }
-        } else {
-            t = look(levels ? mip_level(far, r.lod_base(), tex.last_level()) : 0);
-        }
-        if (caches)
-            for (TexCache& cache : *caches) cache.use(needed, needs);
+        Rgba t = sample(r, value[3], value[4], value[5], world, caches ? &first : nullptr);
         c = {(t.r * (c.r + 1)) >> 8, (t.g * (c.g + 1)) >> 8, (t.b * (c.b + 1)) >> 8};
         alpha = (t.a * (alpha + 1)) >> 8;
+    }
+    if (r.has_second()) {
+        Rgba t = sample(r.second(), value[6], value[7], value[5], world, caches ? &second : nullptr);
+        c = over(r.second_blend(), (t.a * (r.second_alpha() + 1)) >> 8, t, c);
+    }
+    if (caches) {
+        // A lookup is of two levels: one of each texture, or, if either of them needs two, the first texture's and in a lookup
+        // of its own the second's.
+        if (!first.two && !second.two) {
+            for (int i = 0; i < second.count; i++) first.addr[first.count++] = second.addr[i];
+            second.count = 0;
+        }
+        for (TexCache& cache : *caches)
+            for (const Needed* n : {&first, &second})
+                if (n->count) cache.use(n->addr, n->count);
     }
     if (r.fog()) {
         int w = fog_weight(world.fog, depth);
@@ -222,16 +244,17 @@ int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, const std::vector
     auto move = [&](const Record& r) {
         Moved m;
         for (int i = 0; i < Record::PLANES; i++) {
-            m.dx[i] = r.shade[3 * i + 1];
-            m.dy[i] = r.shade[3 * i + 2];
-            m.start[i] = r.shade[3 * i] + m.dx[i] * uint32_t(TILE * tx) + m.dy[i] * uint32_t(TILE * ty);
+            const uint32_t* p = &r.shade[size_t(Record::plane_at(i))];
+            m.dx[i] = p[1];
+            m.dy[i] = p[2];
+            m.start[i] = p[0] + m.dx[i] * uint32_t(TILE * tx) + m.dy[i] * uint32_t(TILE * ty);
         }
         return m;
     };
     auto colour = [&](const Record& r, const Moved& m, int x, int y, int depth, bool translucent) {
         uint32_t value[Record::PLANES];
         for (int i = 0; i < Record::PLANES; i++) value[i] = m.start[i] + m.dx[i] * uint32_t(x) + m.dy[i] * uint32_t(y);
-        textured_pixels += r.textured();
+        textured_pixels += r.textured() || r.has_second();
         return shade_colour(r, value, depth, translucent, world, &caches);
     };
     auto fetch = [&](uint16_t t) {
@@ -452,8 +475,10 @@ Frame immediate_frame(const std::vector<Record>& pb, const World& world) {
                     uint16_t d = uint16_t((r.z0() + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
                     if (r.wins(d, depth[y * SCREEN_W + x])) {
                         uint32_t value[Record::PLANES];
-                        for (int i = 0; i < Record::PLANES; i++)
-                            value[i] = r.shade[3 * i] + r.shade[3 * i + 1] * uint32_t(x) + r.shade[3 * i + 2] * uint32_t(y);
+                        for (int i = 0; i < Record::PLANES; i++) {
+                            const uint32_t* p = &r.shade[size_t(Record::plane_at(i))];
+                            value[i] = p[0] + p[1] * uint32_t(x) + p[2] * uint32_t(y);
+                        }
                         Kept& c = kept[size_t(y * SCREEN_W + x)];
                         Rgba s = shade_colour(r, value, d, translucent, world);
                         if (translucent && r.cut_out() && s.a < r.alpha_ref()) continue;   // it is not there at all

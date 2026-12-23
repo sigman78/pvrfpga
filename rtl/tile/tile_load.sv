@@ -4,10 +4,11 @@
 //
 // The frame's words are sim/ref_model/indexed.hpp's, from frame_base:
 //
-//   4            how many vertices, triangles, materials, list entries
+//   4            how many vertices ([12:0]; [15] they are of 12 words, not 9), triangles, materials, list entries
 //   3 a vertex   positions: [13:0] x, [27:14] y, [43:28] depth, [47:44] e
 //   6 a vertex   attributes: [23:0] q, [47:24] s, [71:48] t, [79:72] red,
 //                [87:80] green, [95:88] blue
+//   or 9         and [115:96], [135:116] a second pair of coordinates; without it that is 0
 //   3 a triangle [11:0] a vertex, [15:12] four bits of the material
 //   8 a material modes, the MIP word's bias, the texture (2), what is beyond
 //                its sides and how its texels are read, the depth bias, how a translucent triangle goes
@@ -44,7 +45,7 @@ module tile_load #(
     input  logic [11:0]          pos_raddr,
     output logic [43:0]          pos_q,      // [13:0] x, [27:14] y, [43:28] depth
     input  logic [11:0]          att_raddr,
-    output logic [95:0]          att_q,      // the attributes' six words, the first lowest
+    output logic [135:0]         att_q,      // the attributes' words, the first lowest
     // Pass 2B's own copies, so that it reads while Pass 2A does: a vertex's
     // place and exponent beside its attributes, and the triangles.
     output logic [31:0]          att_pos_q,  // [13:0] x, [27:14] y, [31:28] e
@@ -56,9 +57,10 @@ module tile_load #(
     output logic [21:0]          mat_q,      // [1:0] the depth function (rtl/tile/tile_hsr.sv), [2] no depth write,
                                              // [4:3] culling, [20:5] the depth bias, signed, [21] an alpha test
     input  logic [7:0]           look_raddr,
-    output logic [88:0]          look_q,     // a material's first four words, the first lowest, 6 bits of the fifth, and of
+    output logic [99:0]          look_q,     // a material's first four words, the first lowest, 6 bits of the fifth, and of
                                              // the seventh [88] and [71:70] the blend function, [79:72] the alpha,
-                                             // [87:80] the alpha test's reference
+                                             // [87:80] the alpha test's reference; [96:89] the second material; as one: [97] the
+                                             // vertices' second pair of coordinates, [99:98] the logarithm of a factor
     input  logic [8:0]           off_raddr,  // 0 .. 300
     output logic [15:0]          off_q,
     input  logic [LIST_AW-1:0]   list_raddr,
@@ -75,12 +77,14 @@ module tile_load #(
     part_t  part;
     state_t state;
 
-    logic [15:0]   n_vertices, n_triangles, n_materials, n_entries;
+    logic          longer;                   // the vertices are of 12 words
+    logic [14:0]   n_vertices;
+    logic [15:0]   n_triangles, n_materials, n_entries;
     logic [AW-1:0] part_base;                // where the part to come starts
     logic [16:0]   len, asked, got;          // of the run: words in all, asked for, there
     logic [15:0]   item;                     // which vertex, triangle, ... the word belongs to
-    logic [10:0]   w6;                       // [1:0], [15:8] and [2] of the seventh
-    logic [2:0]    sub;                      // which of its words
+    logic [15:0]   w6, w7;
+    logic [3:0]    sub;                      // which of its words
     logic [15:0]   w0, w1, w2, w3, w4, w5;     // its words so far
 
     function automatic logic [16:0] at_most(input logic [16:0] n, input logic [16:0] most);
@@ -98,7 +102,10 @@ module tile_load #(
         unique case (part)
             P_HEAD:  begin part_len_c = 17'd4;                              part_words_c = 20'd4; end
             P_POS:   begin part_len_c = vertices_c + (vertices_c << 1);     part_words_c = 20'(n_vertices) + (20'(n_vertices) << 1); end
-            P_ATT:   begin part_len_c = (vertices_c << 1) + (vertices_c << 2); part_words_c = (20'(n_vertices) << 1) + (20'(n_vertices) << 2); end
+            P_ATT:   begin       // 6 or 9 a vertex
+                part_len_c   = longer ? vertices_c + (vertices_c << 3) : (vertices_c << 1) + (vertices_c << 2);
+                part_words_c = longer ? 20'(n_vertices) + (20'(n_vertices) << 3) : (20'(n_vertices) << 1) + (20'(n_vertices) << 2);
+            end
             P_TRI:   begin part_len_c = triangles_c + (triangles_c << 1);   part_words_c = 20'(n_triangles) + (20'(n_triangles) << 1); end
             P_MAT:   begin part_len_c = materials_c << 3;                   part_words_c = 20'(n_materials) << 3; end
             P_OFF:   begin part_len_c = 17'd301;                            part_words_c = 20'd301; end
@@ -109,23 +116,29 @@ module tile_load #(
     assign busy      = (state != L_IDLE);
     always_ff @(posedge clk) triangles <= 13'(at_most(17'(n_triangles), 17'd4096));   // (there long before the first tile)
 
-    // ---- the memories ---------------------------------------------------------------
-    logic        pos_we, att_we, tri_we, mat_we, look_we, off_we, list_we;
+    // The last word of a vertex, a triangle, ...
+    wire [3:0] sub_last = (part == P_POS || part == P_TRI) ? 4'd2 : (part == P_HEAD) ? 4'd3 :
+                          (part == P_ATT) ? (longer ? 4'd8 : 4'd5) : (part == P_MAT) ? 4'd7 : 4'd0;
 
-    assign pos_we  = (state == L_RUN) && rsp_valid && part == P_POS && sub == 3'd2;
-    assign att_we  = (state == L_RUN) && rsp_valid && part == P_ATT && sub == 3'd5;
-    assign tri_we  = (state == L_RUN) && rsp_valid && part == P_TRI && sub == 3'd2;
-    assign mat_we  = (state == L_RUN) && rsp_valid && part == P_MAT && sub == 3'd7;
-    assign look_we = (state == L_RUN) && rsp_valid && part == P_MAT && sub == 3'd7;
+    // ---- the memories ---------------------------------------------------------------
+    logic        pos_we, att_we, att2_we, tri_we, mat_we, look_we, off_we, list_we;
+
+    assign pos_we  = (state == L_RUN) && rsp_valid && part == P_POS && sub == 4'd2;
+    assign att_we  = (state == L_RUN) && rsp_valid && part == P_ATT && sub == 4'd5;
+    assign att2_we = (state == L_RUN) && rsp_valid && part == P_ATT && sub == sub_last;
+    assign tri_we  = (state == L_RUN) && rsp_valid && part == P_TRI && sub == 4'd2;
+    assign mat_we  = (state == L_RUN) && rsp_valid && part == P_MAT && sub == 4'd7;
+    assign look_we = (state == L_RUN) && rsp_valid && part == P_MAT && sub == 4'd7;
     assign off_we  = (state == L_RUN) && rsp_valid && part == P_OFF;
     assign list_we = (state == L_RUN) && rsp_valid && part == P_ENT;
 
     logic [43:0] pos_m;
     logic [95:0] att_m;
+    logic [39:0] att2_m;
     logic [43:0] tri_m, tri2_m;
     logic [31:0] att_pos_m;
     logic [21:0] mat_m;
-    logic [88:0] look_m;
+    logic [99:0] look_m;
     logic [12:0] list_m;
 
     ram_sync #(.WIDTH(44), .DEPTH(4096)) u_pos (
@@ -135,6 +148,11 @@ module tile_load #(
     ram_sync #(.WIDTH(96), .DEPTH(4096)) u_att (
         .clk, .wr_en(att_we), .wr_addr(item[11:0]), .wr_data({rsp_rdata, w4, w3, w2, w1, w0}),
         .rd_en(1'b1), .rd_addr(att_raddr), .rd_data(att_m)
+    );
+    // The second pair by itself: it is written when the vertex's last word is there, or as 0 if there is none.
+    ram_sync #(.WIDTH(40), .DEPTH(4096)) u_att2 (
+        .clk, .wr_en(att2_we), .wr_addr(item[11:0]), .wr_data(longer ? {rsp_rdata[7:0], w7, w6} : 40'd0),
+        .rd_en(1'b1), .rd_addr(att_raddr), .rd_data(att2_m)
     );
     ram_sync #(.WIDTH(44), .DEPTH(4096)) u_tri (
         .clk, .wr_en(tri_we), .wr_addr(item[11:0]),
@@ -154,8 +172,8 @@ module tile_load #(
         .clk, .wr_en(mat_we), .wr_addr(item[7:0]), .wr_data({|rsp_rdata[7:0], w5, w0[11:10], w0[7], w0[12], w0[6]}),
         .rd_en(1'b1), .rd_addr(mat_raddr), .rd_data(mat_m)
     );
-    ram_sync #(.WIDTH(89), .DEPTH(256)) u_look (
-        .clk, .wr_en(look_we), .wr_addr(item[7:0]), .wr_data({w6[10], rsp_rdata[7:0], w6[9:0], w4[5:0], w3, w2, w1, w0}),
+    ram_sync #(.WIDTH(100), .DEPTH(256)) u_look (
+        .clk, .wr_en(look_we), .wr_addr(item[7:0]), .wr_data({w4[8:6], rsp_rdata[15:8], w6[2], rsp_rdata[7:0], w6[15:8], w6[1:0], w4[5:0], w3, w2, w1, w0}),
         .rd_en(1'b1), .rd_addr(look_raddr), .rd_data(look_m)
     );
     ram_sync #(.WIDTH(16), .DEPTH(512)) u_off (
@@ -169,7 +187,7 @@ module tile_load #(
 
     always_ff @(posedge clk) begin
         pos_q  <= pos_m;
-        att_q  <= att_m;
+        att_q  <= {att2_m, att_m};
         att_pos_q <= att_pos_m;
         tri2_q <= tri2_m;
         look_q <= look_m;
@@ -179,8 +197,6 @@ module tile_load #(
     end
 
     // ---- the runs -------------------------------------------------------------------
-    wire [2:0] sub_last = (part == P_POS || part == P_TRI) ? 3'd2 : (part == P_HEAD) ? 3'd3 :
-                          (part == P_ATT) ? 3'd5 : (part == P_MAT) ? 3'd7 : 3'd0;
 
     always_ff @(posedge clk) begin
         unique case (state)
@@ -195,7 +211,7 @@ module tile_load #(
                 asked     <= 17'd0;
                 got       <= 17'd0;
                 item      <= 16'd0;
-                sub       <= 3'd0;
+                sub       <= 4'd0;
                 len       <= part_len;
                 req_addr  <= part_base;
                 part_base <= part_base + AW'(part_words);
@@ -217,24 +233,25 @@ module tile_load #(
                 end
                 if (rsp_valid) begin
                     got <= got + 17'd1;
-                    if (sub == 3'd0) w0 <= rsp_rdata;
-                    if (sub == 3'd1) w1 <= rsp_rdata;
-                    if (sub == 3'd2) w2 <= rsp_rdata;
-                    if (sub == 3'd3) w3 <= rsp_rdata;
-                    if (sub == 3'd4) w4 <= rsp_rdata;
-                    if (sub == 3'd5) w5 <= rsp_rdata;
-                    if (sub == 3'd6) w6 <= {rsp_rdata[2], rsp_rdata[15:8], rsp_rdata[1:0]};
+                    if (sub == 4'd0) w0 <= rsp_rdata;
+                    if (sub == 4'd1) w1 <= rsp_rdata;
+                    if (sub == 4'd2) w2 <= rsp_rdata;
+                    if (sub == 4'd3) w3 <= rsp_rdata;
+                    if (sub == 4'd4) w4 <= rsp_rdata;
+                    if (sub == 4'd5) w5 <= rsp_rdata;
+                    if (sub == 4'd6) w6 <= rsp_rdata;
+                    if (sub == 4'd7) w7 <= rsp_rdata;
                     if (sub == sub_last) begin
-                        sub  <= 3'd0;
+                        sub  <= 4'd0;
                         item <= item + 16'd1;
                     end else begin
-                        sub <= sub + 3'd1;
+                        sub <= sub + 4'd1;
                     end
                     if (part == P_HEAD) begin
                         unique case (sub)
-                            3'd0:    n_vertices  <= rsp_rdata;
-                            3'd1:    n_triangles <= rsp_rdata;
-                            3'd2:    n_materials <= rsp_rdata;
+                            4'd0:    {longer, n_vertices} <= rsp_rdata;
+                            4'd1:    n_triangles <= rsp_rdata;
+                            4'd2:    n_materials <= rsp_rdata;
                             default: n_entries   <= rsp_rdata;
                         endcase
                     end
