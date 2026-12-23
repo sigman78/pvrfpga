@@ -15,7 +15,7 @@ All with the prototype's netlist, but for the last row. MHz: worst / middle / be
 | --- | --- | --- | --- |
 | as before | 14 of 16 | 83.15 / 91.39 / 94.65 | 10 to 37 minutes, one stopped |
 | the cache's 40 RAMs in the rows y = 70 and 82, a way in each | **4 of 16** | 70.84 / 81.81 / 87.02 | 3 to 4 minutes |
-| A: that, and the span and texture pipe multipliers held in a region | **16 of 16** | 84.88 / 91.46 / 94.45 | 1 to 5 minutes |
+| A: that, and the span and texture pipe multipliers held in a region | **16 of 16** | 84.88 / 91.46 / 94.45 | 2 to 5 minutes |
 | B: A, and the hidden-surface multipliers held too | 8 of 8 | 85.93 / 91.69 / 95.08 | |
 | A with the design as it is | **16 of 16** | 86.34 / 90.22 / 93.84 | 3 to 6 minutes (before: 4 to 6) |
 
