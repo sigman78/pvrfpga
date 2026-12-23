@@ -1,4 +1,4 @@
-// The scene `lagoon`: a ruined temple on an island at dusk, to be looked at and to be measured. Eleven seconds in a closed loop, the
+// The scene `lagoon`: a jungle island with a ruined temple, to be looked at and to be measured. Ten seconds in a closed loop, the
 // seed is the frame in 60ths of a second. It has what the renderer can do to a pixel, each for what it is there for:
 //
 //   two textures   grass and sand mixed by the vertex alpha and lit by the vertex colour last (the ground); a light map by the second
@@ -9,6 +9,9 @@
 //   combine modes  all six: modulate, modulate 2x, add (sky, crystals), add signed (trunks), decal (banners), the texture alone (glows)
 //   blending       replace with an alpha test (leaves), add, by the alpha, modulate (shadows)
 //   and            fog, depth bias, MIP levels, wrap modes. What the water mirrors is drawn below it once more.
+//
+// A second texture that is not seen, or that hides the first, is not drawn: `Painter::shape` takes the one that is left. It
+// is decided for a whole polygon, and changes no pixel.
 //
 // The seed's thousands leave something out, to see what it costs: 1 the second textures, 2 what is translucent and not a leaf, 3 perspective of
 // colour and alpha, 4 the fog, 5 trilinear filtering (bilinear then), 6 what the water mirrors, 7 the leaves.
@@ -26,8 +29,8 @@ std::vector<Record> scene_lagoon(unsigned seed, World& world);
 
 namespace {
 
-constexpr double PI = 3.14159265358979, TAU = 2 * PI, SECONDS = 11;
-constexpr unsigned FRAMES = 660;
+constexpr double PI = 3.14159265358979, TAU = 2 * PI, SECONDS = 10;
+constexpr unsigned FRAMES = 600;
 constexpr double NEAR = 0.25, FAR = 220, FOCAL = 430;
 
 // ---- vectors ---------------------------------------------------------------------
@@ -71,6 +74,7 @@ uint16_t rgb(double r, double g, double b) {
     auto c = [](double x) { return int(std::clamp(x, 0.0, 255.0)); };
     return rgb565(c(r), c(g), c(b));
 }
+uint16_t rgb(P3 c) { return rgb(c.x, c.y, c.z); }
 uint16_t argb4(double a, double r, double g, double b) {
     auto c = [](double x) { return uint32_t(std::clamp(x / 17 + 0.5, 0.0, 15.0)); };
     return uint16_t(c(a) << 12 | c(r) << 8 | c(g) << 4 | c(b));
@@ -90,7 +94,7 @@ struct Box {
 };
 const Box BEAMS[3] = {{{-3.45, 6, -5}, {-2.55, 6.6, 5}}, {{2.55, 6, 1}, {3.45, 6.6, 5}}, {{-2.55, 6, -4.9}, {3.4, 6.55, -4.1}}};
 const Box WALL = {{-3.15, FLOOR, -4.2}, {-2.85, 5.2, -1.8}};
-const P3 FIRES[2] = {{-2.3, 3.3, -6.9}, {2.9, 3.3, -6.9}};
+const P3 FIRES[2] = {{-2.5, 4.3, -7.0}, {3.1, 4.3, -7.0}};
 const P3 RING{0, 3.75, 0.3};
 
 double shore_at(double a) { return 12.8 + 1.3 * std::sin(2 * a + 0.7) + 0.8 * std::sin(5 * a + 2); }     // how far out the water begins
@@ -102,7 +106,7 @@ double ground(double x, double z) {
         h -= 0.16 * std::max(0.0, r - shore + 0.6);
         return h + (r > 7.6 ? 0.16 * std::sin(1.7 * x + 0.4) * std::sin(1.3 * z + 1) * smooth(7.6, 9, r) * (1 - smooth(11, 13, r)) : 0);
     }
-    const double tall = 9 + 5 * std::sin(3 * a + 1) + 3 * std::sin(7 * a) + 2 * std::sin(13 * a + 2);
+    const double tall = 15 + 6 * std::sin(3 * a + 1) + 4 * std::sin(7 * a) + 2 * std::sin(13 * a + 2);
     return -1 + 1.6 * smooth(36, 42, r) + tall * smooth(41, 62, r);
 }
 P3 ground_normal(double x, double z) {
@@ -138,7 +142,7 @@ double sunlight(P3 p) {              // 0 to 1, soft at the edges
 
 // Light as a vertex colour or a light map's texel has it: 128 changes nothing (modulate 2x).
 P3 light(P3 p, P3 n, double sun, const double* fires) {
-    P3 c = P3{66, 70, 96} * (0.62 + 0.38 * n.y) + P3{176, 118, 66} * (sun * std::max(0.0, dot(n, SUN)));
+    P3 c = P3{70, 88, 98} * (0.66 + 0.34 * n.y) + P3{150, 122, 74} * (sun * std::max(0.0, dot(n, SUN)));
     for (int i = 0; i < 2; i++) {
         P3 to = FIRES[i] - p;
         double d = length(to);
@@ -148,6 +152,30 @@ P3 light(P3 p, P3 n, double sun, const double* fires) {
 }
 
 // ---- textures ---------------------------------------------------------------------
+// As if painted by hand: strong colours, few shades, light on the upper edges of things.
+double strokes(int u, int v, int size, int cells, int k) {      // dabs of a brush: patches of one shade each
+    const double x = double(u) * cells / size, y = double(v) * cells / size;
+    double best = 9, shade = 0;
+    for (int j = int(y) - 1; j <= int(y) + 1; j++)
+        for (int i = int(x) - 1; i <= int(x) + 1; i++) {
+            const int a = ((i % cells) + cells) % cells, b = ((j % cells) + cells) % cells;
+            const double dx = i + hash(a, b, k) - x, dy = (j + hash(a, b, k + 1) - y) * 0.7, d = dx * dx + dy * dy;
+            if (d < best) best = d, shade = hash(a, b, k + 2);
+        }
+    return std::clamp(shade * 0.75 + 0.25 - 0.35 * best, 0.0, 1.0);
+}
+P3 painted(double t, P3 dark, P3 middle, P3 bright) { return t < 0.5 ? mix(dark, middle, 2 * t) : mix(middle, bright, 2 * t - 1); }
+// Stone with a bevel, cracks and moss that runs down it. `edge`: how far in from the stone's edge; `up`: nearer the upper than the lower one.
+uint16_t old_stone(int u, int v, double edge, bool up, double shade, int k) {
+    double t = 0.28 + 0.34 * shade + 0.3 * strokes(u, v, 128, 12, k) + 0.14 * (cloudy(u, v, 128, 8, k + 5) - 0.5);
+    if (edge < 1.5) t = 0.02;
+    else if (edge < 4) t += up ? 0.3 : -0.16;
+    if (std::fabs(cloudy(u, v, 128, 5, k + 9) - 0.5) < 0.012) t -= 0.26;
+    P3 c = painted(std::clamp(t, 0.0, 1.0), {42, 50, 52}, {116, 124, 108}, {196, 196, 160});
+    const double moss = smooth(0.5, 0.62, cloudy(u, v, 128, 4, k + 13) + (up && edge < 9 ? 0.1 : 0));
+    return rgb(mix(c, painted(std::clamp(t + 0.1, 0.0, 1.0), {26, 46, 22}, {70, 104, 38}, {130, 156, 62}), 0.85 * moss));
+}
+
 constexpr int LM = 128;                       // the light maps' texture: 8 texels a metre, three parts
 struct Part {
     int x, y;
@@ -159,7 +187,7 @@ const Part PARTS[3] = {{0, 0, {-HALF_X, FLOOR, -HALF_Z}, {1, 0, 0}, {0, 0, 1}, 2
                        {68, 32, {WALL.low.x, WALL.high.y, WALL.low.z}, {0, 0, 1}, {0, -1, 0}, WALL.high.z - WALL.low.z, WALL.high.y - WALL.low.y}};
 uint16_t light_texel(int u, int v) {
     static const std::vector<uint16_t> map = [] {
-        std::vector<uint16_t> m(LM * LM, rgb565(70, 70, 90));
+        std::vector<uint16_t> m(LM * LM, rgb565(70, 86, 94));
         const double fires[2] = {1, 1};
         for (int k = 0; k < 3; k++) {
             const Part& q = PARTS[k];
@@ -181,40 +209,49 @@ uint16_t light_texel(int u, int v) {
 }
 
 struct Textures {
-    Texture grass, sand, rock, slabs, blocks, marble, light, detail, gold, mirror, water, ripples, sky, bark, frond, fern, flame, smoke, glow, shadow, emblem, runes, weave;
+    Texture grass, sand, rock, slabs, blocks, marble, light, detail, gold, mirror, water, ripples, sky, bark, frond, fern, flame, smoke, glow, shadow, emblem, runes, weave, totem, thatch, planks, vine, tree;
 };
 Textures make_textures(World& w) {
     Textures t;
     t.grass = add_texture(w, 7, 7, true, [](int u, int v) {
-        double n = cloudy(u, v, 128, 8, 1), f = hash(u, v / 2, 2);
-        return rgb(58 + 70 * n + 26 * f, 92 + 72 * n + 34 * f, 34 + 26 * n);
+        double blade = strokes(u * 2, v, 128, 20, 1), t = 0.62 * blade + 0.38 * cloudy(u, v, 128, 5, 4);
+        return rgb(painted(t, {28, 70, 26}, {78, 126, 38}, {150, 176, 68}));
     });
     t.sand = add_texture(w, 7, 7, true, [](int u, int v) {
-        double n = cloudy(u, v, 128, 4, 11), f = hash(u, v, 12), wave = 0.5 + 0.5 * std::sin(TAU * (v / 16.0 + 0.6 * noise(u / 16.0, v / 16.0, 8, 13)));
-        return rgb(176 + 30 * n + 16 * f + 14 * wave, 146 + 28 * n + 14 * f + 12 * wave, 98 + 26 * n + 12 * f + 8 * wave);
+        double wave = 0.5 + 0.5 * std::sin(TAU * (v / 16.0 + 0.7 * noise(u / 16.0, v / 16.0, 8, 13))), t = 0.4 * strokes(u, v, 128, 9, 11) + 0.35 * wave + 0.25 * cloudy(u, v, 128, 4, 14);
+        return rgb(painted(t, {160, 122, 74}, {202, 166, 108}, {232, 204, 150}));
     });
-    t.rock = add_texture(w, 7, 7, true, [](int u, int v) {
-        double n = cloudy(u, v, 128, 4, 21), c = std::fabs(cloudy(u, v, 128, 6, 27) - 0.5) * 8;
-        double k = (70 + 120 * n) * std::min(1.0, 0.55 + c);
-        return rgb(k * 1.02, k * 0.94, k * 0.9);
+    t.rock = add_texture(w, 7, 7, true, [](int u, int v) {        // the hills from afar: one crown of leaves beside the other
+        double best = 9, shade = 0, x = u / 128.0 * 9, y = v / 128.0 * 9;
+        for (int j = int(y) - 1; j <= int(y) + 1; j++)
+            for (int i = int(x) - 1; i <= int(x) + 1; i++) {
+                const int a = (i + 9) % 9, b = (j + 9) % 9;
+                const double dx = i + 0.2 + 0.6 * hash(a, b, 21) - x, dy = j + 0.2 + 0.6 * hash(a, b, 22) - y, d = std::hypot(dx, dy) / (0.6 + 0.3 * hash(a, b, 23));
+                if (d < best) best = d, shade = 0.95 - 0.95 * d + 0.35 * dy + 0.3 * (hash(a, b, 24) - 0.5);
+            }
+        return rgb(painted(std::clamp(shade * 0.75 + 0.4 * (strokes(u, v, 128, 30, 25) - 0.4), 0.0, 1.0), {10, 40, 26}, {48, 104, 34}, {150, 184, 62}));
     });
     t.slabs = add_texture(w, 7, 7, true, [](int u, int v) {
-        int row = v / 32, x = (u + (row & 1) * 32) & 127, edge = std::min({x & 63, 63 - (x & 63), v & 31, 31 - (v & 31)});
-        double k = 128 + 50 * hash(x / 64, row, 31) + 44 * (cloudy(u, v, 128, 8, 32) - 0.5) + 10 * hash(u, v, 33);
-        if (edge < 2) k *= 0.5 + 0.2 * edge;
-        double moss = smooth(0.55, 0.75, cloudy(u, v, 128, 4, 34));
-        return rgb(mix(k * 1.04, 84, 0.6 * moss), mix(k, 112, 0.6 * moss), mix(k * 0.86, 56, 0.6 * moss));
+        int row = v / 32, x = (u + (row & 1) * 32) & 127, e = std::min({x & 63, 63 - (x & 63), v & 31, 31 - (v & 31)});
+        return old_stone(u, v, e, std::min(x & 63, v & 31) == e, hash(x / 64, row, 31), 32);
     });
-    t.blocks = add_texture(w, 7, 7, true, [](int u, int v) {
-        int row = v / 32, x = (u + (row & 1) * 24) & 127, edge = std::min({x & 63, 63 - (x & 63), v & 31, 31 - (v & 31)});
-        double k = 140 + 44 * hash(x / 64, row, 41) + 60 * (cloudy(u, v, 128, 8, 42) - 0.5);
-        k *= edge < 2 ? 0.55 : edge < 4 ? 1.12 : 1;
-        return rgb(k * 1.05, k * 0.95, k * 0.8);
+    t.blocks = add_texture(w, 7, 7, true, [](int u, int v) {      // the lower course with a band of steps cut into it
+        int row = v / 32, x = (u + (row & 1) * 24) & 127, e = std::min({x & 63, 63 - (x & 63), v & 31, 31 - (v & 31)});
+        double edge = e;
+        if (row & 1) {
+            const int a = x % 32, b = 24 - (v & 31), step = a < 16 ? a / 4 : 7 - a / 4;
+            if (b > 2 && b < 18) edge = std::min(edge, std::fabs(b - 3.5 - 4.0 * step) + 0.6);
+        }
+        return old_stone(u, v, edge, (v & 31) < 16, hash(x / 64, row, 41), 42);
     });
-    t.marble = add_texture(w, 6, 7, true, [](int u, int v) {      // a column's: flutes, and drums one on the other
-        double k = 172 + 34 * std::sin(TAU * u / 8.0) + 50 * (cloudy(u * 2, v, 128, 4, 51) - 0.5);
-        if (v % 64 < 2) k *= 0.55;
-        return rgb(k, k * 0.95, k * 0.84);
+    t.marble = add_texture(w, 6, 7, true, [](int u, int v) {      // a column's drums, a carved band on every second
+        const int y = v % 64, e = std::min(y, 63 - y);
+        double edge = e;
+        if (y > 22 && y < 42) {
+            const double a = u % 32 - 15.5, b = y - 32;
+            edge = std::min({edge, std::fabs(std::hypot(a, b) - 7) + 0.7, std::fabs(std::fabs(b) - 9.5) + 0.7, std::max(1.0, std::hypot(a, b) - 1)});
+        }
+        return old_stone(u * 2 & 127, v, edge, y < 30, hash(0, v / 64, 51), 52);
     });
     t.light = add_texture(w, 7, 7, false, light_texel);
     t.detail = add_texture(w, 6, 6, true, [](int u, int v) {
@@ -222,38 +259,43 @@ Textures make_textures(World& w) {
         return rgb(k, k, k);
     });
     t.gold = add_texture(w, 6, 6, true, [](int u, int v) {
-        double k = 0.75 + 0.3 * cloudy(u, v, 64, 4, 71) - ((v % 16) < 2 ? 0.3 : 0) - ((u % 32) < 2 ? 0.2 : 0);
-        return rgb(206 * k, 146 * k, 48 * k);
+        const int a = u % 32 - 16, b = v % 32 - 16;
+        double t = 0.35 + 0.35 * strokes(u, v, 64, 8, 71), d = std::fabs(std::abs(a) + std::abs(b) - 10.0);
+        if (d < 1.6) t = 0.05;
+        else if (d < 3) t += 0.3;
+        return rgb(painted(std::clamp(t, 0.0, 1.0), {92, 48, 12}, {206, 138, 34}, {255, 222, 110}));
     });
     t.mirror = add_texture(w, 6, 6, true, [](int u, int v) {      // the surroundings on a ball: sky, a bright rim of the horizon, ground
         double y = 1 - v / 31.5, x = u / 31.5 - 1, n = 0.12 * noise(u / 8.0, 0, 8, 81), sun = std::exp(-((x + 0.45) * (x + 0.45) + (y - 0.35) * (y - 0.35)) * 26);
         double band = std::exp(-(y - n) * (y - n) * 34);
-        return rgb(20 + 150 * band + 235 * sun, 22 + 84 * band + 200 * sun + 26 * std::max(0.0, y), 34 + 40 * band + 130 * sun + 66 * std::max(0.0, y));
+        return rgb(16 + 120 * band + 235 * sun, 14 + 84 * band + 205 * sun + 20 * std::max(0.0, y), 4 + 30 * band + 130 * sun + 36 * std::max(0.0, y));
     });
     t.water = add_texture(w, 7, 7, true, [](int u, int v) {
-        double n = cloudy(u, v, 128, 4, 91), k = std::pow(1 - std::fabs(2 * cloudy(u, v, 128, 6, 95) - 1), 5);
-        return rgb(18 + 26 * n + 40 * k, 66 + 50 * n + 60 * k, 84 + 56 * n + 60 * k);
+        double k = std::pow(1 - std::fabs(2 * cloudy(u, v, 128, 6, 95) - 1), 5), t = 0.55 * strokes(u, v, 128, 9, 91) + 0.5 * k;
+        return rgb(painted(std::clamp(t, 0.0, 1.0), {4, 84, 118}, {14, 142, 156}, {120, 224, 206}));
     });
     t.ripples = add_texture(w, 7, 7, true, [](int u, int v) {
-        double k = std::pow(1 - std::fabs(2 * cloudy(u, v, 128, 5, 101) - 1), 12);
-        return rgb(210 * k, 160 * k, 120 * k);
+        double k = std::pow(1 - std::fabs(2 * cloudy(u, v, 128, 5, 101) - 1), 13);
+        return rgb(150 * k, 190 * k, 170 * k);
     });
     t.sky = add_texture(w, 8, 7, true, [](int u, int v) {        // clouds: to be added to the sky's colour; nothing at the top
         double n = 0, k = 0.5;
         for (int o = 0; o < 4; o++, k /= 2) n += k * noise(u * (4 << o) / 256.0, v * (10 << o) / 128.0, 4 << o, 111 + o);
-        double c = smooth(0.5, 0.8, n) * smooth(0, 40, v) * (1 - smooth(108, 127, v));
-        return rgb(120 * c, 66 * c, 56 * c);
+        double c = smooth(0.47, 0.66, n) * (0.62 + 0.5 * smooth(0.5, 0.75, n)) * smooth(0, 30, v) * (1 - 0.6 * smooth(100, 127, v));
+        return rgb(136 * c, 104 * c, 72 * c);
     });
-    t.bark = add_texture(w, 5, 6, true, [](int u, int v) {
-        double k = 104 + 40 * hash(u / 2, v / 2, 121) - ((v % 8) < 2 ? 46 : 0);
-        return rgb(k * 1.05, k * 0.84, k * 0.62);
+    t.bark = add_texture(w, 5, 6, true, [](int u, int v) {        // rings with ragged edges
+        const int y = (v + int(2.5 * std::sin(TAU * u / 16.0))) & 15;
+        double t = 0.3 + 0.35 * strokes(u, v, 64, 10, 121) + (y < 2 ? -0.35 : y < 5 ? 0.3 : 0);
+        return rgb(painted(std::clamp(t, 0.0, 1.0), {52, 34, 24}, {136, 100, 62}, {206, 170, 112}));
     });
     t.frond = add_texture(w, 7, 6, true, [](int u, int v) {       // from the stem, u = 0, to the tip
-        double x = u / 127.0, y = std::fabs(v - 31.5) / 31.5, wide = std::pow(std::sin(PI * std::min(1.0, 0.08 + 0.92 * x)), 0.6) * 0.97;
-        double comb = std::fmod(u + 26 * y, 9.0) / 9;
-        bool leaf = y < 0.05 + 0.02 * (1 - x) || (y < wide && comb < 0.74 - 0.3 * y);
-        double k = 0.62 + 0.5 * comb + 0.12 * hash(u, v, 131);
-        return argb4(leaf ? 255 : 0, 88 * k + 40 * y, 136 * k + 10 * y, 42 * k);
+        double x = u / 127.0, y = std::fabs(v - 31.5) / 31.5, wide = std::pow(std::sin(PI * std::min(1.0, 0.1 + 0.9 * x)), 0.5);
+        double comb = std::fmod(u + 30 * y, 12.0) / 12;
+        bool leaf = y < 0.07 || (y < wide && comb < 0.86 - 0.34 * y);
+        double t = y < 0.05 ? 0.95 : 0.2 + 0.75 * comb * (1 - 0.4 * y) + 0.2 * y;
+        P3 c = painted(std::clamp(t, 0.0, 1.0), {16, 66, 26}, {70, 138, 34}, {190, 214, 78});
+        return argb4(leaf ? 255 : 0, c.x, c.y, c.z);
     }, TEX_4444);
     t.fern = add_texture(w, 6, 6, true, [](int u, int v) {
         double best = 9, y = (63 - v) / 63.0, k = 0;
@@ -262,7 +304,8 @@ Textures make_textures(World& w) {
             double d = std::fabs(u - x) - 3.4 * std::max(0.0, 1 - y / tall);
             if (y < tall && d < best) best = d, k = 0.6 + 0.5 * y + 0.12 * (i % 3);
         }
-        return argb4(best < 0 ? 255 : 0, 84 * std::max(k, 0.7), 140 * std::max(k, 0.7), 46 * std::max(k, 0.7));
+        P3 c = painted(std::clamp(1.5 * (std::max(k, 0.62) - 0.6) - 0.1 * best * (best < 0), 0.0, 1.0), {18, 76, 30}, {74, 150, 38}, {196, 222, 84});
+        return argb4(best < 0 ? 255 : 0, c.x, c.y, c.z);
     }, TEX_4444);
     t.flame = add_texture(w, 6, 6, true, [](int u, int v) {
         double y = (63 - v) / 63.0, x = (u - 31.5) / 31.5 + 0.22 * (noise(y * 5, 3, 64, 151) - 0.5) * y * 2;
@@ -281,10 +324,16 @@ Textures make_textures(World& w) {
         double k = 255 - 150 * (1 - smooth(0.2, 0.95, std::hypot(u - 15.5, v - 15.5) / 15.5));
         return rgb(k, k, k + 6);
     });
-    t.emblem = add_texture(w, 6, 6, true, [](int u, int v) {      // a sun with rays
-        double x = u - 31.5, y = v - 31.5, r = std::hypot(x, y), ray = std::cos(8 * std::atan2(y, x));
-        double in = std::max(10 - r, std::min(r - 13, 21 + 6 * ray - r) * (ray > -0.2 ? 1 : -1));
-        return argb4(std::clamp(in * 90, 0.0, 255.0), 250, 206, 96);
+    t.emblem = add_texture(w, 6, 6, true, [](int u, int v) {      // a mask with tusks and feathers, in bone white; holes show the cloth
+        const double x = std::fabs(u - 31.5), y = v - 34.0;
+        double face = std::min(13.5 - 0.32 * std::fabs(y + 2) - x, 19 - std::fabs(y));                                  // a long face
+        face = std::min({face, std::hypot((x - 6.5) * 0.8, (y + 4 - 0.35 * x) * 1.6) - 3.6, std::hypot(x * 1.2, y - 5) - 2.2});   // eyes and nose
+        if (y > 9 && y < 14) face = std::min(face, std::fabs(std::fmod(x + 1.5, 4.0) - 2) * 1.4 - 0.5);                // teeth
+        const double tusk = 2.4 - 0.08 * (14 - y) - std::fabs(x - 14 - 0.022 * (y - 12) * (y - 12) * (y < 12 ? 1 : 0));
+        double in = std::max(face, y < 13 && y > -8 ? tusk : -9.0);
+        for (int i = 0; i < 4; i++) in = std::max(in, std::min(2.6 - std::fabs(x - i * (5.5 + 0.28 * (-18 - y))), std::min(-19 - y, y + 33 - 2 * i)));
+        const bool red = y < -19 || (std::fabs(y - 1) < 1.6 && x > 7);
+        return argb4(std::clamp(in * 130 + 110, 0.0, 255.0), red ? 226 : 244, red ? 84 : 232, red ? 40 : 190);
     }, TEX_4444);
     t.runes = add_texture(w, 7, 5, true, [](int u, int v) {       // eight signs in a row
         int k = u / 16, x = u % 16 - 8, y = v - 16;
@@ -292,12 +341,62 @@ Textures make_textures(World& w) {
         if (k % 4 == 1) d = std::min(d, std::fabs(double(x) - y / 2.0));
         if (k % 4 == 2) d = std::min(d, std::fabs(std::hypot(x, y) - 6));
         double c = std::abs(y) > 11 ? 0 : std::clamp(1.9 - d, 0.0, 1.0);
-        return rgb(90 * c, 230 * c, 255 * c);
+        return rgb(110 * c, 255 * c, 96 * c);
     });
     t.weave = add_texture(w, 4, 4, true, [](int u, int v) {
-        double k = 128 + ((u / 2 + v / 2) & 1 ? 16 : -16) + 12 * (hash(u, v, 171) - 0.5);
+        double k = 128 + ((u / 2 + v / 2) & 1 ? 12 : -12) + 12 * (hash(u, v, 171) - 0.5);
         return rgb(k, k, k);
     });
+    t.totem = add_texture(w, 6, 7, true, [](int u, int v) {       // two faces of painted wood, one on the other
+        const int k = v / 64, y = v % 64;
+        const double x = std::fabs(u - 31.5), grain = 0.36 + 0.3 * strokes(u, v / 3, 64, 12, 181);
+        P3 c = painted(grain, {54, 28, 16}, {138, 84, 42}, {206, 150, 84});
+        const P3 paint = k ? P3{214, 66, 30} : P3{32, 158, 150};
+        const double eye = std::hypot((x - 15) * 0.8, y - 21), mouth = std::hypot(x * 0.55, (y - 46) * 1.1);
+        if (y < 9) c = paint * (y < 2 ? 0.5 : y < 5 ? 1.25 : 0.9);                                                      // a painted brow
+        if (std::fabs(y - 14 + x * 0.22) < 2.4) c = P3{36, 20, 14};
+        if (eye < 9.5) c = eye < 3 ? P3{255, 226, 90} : eye < 6.5 ? P3{30, 14, 10} : paint;
+        if (x < 6.5 && y > 16 && y < 38) c = c * (x < 2.5 ? 1.35 : 0.72);                                               // the nose
+        if (mouth < 11.5) c = mouth > 9.2 ? P3{40, 20, 14} : std::fmod(u + 0.5, 8.0) < 1.5 || std::fabs(y - 46.0) < 1.2 ? P3{60, 30, 20} : P3{244, 230, 186};
+        if (x > 27.5 && (y / 6) & 1) c = paint;
+        return rgb(c * (y > 60 ? 0.4 : 1.0));
+    });
+    t.thatch = add_texture(w, 6, 6, true, [](int u, int v) {      // straw, in layers that hang over each other
+        const int y = (v + int(5 * hash(u / 2, 0, 191))) & 31;
+        double t = 0.12 + 0.5 * hash(u, v / 24, 192) + 0.45 * (31 - y) / 31.0 - (y > 27 ? 0.4 : 0);
+        return rgb(painted(std::clamp(t, 0.0, 1.0), {62, 44, 22}, {170, 128, 58}, {240, 206, 120}));
+    });
+    t.planks = add_texture(w, 6, 6, true, [](int u, int v) {
+        const int y = v & 15;
+        double t = 0.3 + 0.24 * hash(0, v / 16, 201) + 0.34 * strokes(u / 3, v, 64, 14, 202) + (y < 1 ? -0.6 : y < 3 ? 0.22 : y > 14 ? -0.2 : 0);
+        if (std::hypot((u & 63) - 5.0, y - 8.0) < 1.7) t = 0;
+        return rgb(painted(std::clamp(t, 0.0, 1.0), {44, 30, 24}, {142, 104, 66}, {216, 180, 124}));
+    });
+    t.vine = add_texture(w, 6, 7, true, [](int u, int v) {        // strands of different length, leaves on both sides
+        double best = 9, t = 0;
+        for (int i = 0; i < 6; i++) {
+            const double x0 = 5.5 + 10.6 * i + 2.5 * std::sin(v / 13.0 + 2 * i), end = 60 + 66 * hash(i, 0, 211);
+            if (v > end) continue;
+            const double y = std::fmod(v + 5.0 * i, 11.0) - 5.5, x = std::fabs(u - x0), leaf = std::hypot((x - 3) * 0.75, y - 0.6 * (x - 3)) - 3.4 * std::min(1.0, (end - v) / 12 + 0.5);
+            if (std::min(leaf, x - 0.9) < best) best = std::min(leaf, x - 0.9), t = 0.5 - 0.1 * y + 0.12 * (i % 3);
+        }
+        P3 c = painted(std::clamp(t, 0.0, 1.0), {16, 62, 26}, {66, 132, 36}, {176, 208, 78});
+        return argb4(best < 0 ? 255 : 0, c.x, c.y, c.z);
+    }, TEX_4444);
+    t.tree = add_texture(w, 7, 7, true, [](int u, int v) {        // a giant of the jungle: a bare trunk, crowns in storeys, things that hang from them
+        const double x = u - 63.5;
+        double t = 0, in = -9;
+        const double trunk = 4.6 + 9 * std::pow(std::max(0.0, (v - 84) / 44.0), 2) - std::fabs(x + 3 * std::sin(v / 26.0));
+        P3 c;
+        if (trunk > 0 && v > 30) in = 1, c = painted(std::clamp(0.45 - 0.05 * x + 0.3 * (strokes(u * 2, v / 2, 128, 20, 221) - 0.5), 0.0, 1.0), {40, 34, 28}, {112, 92, 66}, {180, 158, 112});
+        static const double crown[7][4] = {{0, 24, 34, 17}, {-34, 38, 25, 12}, {35, 34, 26, 13}, {-14, 14, 25, 12}, {18, 13, 23, 11}, {-20, 56, 19, 8}, {27, 58, 17, 8}};
+        for (const auto& k : crown) {
+            const double dx = (x - k[0]) / k[2], dy = (v - k[1]) / k[3], d = 1 - std::hypot(dx, dy) + 0.5 * (strokes(u, v, 128, 16, 222) - 0.55);
+            if (d > 0) in = 1, t = 0.42 - 0.5 * dy + 0.45 * (strokes(u, v, 128, 22, 225) - 0.4), c = painted(std::clamp(t, 0.0, 1.0), {12, 50, 26}, {58, 118, 36}, {172, 202, 76});
+            else if (in < 0 && dy > 0 && std::fabs(dx) < 0.85 && hash(u / 2, int(k[0]) + 64, 227) > 0.72 && v < k[1] + k[3] * 0.6 + 26 * hash(u / 2, 3, 228)) in = 1, c = {40, 84, 34};
+        }
+        return argb4(in > 0 ? 255 : 0, c.x, c.y, c.z);
+    }, TEX_4444);
     return t;
 }
 
@@ -344,7 +443,16 @@ struct Painter {
         cut([&](P3 e) { return e.z * tall - e.y; }), cut([&](P3 e) { return e.z * tall + e.y; });
         if (s.size() < 3) return;
         if (without == 1 || (mirrored && m.second && m.second->blend == BLEND_SIGNED)) m.second = nullptr;     // no fine detail through water
-        if (mirrored) m.trilinear = false;
+        // Two textures mixed by the vertex alpha: where only one of them is seen, it alone is drawn. The same picture, for one's time.
+        if (m.second && m.second->no_tex_alpha && m.second->blend == BLEND_ALPHA) {
+            if (std::all_of(s.begin(), s.end(), [](const V& v) { return v.a <= 0; })) m.second = nullptr;
+            else if (std::all_of(s.begin(), s.end(), [](const V& v) { return v.a >= 255; })) {
+                m.tex = m.second->tex, m.second = nullptr;
+                for (V& v : s) v.u = v.u2, v.v = v.v2;
+            }
+        }
+        if (mirrored) m.trilinear = false, m.mip_bias = 1;       // it is seen through moving water
+        if (kind == LEAF) m.trilinear = false;
         if (without == 4) m.fog = false;
         if (without == 5) m.trilinear = false;
         m.persp_color = without != 3;
@@ -385,9 +493,9 @@ struct Key {
     double seconds;       // until the next
     P3 at, to;
 };
-const Key KEYS[8] = {{1.25, {10.5, 1.1, -22}, {-1, 3.4, 0}},  {1.3, {5.2, 2.3, -14}, {-0.2, 3.7, 0}},   {1.5, {1.5, 3.7, -7}, {-0.6, 3.7, 0.4}},
-                     {1.5, {1.75, 3.7, -0.8}, {-2.4, 3.6, 1.2}}, {1.4, {-0.3, 3.9, 6.3}, {-7.5, 3.4, 5.6}}, {1.3, {-8, 4.6, 13}, {-2.5, 3, 3}},
-                     {1.35, {-15.5, 3.4, 3}, {-1, 3.2, -1}},  {1.4, {-8.5, 1.5, -18.5}, {0, 3.2, -2}}};
+const Key KEYS[8] = {{1.2, {10.5, 1.2, -22}, {-1, 3.6, 0}},   {1.2, {5.2, 2.5, -14.2}, {-0.2, 3.7, 0}}, {1.35, {1.5, 3.7, -7}, {-0.6, 3.7, 0.4}},
+                     {1.35, {1.75, 3.7, -0.8}, {-2.4, 3.6, 1.2}}, {1.25, {-0.3, 3.9, 6.3}, {-7.5, 3.4, 5.6}}, {1.15, {-8, 4.6, 13}, {-2.5, 3, 3}},
+                     {1.2, {-15.5, 3.4, 3}, {-1, 3.2, -1}},   {1.3, {-8.5, 1.5, -18.5}, {0, 3.2, -2}}};
 // Through all keys in turn and back to the first, without a corner in the path or in its speed.
 std::array<P3, 2> camera(double t) {
     t = std::fmod(t + SECONDS, SECONDS);
@@ -405,14 +513,14 @@ std::array<P3, 2> camera(double t) {
 // ---- the scene ---------------------------------------------------------------------
 P3 sky_colour(double azimuth, double height) {      // height: 0 the horizon, 1 straight up
     double to_sun = 0.5 + 0.5 * std::cos(azimuth - std::atan2(SUN.z, SUN.x));
-    P3 low = mix(P3{128, 92, 128}, P3{252, 150, 78}, to_sun * to_sun), middle = mix(P3{74, 72, 128}, P3{176, 110, 120}, to_sun * to_sun), high{30, 38, 88};
+    P3 low = mix(P3{146, 208, 206}, P3{255, 226, 160}, to_sun * to_sun), middle = mix(P3{62, 146, 200}, P3{128, 180, 192}, to_sun * to_sun), high{20, 78, 160};
     return height < 0.3 ? mix(low, middle, height / 0.3) : mix(middle, high, (height - 0.3) / 0.7);
 }
 
 struct Lagoon {
     Painter& at;
     const Textures& tex;
-    double phase;                  // 0 .. 1 over the eleven seconds: everything comes round with it
+    double phase;                  // 0 .. 1 over the ten seconds: everything comes round with it
     double fires[2];
 
     bool far_off(P3 p, double metres) const { return at.mirrored || length(p - at.eye) > metres; }     // less will do
@@ -426,7 +534,7 @@ struct Lagoon {
 
     void sky() {
         Material m = of(tex.sky);
-        m.fog = false, m.combine = COMBINE_ADD, m.wrap_v = WRAP_CLAMP;
+        m.fog = false, m.combine = COMBINE_ADD, m.wrap_v = WRAP_CLAMP, m.trilinear = false;
         const double rise[4] = {-0.02, 0.18, 0.5, 1.0}, R = 170;
         constexpr int AROUND = 16;
         auto corner = [&](int i, int k) {
@@ -441,14 +549,14 @@ struct Lagoon {
         Material m = of(tex.glow);
         m.fog = false, m.blend = BLEND_ADD, m.depth_write = false, m.combine = COMBINE_TEXTURE;
         const P3 p{at.eye.x + 100 * SUN.x, 100 * SUN.y, at.eye.z + 100 * SUN.z};
-        at.sprite(p, 50, 50, {}, 150, 32, 32, m);
+        at.sprite(p, 46, 46, {}, 170, 32, 32, m);
         at.sprite(p, 16, 16, {}, 255, 32, 32, m);
     }
 
     // A ring of ground between two of `radii`, `around` pieces.
     template <size_t R> void land(const std::array<double, R>& radii, int around, bool island) {
         Material m = of(island ? tex.grass : tex.rock);
-        over(m, island ? tex.sand : tex.grass, BLEND_ALPHA, 1);
+        over(m, tex.sand, BLEND_ALPHA, 1);
         m.color_last = true, m.combine = COMBINE_MODULATE2;
         std::vector<V> row[2];
         for (size_t k = 0; k < R; k++) {
@@ -459,8 +567,8 @@ struct Lagoon {
                 V v{{x, at.mirrored ? std::max(y, 0.0) : y, z}};
                 v.c = light(v.p, n, island ? sunlight({x, y + 0.1, z}) : 1, fires);
                 if (island && y < 0.25) v.c = v.c * mix(0.62, 1.0, smooth(-0.1, 0.25, y));       // wet
-                v.a = island ? 255 * (1 - smooth(0.5, 1.15, y + 0.5 * noise(x * 0.6 + 40, z * 0.6 + 40, 64, 7) - 0.25)) : 255 * smooth(0.72, 0.9, n.y) * (1 - smooth(4, 11, y));
-                const double k1 = island ? 26 : 9, k2 = island ? 22 : 14;
+                v.a = island ? 255 * (1 - smooth(0.5, 1.15, y + 0.5 * noise(x * 0.6 + 40, z * 0.6 + 40, 64, 7) - 0.25)) : 255 * (1 - smooth(-0.4, 1.2, y));
+                const double k1 = island ? 26 : 7, k2 = island ? 22 : 14;
                 v.u = x * k1, v.v = z * k1, v.u2 = x * k2, v.v2 = z * k2;
                 row[0].push_back(v);
             }
@@ -493,15 +601,15 @@ struct Lagoon {
     }
 
     // One side of something of stone: a grid of light at its corners is enough of one square.
-    void side(P3 p, P3 along, P3 down, P3 out, double w, double h, const Texture& t, double scale) {
+    void side(P3 p, P3 along, P3 down, P3 out, double w, double h, const Texture& t, double scale, double scale_v = 0) {
         Material m = of(t);
         m.combine = COMBINE_MODULATE2;
-        over(m, tex.detail, BLEND_SIGNED, 0, 2);
+        if (!far_off(p, 12)) over(m, tex.detail, BLEND_SIGNED, 0, 2);
         std::vector<V> s;
         for (int i = 0; i < 4; i++) {
             double x = i == 1 || i == 2 ? w : 0, y = i > 1 ? h : 0;
             V v{p + along * x + down * y};
-            v.c = light(v.p, out, dot(out, SUN) > 0 ? sunlight(v.p + out * 0.05) : 0, fires), v.u = x * scale, v.v = y * scale;
+            v.c = light(v.p, out, dot(out, SUN) > 0 ? sunlight(v.p + out * 0.05) : 0, fires), v.u = x * scale, v.v = y * (scale_v > 0 ? scale_v : scale);
             s.push_back(v);
         }
         at.shape(s, m, Painter::SOLID, out);
@@ -539,9 +647,10 @@ struct Lagoon {
 
         Material m = of(tex.marble);
         m.combine = COMBINE_MODULATE2;
-        over(m, tex.detail, BLEND_SIGNED, 0, 1);
         for (const Column& c : COLUMNS) {
-            const int SIDES = far_off({c.x, 4, c.z}, 17) ? 5 : 8;
+            const int SIDES = far_off({c.x, 4, c.z}, 14) ? 5 : 8;
+            m.second = nullptr;
+            if (!far_off({c.x, 4, c.z}, 12)) over(m, tex.detail, BLEND_SIGNED, 0, 1);
             auto corner = [&](int i, double y, double r) {
                 double a = TAU * (i + 0.5) / SIDES;
                 P3 n{std::cos(a), 0, std::sin(a)};
@@ -553,7 +662,7 @@ struct Lagoon {
                 double a = TAU * (i + 1) / SIDES;
                 at.shape({corner(i, c.top, THICK * 0.86), corner(i + 1, c.top, THICK * 0.86), corner(i + 1, FLOOR, THICK), corner(i, FLOOR, THICK)}, m, Painter::SOLID, {std::cos(a), 0.02, std::sin(a)});
             }
-            const bool simple = far_off({c.x, 4, c.z}, 17);
+            const bool simple = far_off({c.x, 4, c.z}, 14);
             if (!simple) box({{c.x - 0.5, FLOOR, c.z - 0.5}, {c.x + 0.5, FLOOR + 0.22, c.z + 0.5}}, tex.blocks, 32);
             if (c.top > 5 && simple) continue;
             if (c.top > 5) box({{c.x - 0.46, c.top - 0.24, c.z - 0.46}, {c.x + 0.46, c.top, c.z + 0.46}}, tex.blocks, 32, false, true);
@@ -567,8 +676,14 @@ struct Lagoon {
             }
         }
         if (at.mirrored) return;
+        for (const P3& f : FIRES) {
+            const double r = 0.42, low = 1.5, high = f.y - 0.42;
+            const P3 X{1, 0, 0}, Y{0, 1, 0}, Z{0, 0, 1};
+            side({f.x - r, high, f.z - r}, X, Y * -1, Z * -1, 2 * r, high - low, tex.totem, 32 / r, 128 / (high - low)), side({f.x - r, high, f.z + r}, X, Y * -1, Z, 2 * r, high - low, tex.totem, 32 / r, 128 / (high - low));
+            side({f.x - r, high, f.z - r}, Z, Y * -1, X * -1, 2 * r, high - low, tex.totem, 32 / r, 128 / (high - low)), side({f.x + r, high, f.z - r}, Z, Y * -1, X, 2 * r, high - low, tex.totem, 32 / r, 128 / (high - low));
+            box({{f.x - 0.46, high, f.z - 0.46}, {f.x + 0.46, high + 0.14, f.z + 0.46}}, tex.planks, 64);
+        }
         box({{RING.x - 0.5, FLOOR, RING.z - 0.5}, {RING.x + 0.5, 2.6, RING.z + 0.5}}, tex.blocks, 32);
-        for (const P3& f : FIRES) box({{f.x - 0.22, 0.4, f.z - 0.22}, {f.x + 0.22, f.y - 0.35, f.z + 0.22}}, tex.blocks, 48);
     }
 
     // Gold that turns: the texture is lit, and the surroundings are added by where the eye's ray goes from there.
@@ -614,7 +729,7 @@ struct Lagoon {
                 const double s = double(i) / ACROSS, t = double(j) / DOWN, swing = t * (0.16 * std::sin(TAU * (6 * phase + 0.8 * s - 0.5 * t + 0.3 * k)) + 0.08 * wave(5, 0.7 * t));
                 V v{{x0 + swing, 5.95 - 2.5 * t, 2.1 + 1.8 * s}};
                 const double fold = 0.8 + 0.5 * std::cos(TAU * (6 * phase + 0.8 * s - 0.5 * t + 0.3 * k)) * (0.3 + 0.7 * t);
-                v.c = (k ? P3{186, 44, 38} : P3{40, 66, 168}) * fold, v.u = 64 * s, v.v = 88 * t - 8, v.u2 = 160 * s, v.v2 = 220 * t;
+                v.c = (k ? P3{176, 52, 30} : P3{22, 116, 124}) * fold, v.u = 64 * s, v.v = 88 * t - 8, v.u2 = 160 * s, v.v2 = 220 * t;
                 return v;
             };
             for (int j = 0; j < DOWN; j++)
@@ -636,13 +751,13 @@ struct Lagoon {
             if (at.mirrored && std::hypot(p.x - at.eye.x, p.z - at.eye.z) > std::hypot(at.eye.x, at.eye.z) + 1) continue;
             const double foot = ground(p.x, p.z) - 0.15, blow = 0.12 * wave(3, 0.13 * n) + 0.05 * wave(7, 0.31 * n);
             auto middle = [&](double t) { return P3{p.x + (p.lean * t * t + blow * t * t) * std::cos(p.to), foot + p.tall * t, p.z + (p.lean * t * t + blow * t * t) * std::sin(p.to)}; };
-            const bool simple = far_off({p.x, 3, p.z}, 13);
+            const bool simple = far_off({p.x, 3, p.z}, 11);
             const int SIDES = simple ? 3 : 5, UP = simple ? 2 : 4;
             auto corner = [&](int i, int j) {
-                const double a = TAU * i / SIDES, t = double(j) / UP, r = 0.2 - 0.09 * t;
+                const double a = TAU * i / SIDES, t = double(j) / UP, r = 0.27 - 0.13 * t + 0.12 * (1 - t) * (1 - t) * (1 - t);
                 P3 d{std::cos(a), 0, std::sin(a)};
                 V v{middle(t) + d * r};
-                v.c = light(v.p, d, 1, fires) * 0.9 + P3{26, 26, 18}, v.u = 32.0 * i / SIDES * 2, v.v = 256.0 * j / UP;
+                v.c = light(v.p, d, 1, fires) * 0.9 + P3{24, 28, 18}, v.u = 32.0 * i / SIDES * 2, v.v = 256.0 * j / UP;
                 return v;
             };
             for (int j = 0; j < UP; j++)
@@ -652,14 +767,14 @@ struct Lagoon {
                     at.shape({corner(i, j), corner(i + 1, j + 1), corner(i, j + 1)}, bark, Painter::SOLID, {std::cos(a), 0, std::sin(a)});
                 }
             const P3 top = middle(1);
-            const int FRONDS = at.mirrored ? 7 : 8;
+            const int FRONDS = at.mirrored ? 6 : simple ? 7 : 8;
             const int PIECES = simple ? 2 : 3;
             for (int i = 0; i < FRONDS; i++) {
-                const double a = TAU * (i + 0.3 * hash(n, i, 201)) / FRONDS, reach = 2.5 + 0.6 * hash(n, i, 202), lift = 0.5 + 0.6 * hash(n, i, 203), sway = 0.1 * wave(4, 0.1 * i + 0.2 * n);
+                const double a = TAU * (i + 0.3 * hash(n, i, 201)) / FRONDS, reach = 2.7 + 0.7 * hash(n, i, 202), lift = 0.6 + 0.6 * hash(n, i, 203), sway = 0.1 * wave(4, 0.1 * i + 0.2 * n);
                 const P3 d{std::cos(a), 0, std::sin(a)}, wide{-d.z, 0, d.x};
                 auto edge = [&](int k, int s) {
                     const double t = double(k) / PIECES;
-                    V v{top + d * (reach * t) + P3{0, lift * 2 * t - (2.6 + sway) * t * t, 0} + wide * (s * 0.55 + sway * t) + P3{0, -0.12 * std::abs(s), 0}};
+                    V v{top + d * (reach * t) + P3{0, lift * 2 * t - (3.1 + sway) * t * t, 0} + wide * (s * 0.78 + sway * t) + P3{0, -0.22 * std::abs(s), 0}};
                     v.c = light(v.p, unit(P3{0, 1, 0} + d * (1.4 * t)), 1, fires) * (0.7 + 0.45 * t), v.u = 127 * t, v.v = 32 + 31.5 * s;
                     return v;
                 };
@@ -671,13 +786,93 @@ struct Lagoon {
     void ferns() {
         Material leaf = of(tex.fern);
         leaf.alpha_ref = 110, leaf.combine = COMBINE_MODULATE2, leaf.wrap_u = leaf.wrap_v = WRAP_CLAMP;
-        for (int n = 0; n < 34; n++) {
-            const double a = TAU * (n + 0.7 * hash(n, 0, 211)) / 34, r = 7.7 + 2.6 * hash(n, 1, 211), x = r * std::cos(a), z = r * std::sin(a), y = ground(x, z), big = 0.7 + 0.6 * hash(n, 2, 211);
+        for (int n = 0; n < 30; n++) {
+            const double a = TAU * (n + 0.7 * hash(n, 0, 211)) / 30, r = 7.7 + 2.6 * hash(n, 1, 211), x = r * std::cos(a), z = r * std::sin(a), y = ground(x, z), big = 0.85 + 0.8 * hash(n, 2, 211);
             if (y < 0.7 || (std::fabs(x) < HALF_X + 0.3 && std::fabs(z) < HALF_Z + 1.4) || (std::fabs(x - 3) < 1.8 && z < -7)) continue;
             const P3 c = light({x, y + 0.5, z}, {0, 1, 0}, sunlight({x, y + 0.4, z}), fires), d = unit({at.right.x, 0, at.right.z});
             const double sway = 0.06 * wave(5, 0.17 * n);
             auto corner = [&](double s, double t, double u, double v) { return V{{x + d.x * (s * big * 0.7 + sway * t), y - 0.08 + big * t, z + d.z * (s * big * 0.7 + sway * t)}, c * (0.6 + 0.5 * t), 255, u, v}; };
             at.shape({corner(-1, 1, 0, 0), corner(1, 1, 64, 0), corner(1, 0, 64, 64), corner(-1, 0, 0, 64)}, leaf, Painter::LEAF);
+        }
+    }
+
+    // A hut of straw on the beach side of the temple, and the way to it from the water.
+    void village() {
+        const P3 Y{0, 1, 0};
+        const P3 hut{7.9, ground(7.9, -1.6) + 0.35, -1.6};
+        constexpr int SIDES = 8;
+        auto round = [&](int i, double r, double y) {
+            const double a = TAU * (i + 0.5) / SIDES;
+            return hut + P3{r * std::cos(a), y, r * std::sin(a)};
+        };
+        Material straw = of(tex.thatch), wood = of(tex.planks), fringe = of(tex.vine);
+        for (Material* m : {&straw, &wood, &fringe}) m->combine = COMBINE_MODULATE2;
+        fringe.alpha_ref = 110, fringe.wrap_v = WRAP_CLAMP;
+        const double tiers[2][4] = {{2.75, 2.1, 1.0, 3.7}, {1.45, 3.45, 0.0, 5.3}};       // radius and height below, above
+        for (const auto& t : tiers)
+            for (int i = 0; i < SIDES; i++) {
+                const double a = TAU * (i + 1) / SIDES;
+                const P3 n = unit({std::cos(a), 0.9, std::sin(a)});
+                auto corner = [&](int k, double r, double y, double u, double v) { P3 p = round(k, r, y); return V{p, light(p, n, 1, fires), 255, u, v}; };
+                std::vector<V> s = {corner(i, t[0], t[1], 0, 64), corner(i + 1, t[0], t[1], 64, 64)};
+                if (t[2] > 0) s.push_back(corner(i + 1, t[2], t[3], 52, 0));
+                s.push_back(corner(i, t[2], t[3], t[2] > 0 ? 12 : 32, 0));
+                at.shape(s, straw, Painter::SOLID);
+            }
+        for (int i = 0; i < SIDES; i++) {                 // the posts, and mats between some of them
+            if (at.mirrored) break;
+            const double a = TAU * (i + 1) / SIDES;
+            const P3 n{std::cos(a), 0, std::sin(a)}, p = round(i, 1.95, 0), side_way{-0.09 * std::sin(a), 0, 0.09 * std::cos(a)};
+            const P3 c = light(p + Y, n, 0.4, fires);
+            at.shape({{p - side_way + Y * 2.7, c, 255, 0, 0}, {p + side_way + Y * 2.7, c, 255, 12, 0}, {p + side_way - Y * 0.6, c, 255, 12, 100}, {p - side_way - Y * 0.6, c, 255, 0, 100}}, wood, Painter::SOLID);
+            if (i % 8 == 3 || i % 8 == 4) continue;       // the door looks at the temple
+            const P3 q = round(i + 1, 1.95, 0);
+            at.shape({{p + Y * 1.25, c, 255, 0, 0}, {q + Y * 1.25, c, 255, 64, 0}, {q, c * 0.8, 255, 64, 50}, {p, c * 0.8, 255, 0, 50}}, straw, Painter::SOLID);
+        }
+        std::vector<V> deck;
+        for (int i = 0; i < SIDES; i++) {
+            const P3 p = round(i, 2.1, 0);
+            deck.push_back({p, light(p, Y, 0.3, fires), 255, p.x * 32, p.z * 32});
+        }
+        if (!at.mirrored) at.shape(deck, wood, Painter::SOLID, Y);
+
+        // The landing stage.
+        box({{4.1, 0.5, -17.2}, {5.7, 0.62, -10.6}}, tex.planks, 40, true, at.mirrored);
+        for (int i = 0; i < (at.mirrored ? 2 : 6); i++) {
+            const double x = i & 1 ? 5.76 : 4.04, z = -17 + 2.4 * (i / 2);
+            box({{x - 0.11, -0.8, z - 0.11}, {x + 0.11, i < 2 ? 1.5 : 1.0, z + 0.11}}, tex.planks, 64);
+        }
+
+        // What grows down from the beams of the temple.
+        struct Hanging {
+            P3 at, along;
+            double wide, tall;
+        };
+        static const Hanging hang[8] = {{{-2.5, 6.05, -4.93}, {1, 0, 0}, 2.0, 1.9}, {{0.6, 6.05, -4.93}, {1, 0, 0}, 1.8, 1.2}, {{-2.52, 6.05, -1.2}, {0, 0, 1}, 1.9, 1.7}, {{-3.48, 6.05, -1.2}, {0, 0, 1}, 2.0, 2.4},
+                                        {{3.48, 6.05, 2.0}, {0, 0, 1}, 1.7, 2.1}, {{-3.48, 6.05, 2.0}, {0, 0, 1}, 1.8, 1.5}, {{-2.82, 5.2, -4.1}, {0, 0, 1}, 1.5, 0.8}, {{2.52, 6.05, 1.2}, {0, 0, 1}, 1.6, 1.0}};
+        for (int i = 0; i < 8 && !at.mirrored; i++) {
+            const Hanging& h = hang[i];
+            const P3 out{h.along.z, 0, h.along.x}, swing = out * (0.09 * wave(3, 0.21 * i)) + h.along * (0.07 * wave(2, 0.37 * i)), c = light(h.at + out * 0.2, out, 0.8, fires) + P3{20, 26, 14};
+            const P3 end = h.at - Y * h.tall + swing;
+            at.shape({{h.at, c, 255, 0, 0}, {h.at + h.along * h.wide, c, 255, 64, 0}, {end + h.along * h.wide, c * 0.8, 255, 64, 127}, {end, c * 0.8, 255, 0, 127}}, fringe, Painter::LEAF);
+        }
+    }
+    // The jungle behind the water: tall trees that always look at the eye.
+    void jungle() {
+        Material leaf = of(tex.tree);
+        leaf.alpha_ref = 110, leaf.combine = COMBINE_MODULATE2, leaf.wrap_u = leaf.wrap_v = WRAP_CLAMP;
+        constexpr int TREES = 19;
+        for (int i = 0; i < TREES; i++) {
+            const double a = TAU * (i + 0.6 * hash(i, 0, 231)) / TREES, r = 42 + 6 * hash(i, 1, 231), tall = 13 + 7 * hash(i, 2, 231), wide = tall * 0.5;
+            const P3 foot{r * std::cos(a), ground(r * std::cos(a), r * std::sin(a)) - 0.4, r * std::sin(a)}, d = unit(cross({0, 1, 0}, P3{foot.x - at.eye.x, 0, foot.z - at.eye.z})) * (hash(i, 3, 231) < 0.5 ? wide : -wide);
+            const P3 c = P3{112, 124, 104} + P3{34, 26, 4} * hash(i, 4, 231);
+// The crowns are wide and the trunk is not: two parts, or most of its pixels would be holes.
+            auto part = [&](double left, double right, double top, double bottom) {
+                auto corner = [&](double u, double v) { return V{foot + d * (2 * u - 1) + P3{0, tall * (1 - v), 0}, c * mix(1.12, 0.75, v), 255, 128 * u, 128 * v}; };
+                at.shape({corner(left, top), corner(right, top), corner(right, bottom), corner(left, bottom)}, leaf, Painter::LEAF);
+            };
+            part(0.02, 0.98, 0.02, 0.52);
+            if (!at.mirrored) part(0.39, 0.61, 0.52, 1);
         }
     }
 
@@ -700,6 +895,9 @@ struct Lagoon {
         Material m = of(tex.water);
         m.blend = BLEND_ALPHA, m.depth_write = false, m.combine = COMBINE_MODULATE2;
         over(m, tex.ripples, BLEND_ADD, 1);
+        Material two = *m.second;
+        m.trilinear = two.trilinear = false, m.mip_bias = two.mip_bias = 0.3;     // one MIP level of each: both in one clock
+        m.second = std::make_shared<const Material>(two);
         const double radii[7] = {12.6, 13.6, 15.2, 18, 23, 31, 43};
         constexpr int AROUND = 24;
         auto corner = [&](int i, int k) {
@@ -707,8 +905,8 @@ struct Lagoon {
             V v{{x, 0, z}};
             // Shallow: the ground is seen. Seen from above: its own colour; at a flat angle: what it mirrors.
             const double deep = (k > 2 ? 1.0 : smooth(-0.05, 0.5, -y)), steep = at.eye.y / length(at.eye - v.p);
-            v.a = 255 * deep * mix(0.34, 0.85, smooth(0.04, 0.5, steep));
-            v.c = mix(P3{120, 112, 118}, P3{96, 124, 132}, smooth(0, 0.4, steep));
+            v.a = 255 * deep * mix(0.46, 0.8, smooth(0.04, 0.5, steep));
+            v.c = mix(P3{128, 128, 128}, P3{112, 132, 132}, smooth(0, 0.4, steep));
             v.u = x * 12 + 128 * phase, v.v = z * 12 + 128 * phase, v.u2 = x * 17 - 256 * phase, v.v2 = z * 17 + 128 * phase;
             return v;
         };
@@ -748,14 +946,13 @@ struct Lagoon {
                 }
                 at.sprite(p, 2.6, 2.6, {}, 130 * fires[f], 32, 32, glow);
             });
-            if (at.mirrored) continue;
-            for (int i = 0; i < 6; i++) {
-                double age = std::fmod(3 * phase + i / 6.0 + 0.4 * f, 1.0);
+            for (int i = 0; i < 5; i++) {
+                double age = std::fmod(3 * phase + i / 5.0 + 0.4 * f, 1.0);
                 const P3 q = p + P3{0.9 * age * age + 0.12 * std::sin(TAU * age + i), 0.5 + 3.4 * age, -0.5 * age * age};
-                add(q, [=, this] { at.sprite(q, 0.5 + 1.7 * age, 0.5 + 1.7 * age, mix(P3{176, 116, 80}, P3{116, 110, 124}, smooth(0, 0.4, age)), 170 * smooth(0, 0.15, age) * (1 - age), 64, 64, smoke, i + 0.8 * age); });
+                add(q, [=, this] { at.sprite(q, 0.5 + 1.7 * age, 0.5 + 1.7 * age, mix(P3{190, 140, 80}, P3{104, 134, 116}, smooth(0, 0.4, age)), 120 * smooth(0, 0.15, age) * (1 - age), 64, 64, smoke, i + 0.8 * age); });
             }
         }
-        if (!at.mirrored) {
+        {
             add({-2.8, 4, -3}, [=, this] {           // signs on the wall that come and go one after the other
                 for (int i = 0; i < 4; i++) {
                     auto bright = [&](int k) { return 90 + 160 * smooth(0.1, 1, 0.5 + 0.5 * wave(3, -0.16 * k)); };
@@ -771,17 +968,17 @@ struct Lagoon {
                 add(mix(from, to, 0.6), [=, this] {
                     const P3 w{0, 0, 0.62};
                     const double k = 84 + 16 * wave(2, 0.3 * i);
-                    auto corner = [&](P3 p, double s, double a) { return V{p + w * s, {255, 190, 120}, a}; };
+                    auto corner = [&](P3 p, double s, double a) { return V{p + w * s, {255, 232, 160}, a}; };
                     for (int s = -1; s <= 1; s += 2) at.shape({corner(from, 0, k), corner(from, s, 0), corner(to, s * 1.3, 0), corner(to, 0, k * 0.15)}, shaft, Painter::BLENDED);
                 });
             }
-            for (int i = 0; i < 18; i++) {            // fireflies
+            for (int i = 0; i < 10; i++) {            // fireflies
                 const double a = TAU * hash(i, 0, 221) + 0.5 * wave(1 + i % 2, hash(i, 1, 221)), r = 4.4 + 7 * hash(i, 2, 221), x = r * std::cos(a), z = r * std::sin(a);
                 const P3 p{x, std::max(ground(x, z), 0.0) + 0.5 + 1.8 * hash(i, 3, 221) + 0.3 * wave(3, hash(i, 4, 221)), z};
                 add(p, [=, this] { at.sprite(p, 0.26, 0.26, {}, 130 + 120 * wave(5 + i % 5, hash(i, 5, 221)), 32, 32, glow); });
             }
         }
-        for (int i = 0; i < 5 && !at.mirrored; i++) { // crystals round the ring
+        for (int i = 0; i < 5; i++) {                 // crystals round the ring
             const double a = TAU * (phase + i / 5.0), turn = TAU * 3 * phase + i;
             const P3 p{RING.x + 1.05 * std::cos(a), RING.y - 0.75 + 0.14 * wave(3, 0.2 * i), RING.z + 1.05 * std::sin(a)};
             add(p, [=, this] {
@@ -792,7 +989,7 @@ struct Lagoon {
                         const P3 e[3] = {tip[up], rim(s), rim(s + 1)};
                         const P3 n = unit(e[0] * 0.5 + e[1] + e[2]), look = unit(p - at.seen_from());
                         const double shine = std::pow(std::max(0.0, -dot(look - n * (2 * dot(look, n)), SUN * -1)), 6);
-                        const P3 c = P3{-40, 34, 70} + P3{60, 60, 50} * std::max(0.0, dot(n, SUN)) + P3{190, 170, 140} * shine;
+                        const P3 c = P3{-60, 60, 10} + P3{60, 60, 50} * std::max(0.0, dot(n, SUN)) + P3{190, 170, 140} * shine;
                         std::vector<V> f;
                         for (int k = 0; k < 3; k++) f.push_back({p + e[k], c, k ? 190.0 : 240.0, 20.0 * k, 30.0 * (k & 1)});
                         at.shape(f, crystal, Painter::BLENDED, n);
@@ -810,10 +1007,10 @@ std::vector<Record> scene_lagoon(unsigned seed, World& world) {
     static World kept;
     static const Textures tex = make_textures(kept);
     world.mem = kept.mem;
-    world.background = rgb565(120, 92, 110), world.fog_colour = rgb565(158, 112, 116);
+    world.background = rgb565(110, 160, 150), world.fog_colour = rgb565(134, 192, 176);
     for (int i = 0; i < 64; i++) {
         const double depth = i / 64.0, w = NEAR * FAR / (FAR - depth * (FAR - NEAR));      // how far away such a depth is
-        world.fog[size_t(i)] = uint8_t(std::lround(170 * smooth(14, 90, w)));
+        world.fog[size_t(i)] = uint8_t(std::lround(176 * smooth(10, 80, w)));
     }
 
     Painter paint;
@@ -836,12 +1033,12 @@ std::vector<Record> scene_lagoon(unsigned seed, World& world) {
         if (mirrored && paint.without == 6) continue;
         paint.mirrored = mirrored;
         scene.sky(), scene.land(hills, 22, false), scene.land(island, 24, true);
-        scene.temple(), scene.palms();
+        scene.temple(), scene.palms(), scene.village(), scene.jungle();
         if (!mirrored) scene.ring(), scene.banners(), scene.ferns();
         // Translucent ones, in the order they are drawn: what is mirrored, the water over it, what is above the water.
         scene.sun();
         if (!mirrored) scene.shadows(), scene.shallows(), scene.water();
-        scene.air();
+        if (!mirrored) scene.air();
     }
     std::vector<Record> all = std::move(paint.solid);
     all.insert(all.end(), paint.leaves.begin(), paint.leaves.end());

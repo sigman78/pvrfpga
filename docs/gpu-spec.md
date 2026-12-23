@@ -292,7 +292,7 @@ Registers at `0x0400` (32 bits):
 | CTL-2 | Registers must not be written while busy (writes are ignored) | `OK` |
 | CTL-3 | The frame description may be overwritten once the load is over | `OK` by design, not exercised by the host tool: `?` |
 | CTL-4 | Double buffering: the host selects the displayed buffer; the change takes effect at the display's next frame (no tearing) | `OK` |
-| CTL-5 | Swap by the device on frame completion; wait for vertical blank | `?` |
+| CTL-5 | Swap by the device on frame completion; wait for vertical blank. Without it the host's round trips cost about 3 ms a frame with two framebuffers; a third hides them (`hostlink.py play`) | `?` |
 | CTL-6 | Frame rate: 112 Hz at 2,053 textured triangles, 140 Hz at 4,050 small ones, 126 Hz at 318 screen-sized ones (board) | `OK` |
 | CTL-7 | Floor: 4.6 ms a frame for the framebuffer write | `OK` |
 | CTL-8 | Interrupts | `NO?` |

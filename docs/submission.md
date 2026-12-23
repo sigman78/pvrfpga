@@ -265,12 +265,22 @@ This leaves out the scene's render-to-texture passes; `cmd_render` in `hostlink.
 build/ref/pvr_ref export town -o build/town.scene        # make ref builds pvr_ref
 python sw/host/hostlink.py render build/town.scene       # draw it, read it back, compare every pixel
 build/ref/pvr_ref frames demo 0 600 -o build/demo600.pvrm
-python sw/host/hostlink.py play build/demo600.pvrm       # double buffered, from the board's memory
+python sw/host/hostlink.py play build/demo600.pvrm       # three framebuffers, from the board's memory
 build/ref/pvr_ref frames stroll 0 2292 -o build/stroll.pvrm        # a walk through the level of halls, 38 s, a closed loop
 python sw/host/hostlink.py play build/stroll.pvrm --forward        # not there and back; --loops 5 for five rounds
+build/ref/pvr_ref frames lagoon 0 600 -o build/lagoon.pvrm          # the showcase and benchmark, 10 s, a closed loop
+python sw/host/hostlink.py play build/lagoon.pvrm --forward --loops 5 --csv build/lagoon.csv
 ```
 
 `stroll` is not for regular runs: play it to measure a level with light maps under a moving camera.
+
+`lagoon` uses two textures, vertex alpha, colour in perspective and every combine mode in one scene. Loading takes 100 s. Seeds
+from 1000, 2000 ... 7000 on are the same frames with one feature left out (the list is at the top of `sim/ref_model/lagoon.cpp`).
+
+`play` prints the drawing time of a frame (average, median, 99%, longest, from the board's `CLOCKS`), how many were longer than the
+display's 16.8 ms, and whether the counts of quads and the first and last image are the model's. `--csv` writes the time of every frame.
+It draws into three framebuffers in turn. With two, the next frame can start only after the swap, and the
+link's answers took about 3 ms of every frame: frames of 14 ms then missed every other picture of the display.
 
 `render` and `play` are the two submission paths written out in full, and the place to copy
 from: `render` loads one frame and checks image and counters against the model, `play` loads
