@@ -109,7 +109,6 @@ module tile_shade #(
     output logic                 px_over,       // translucent
     output logic [2:0]           px_blend,      //   how it goes over what is there: 0 for an opaque one
     output logic [7:0]           px_alpha,      //   its material's alpha; the vertices' and the texel's come to it
-    output logic [9:0]           px_vertex_alpha,
     output logic                 px_no_vtx,
     output logic                 px_no_tex,
     output logic [2:0]           px_combine,
@@ -120,7 +119,8 @@ module tile_shade #(
     output logic                 px_no_write,   //   no depth write,
     output logic                 px_won,        //   and what Pass 2A's depths say
     output logic [15:0]          px_depth,
-    output logic [2:0][9:0]      px_rgb,
+    output logic [1:0]           px_persp,      //   in perspective: [0] the colour, [1] the vertices' alpha
+    output logic [3:0][31:0]     px_color,
     output logic [31:0]          px_s,
     output logic [31:0]          px_t,
     output logic [31:0]          px_q,
@@ -338,7 +338,8 @@ module tile_shade #(
         logic [1:0]      func;
         logic            no_write;
         logic [15:0]     depth;
-        logic [2:0][9:0] rgb;
+        logic [1:0]      persp;
+        logic [3:0][31:0] color;       // blue, green, red, the vertices' alpha: as the planes have them
         logic [31:0]     s, t, q;
         logic            texture, filter, fog, dither;
         logic [3:0]      wrap;
@@ -354,7 +355,6 @@ module tile_shade #(
         logic [3:0]      tex_nub, tex_nvb;
         logic [2:0]      second_blend;
         logic [7:0]      second_alpha;
-        logic [9:0]      vertex_alpha;
         logic            no_vtx, no_tex, color_last, second_no_vtx, second_no_tex;
         logic [2:0]      combine;
     } pixel_t;
@@ -440,12 +440,12 @@ module tile_shade #(
         logic              over, won, no_write, fog, dither, pair, first, second, texture, filter, two, filterb;
         logic              no_vtx, no_tex, color_last, textured, second_no_vtx, second_no_tex;
         logic [2:0]        combine;
-        logic [9:0]        vertex_alpha;
         logic [2:0]        blend, second_blend;
         logic [7:0]        alpha, alpha_ref, second_alpha;
         logic [1:0]        func, tex_format, tex_formatb;
         logic [15:0]       depth;
-        logic [2:0][9:0]   rgb;
+        logic [1:0]        persp;
+        logic [3:0][31:0]  color;
         logic [31:0]       q, s, t, sb, tb;
         logic [3:0]        level, wrap, tex_nu, tex_nv, frac, levelb, wrapb, tex_nub, tex_nvb;
         logic [AW-1:0]     tex_base, tex_baseb;
@@ -461,13 +461,13 @@ module tile_shade #(
         o.func          = px.func;
         o.no_write      = px.no_write;
         o.depth         = px.depth;
-        o.rgb           = px.rgb;
+        o.persp         = px.persp;
+        o.color         = px.color;
         o.q             = px.q;
         o.fog           = px.fog;
         o.dither        = px.dither;
         o.second_blend  = px.second_blend;
         o.second_alpha  = px.second_alpha;
-        o.vertex_alpha  = px.vertex_alpha;
         o.no_vtx        = px.no_vtx;
         o.no_tex        = px.no_tex;
         o.color_last    = px.color_last;
@@ -505,9 +505,9 @@ module tile_shade #(
         .in_valid (q_valid),
         .in_ready (o_ready),
         .out_data ({px_id, px_over, px_won, px_no_write, px_fog, px_dither, px_pair, px_first, px_second, px_texture, px_filter,
-                    px_two, px_filterb, px_no_vtx, px_no_tex, px_color_last, px_textured, px_second_no_vtx, px_second_no_tex, px_combine, px_vertex_alpha,
+                    px_two, px_filterb, px_no_vtx, px_no_tex, px_color_last, px_textured, px_second_no_vtx, px_second_no_tex, px_combine,
                     px_blend, px_second_blend, px_alpha, px_alpha_ref, px_second_alpha, px_func, px_tex_format,
-                    px_tex_formatb, px_depth, px_rgb, px_q, px_s, px_t, px_sb, px_tb, px_level, px_wrap, px_tex_nu, px_tex_nv,
+                    px_tex_formatb, px_depth, px_persp, px_color, px_q, px_s, px_t, px_sb, px_tb, px_level, px_wrap, px_tex_nu, px_tex_nv,
                     px_frac, px_levelb, px_wrapb, px_tex_nub, px_tex_nvb, px_tex_base, px_tex_baseb}),
         .out_valid(px_valid),
         .out_ready(px_ready)
@@ -649,13 +649,15 @@ module tile_shade #(
             p.func      <= v_modes[67:66];
             p.no_write  <= v_modes[68];
             if (v_none) begin
-                p.rgb     <= {{2'b00, background[15:11], background[15:13]}, {2'b00, background[10:5], background[10:9]},
-                              {2'b00, background[4:0], background[4:2]}};
+                p.color   <= {32'd255 << 16, 8'd0, background[15:11], background[15:13], 16'd0, 8'd0, background[10:5], background[10:9], 16'd0,
+                              8'd0, background[4:0], background[4:2], 16'd0};
+                p.persp   <= 2'b00;
                 p.texture <= 1'b0;
                 p.fog     <= 1'b0;
                 p.dither  <= 1'b0;
             end else begin
-                p.rgb     <= {value[0][25:16], value[1][25:16], value[2][25:16]};
+                p.color   <= {value[8], value[0], value[1], value[2]};
+                p.persp   <= v_modes2[64 + 18 +: 2];
                 p.texture <= v_modes[16];
                 p.fog     <= v_modes[20];
                 p.dither  <= v_modes[21];
@@ -690,7 +692,6 @@ module tile_shade #(
             p.second_blend <= v_modes2[64 +: 3];
             p.second_alpha <= v_modes2[64 + 3 +: 8];
             // The alpha, and how colours and alphas are combined.
-            p.vertex_alpha  <= value[8][25:16];
             p.no_tex        <= v_modes[70];
             p.no_vtx        <= v_modes[71];
             p.combine       <= v_modes2[64 + 12 +: 3];

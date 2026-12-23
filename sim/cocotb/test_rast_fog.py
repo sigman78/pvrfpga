@@ -1,6 +1,6 @@
 """cocotb test for rtl/shade/rast_fog.sv, the amount of fog at a depth.
 
-The module is a pipeline: a depth in, a weight out four clocks later, a new
+The module is a pipeline: a depth in, a weight out five clocks later, a new
 depth in every clock. There are only 65,536 depths, so for each table the
 test goes through all of them and compares every weight with `fog_weight`
 in the reference model (sim/models/raster_model.py): for a given table the
@@ -23,7 +23,7 @@ sys.path.insert(0, str(ROOT / "sim" / "models"))
 
 import raster_model as rm  # noqa: E402
 
-LATENCY = 4
+LATENCY = 5
 
 
 async def write_table(dut, table):

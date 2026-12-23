@@ -31,7 +31,8 @@
 //                times: the material's low four, its high four, nothing
 //   8 a material [0] texture [1] filtered [2] mipmapping enabled [3] trilinear [4] fog
 //                [5] dithering [6] no depth test [7] no depth write [8] the
-//                texture has MIP levels
+//                texture has MIP levels [9] vertex colour and vertex alpha in perspective, with a texture
+//                or without (the vertices' q and e count then)
 //                [11:10] culling (0 none, 1 triangles of negative area as
 //                given, 2 of positive; positive is clockwise on the screen)
 //                [12] with bit 6 the depth function: neither, nearer wins; [6]
@@ -97,7 +98,8 @@
 //
 // (rounded down, low 32 bits; the steps here with four bits above their 32) so the plane is exact at vertex 0 and off by a
 // step's error times the distance elsewhere. Depth and colour are in 16.16
-// with half a unit added, S, T and Q whole numbers, as in format.hpp.
+// with half a unit added, S, T and Q whole numbers, as in format.hpp. A colour in perspective is a whole number too, (c Q + 128) >> 8
+// with the vertex's Q as above.
 //
 // The board is to do this for each tile a triangle is in, in the tile's own
 // coordinates. That gives these same words: the tile's origin is a whole
@@ -131,7 +133,7 @@ inline constexpr int MAX_ENTRIES = 16384;      // over all the lists
 inline constexpr int CULL_NONE = 0, CULL_NEGATIVE = 1, CULL_POSITIVE = 2;
 inline constexpr uint16_t ENTRY_TRANSLUCENT = 0x8000;
 inline constexpr int POSITION_WORDS = 3, ATTRIBUTE_WORDS = 6, ATTRIBUTE_WORDS_LONG = 9, TRIANGLE_WORDS = 3, MATERIAL_WORDS = 8;
-inline constexpr int FRAME_FORMAT = 9;          // the renderer's register ID says which one it reads (5 was a prototype's)
+inline constexpr int FRAME_FORMAT = 10;         // the renderer's register ID says which one it reads (5 was a prototype's)
 
 struct IndexedVertex {
     int x = 0, y = 0;          // sixteenths of a pixel, 14 bits
@@ -166,6 +168,7 @@ struct IndexedMaterial {
     int second = 0;            // the number of the second material; 0: none
     int pair = 0, scale = 0;   // of a second material: its coordinates
     int combine = COMBINE_MODULATE;
+    bool persp_color = false;
     bool color_last = false, no_tex_alpha = false, no_vtx_alpha = false;
     auto operator<=>(const IndexedMaterial&) const = default;
 };

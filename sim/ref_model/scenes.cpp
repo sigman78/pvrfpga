@@ -692,6 +692,82 @@ std::vector<Record> scene_fades(unsigned seed, World& world) {
     return pb;
 }
 
+// Vertex colour and alpha in perspective (Material::persp_color): on the left a floor and a wall as they are with it, on the right the
+// same without. Two triangles each, which linear colour shows by the seam between them.
+std::vector<Record> scene_corners(unsigned seed, World& world) {
+    const Texture grass = add_texture(world, 6, 6, true, [](int u, int v) { int n = (u * 37 ^ v * 91 ^ u * v) & 31; return rgb565(50 + n, 120 + 2 * n, 40 + n / 2); });
+    const Texture sand = add_texture(world, 6, 6, true, [](int u, int v) { int n = (u * 53 ^ v * 29 ^ (u + v) * 7) & 31; return rgb565(205 + n, 180 + n, 120 + n); });
+    std::vector<Record> pb;
+    const double turn = 0.05 * (seed % 5) - 0.05;
+    for (int side = 0; side < 2; side++) {
+        const double left = 320 * side;
+        // A place in the room: x to the right, y up, z away from the eye, by a camera in each half of the screen.
+        auto at = [&](double x, double y, double z, double r, double g, double b, double a, double u, double v) {
+            Vertex p{left + 160 + 170 * (x + turn) / z, 0, 1 - 0.9 / z, r, g, b, u, v, z};
+            p.y = 240 - 240 * y / z, p.a = a, p.u2 = u, p.v2 = v;
+            return p;
+        };
+        auto quad = [&](Vertex a, Vertex b, Vertex c, Vertex d, const Material& m, bool translucent = false) {
+            submit(pb, a, b, c, translucent, m), submit(pb, a, c, d, translucent, m);
+        };
+        Material ground, over;
+        ground.texture = true, ground.tex = grass, ground.persp_color = !side, ground.color_last = true;
+        over.texture = true, over.tex = sand, over.blend = BLEND_ALPHA, over.no_tex_alpha = true;
+        ground.second = std::make_shared<Material>(over);
+        // The floor: sand on its left side, grass on its right, lit at one corner; a wall of colour alone; a pane that fades to the back.
+        quad(at(-1, -1, 1.1, 255, 255, 255, 255, 0, 0), at(1, -1, 1.1, 150, 150, 170, 0, 128, 0), at(1, -1, 9, 110, 110, 140, 0, 128, 500), at(-1, -1, 9, 255, 230, 180, 255, 0, 500), ground);
+        Material wall;
+        wall.persp_color = !side;
+        quad(at(1, -1, 1.1, 250, 60, 40, 255, 0, 0), at(1, 1, 1.1, 250, 220, 40, 255, 0, 0), at(1, 1, 9, 40, 220, 60, 255, 0, 0), at(1, -1, 9, 30, 40, 230, 255, 0, 0), wall);
+        Material pane;
+        pane.persp_color = !side, pane.blend = BLEND_ALPHA, pane.depth_write = false;
+        quad(at(-1, -1, 1.1, 90, 140, 255, 255, 0, 0), at(-1, 1, 1.1, 90, 140, 255, 255, 0, 0), at(-1, 1, 9, 255, 255, 255, 0, 0, 0), at(-1, -1, 9, 255, 255, 255, 0, 0, 0), pane, true);
+    }
+    return pb;
+}
+
+// Vertex colour and alpha in perspective in every combination: triangles seen at every angle, up to 8 times as far at one vertex as at another,
+// without a texture 1,000 times, with no texture, one and two, opaque and translucent, and one in four linear.
+std::vector<Record> scene_tilts(unsigned seed, World& world) {
+    Rng rng(seed);
+    const Texture brick = add_texture(world, 6, 6, true, brick_texel), flat = add_texture(world, 5, 5, false, floor_texel), soft = bush_texture(world, TEX_4444);
+    const Texture all[3] = {brick, flat, soft};
+    auto any = [&] { return rng() % 3 ? double(rng() % 256) : rng() % 2 ? 255.0 : 0.0; };
+    std::vector<Record> pb;
+    std::vector<Material> looks;
+    for (int n = 0; n < 120; n++) {
+        Material m;
+        auto filters = [&](Material& of) { int how = int(rng() % 3); of.texture = true, of.tex = all[rng() % 3], of.filter = how > 0, of.mip = of.trilinear = how == 2; };
+        if (n % 7 > 2) filters(m);
+        if (n % 5 > 2) {
+            Material two;
+            filters(two);
+            two.blend = rng() % 2 ? BLEND_ALPHA : int(rng() % 6), two.pair = int(rng() % 2), two.no_tex_alpha = rng() % 2, two.no_vtx_alpha = rng() % 4 == 0;
+            m.second = std::make_shared<Material>(two);
+            m.color_last = m.texture && rng() % 2;
+        }
+        m.persp_color = n % 4 != 3, m.combine = m.texture ? int(rng() % 6) : 0;
+        const bool translucent = n % 3 == 0;
+        m.blend = rng() % 3 ? BLEND_ALPHA : int(rng() % 6), m.alpha = rng() % 2 ? 255 : int(rng() % 256), m.depth_write = !translucent;
+        looks.push_back(m);
+    }
+    for (int n = 0; n < 700; n++) {
+        const Material& m = looks[size_t(n % 120)];
+        const double big = n < 300 ? 140 : 40, x = uniform(rng, 0, SCREEN_W), y = uniform(rng, 0, SCREEN_H), far = std::pow(10, uniform(rng, 0, m.texture || m.second ? 0.9 : n % 2 ? 3 : 1.3));
+        const double still = any();                     // some have one colour, or one alpha, at all three
+        const bool one = rng() % 8 == 0, solid = rng() % 3 == 0;
+        Vertex v[3];
+        for (int i = 0; i < 3; i++) {
+            v[i] = Vertex{x + uniform(rng, -big, big), y + uniform(rng, -big, big), uniform(rng, 0.1, 0.9), any(), any(), any(), uniform(rng, -60, 60), uniform(rng, -60, 60), i == 0 ? 1 : i == 1 ? far : uniform(rng, 1, far)};
+            v[i].u2 = v[i].v, v[i].v2 = v[i].u, v[i].a = solid ? 255 : any();
+            if (one) v[i].r = v[i].g = v[i].b = v[i].a = still;
+        }
+        if (std::fabs((v[1].x - v[0].x) * (v[2].y - v[0].y) - (v[2].x - v[0].x) * (v[1].y - v[0].y)) < 0.4 * big * big) continue;      // (no slivers)
+        submit(pb, v[0], v[1], v[2], !m.depth_write, m);
+    }
+    return pb;
+}
+
 // Textures with holes, drawn with an alpha test (docs/alpha-test.md).
 std::vector<Record> scene_leaves(unsigned seed, World& world) {
     Rng rng(seed);
@@ -1398,6 +1474,8 @@ const std::vector<Scene>& scenes() {
         {"pairs", "two textures at each pixel, in every combination; from seed 5 on with small translucent triangles over them", scene_pairs},
         {"combines", "vertex colour and alpha with one texture and two, in every combination; an odd seed: also the vertex colour last; from 5 on with translucent triangles", scene_combines},
         {"fades", "what vertex alpha and the colour combine modes are for: smoke, mixed ground, logos on paint, cut-outs", scene_fades},
+        {"corners", "a floor, a wall and a pane with vertex colours in perspective, and beside them the same linear", scene_corners},
+        {"tilts", "vertex colour and alpha in perspective, in every combination, at every angle", scene_tilts},
         {"sprites", "textures with alpha: 1555 and 4444, filtered, with every way to blend", scene_sprites},
         {"leaves", "textures with holes by the alpha test, in any order, with everything else among them", scene_leaves},
         {"forest", "leaves over leaves over a ground, for timing; the seed says how many and in which order", scene_forest},

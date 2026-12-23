@@ -128,7 +128,7 @@ sim:
 
 # The tile renderer's hardware against the reference model, whole frames
 # (sim/verilator/tb_render.cpp). RENDER_SCENES are the frames `make sim` draws.
-RENDER_SCENES ?= empty:1 blocks:1 plain:1 plain:2 small:1 town:1 street:1 street:2 halls:1 halls:28 random:2 demo:100 switches:1 live:30 mesh:1 fine:1 large:1 looks:1 odd:3 decals:1 decals:2 wraps:1 levels:1 glass:1 glass:2 overlays:1 overlays:2 sprites:1 sprites:2 leaves:1 leaves:2 leaves:3 forest:1 forest:20 pairs:1 pairs:5 pairs:6 halls:41 halls:61 combines:1 combines:5 combines:6 fades:1
+RENDER_SCENES ?= empty:1 blocks:1 plain:1 plain:2 small:1 town:1 street:1 street:2 halls:1 halls:28 random:2 demo:100 switches:1 live:30 mesh:1 fine:1 large:1 looks:1 odd:3 decals:1 decals:2 wraps:1 levels:1 glass:1 glass:2 overlays:1 overlays:2 sprites:1 sprites:2 leaves:1 leaves:2 leaves:3 forest:1 forest:20 pairs:1 pairs:5 pairs:6 halls:41 halls:61 combines:1 combines:5 combines:6 fades:1 corners:1 tilts:1 tilts:2
 # and these once more with another reader taking three quarters of the memory's time.
 RENDER_LOADED ?= plain:1 demo:100 town:1 street:3 halls:4 live:7 mesh:2 glass:3 overlays:3 sprites:3 leaves:4 pairs:7 halls:44 combines:7
 RENDER_SRC := sim/verilator/tb_render.sv $(RTL) sim/models/sdram_model.sv sim/verilator/tb_render.cpp \

@@ -41,7 +41,7 @@ Per-pixel order of operations (section 7 to 10):
 
 ```
 coverage -> depth test -> [visible triangle per pixel] -> colour and S,T,Q planes
-  -> perspective division -> MIP level -> texel fetch and filter
+  -> perspective division (texture coordinates; colour if SHD-3 says so) -> MIP level -> texel fetch and filter
   -> texture, vertex colour and second texture combined (MAT-6 to MAT-8) -> fog -> [translucent: blend] -> tile, 8 bits a channel -> dither -> RGB565 -> framebuffer
 ```
 
@@ -140,7 +140,7 @@ A frame is one block of 16-bit words at `FRAME_BASE`:
 | RAS-13 | Depth bias (Glide's `grDepthBiasLevel`) | per material: a signed 16-bit number of depth units, added to the depth of each of the triangle's vertices in set-up; the sum is limited to 1..65,534 there. Below 0 is nearer. Fog goes by the depth with the bias. No part that goes with the slope (OpenGL's `factor`) | `OK` |
 | RAS-14 | Anti-aliasing | none | `NO?` |
 | RAS-15 | Wireframe or point fill modes | none | `NO?` |
-| RAS-16 | Set-up cost | 46 clocks an entry for geometry; 44 (untextured), 47 (textured, mipmapping disabled or no mip chain) or 70 for shading, once per visible triangle. With a second texture 49, or 71 if the first needs an LOD; 24 more if the second does. With a vertex alpha other than 255 one more, where no LOD is worked out | `OK` |
+| RAS-16 | Set-up cost | 46 clocks an entry for geometry; 44 (untextured), 47 (textured, mipmapping disabled or no mip chain) or 70 for shading, once per visible triangle. With a second texture 49, or 71 if the first needs an LOD; 24 more if the second does. With a vertex alpha other than 255 one more, where no LOD is worked out. With vertex colours in perspective (SHD-3) one more without a texture, else none | `OK` |
 
 ## 6. Material state
 
@@ -160,7 +160,7 @@ Mode word:
 | 6 | `NO_DEPTH_TEST` | depth test always passes; with bit 12 set: EQUAL | `OK` |
 | 7 | `NO_DEPTH_WRITE` | depth is not updated | `OK` |
 | 8 | `TEX_LEVELS` | the texture has MIP levels stored | `OK` |
-| 9 | reserved | (format 6: with bit 2, a fixed level) | |
+| 9 | `PERSP_COLOR` | vertex colour and vertex alpha in perspective (SHD-3; else linear on the screen); from frame format 10 on (format 6: with bit 2, a fixed level) | `PLAN` |
 | 11:10 | `CULL` | 0 none, 1 negative, 2 positive | `OK` |
 | 12 | `DEPTH_OR_EQUAL` | with bit 6 the depth function: neither LESS, bit 6 ALWAYS, bit 12 LEQUAL, both EQUAL | `OK` |
 | 15:13 | reserved | | see section 14 for candidates |
@@ -202,7 +202,7 @@ Mode word:
 | --- | --- | --- | --- |
 | SHD-1 | Flat shading | three equal vertex colours; no flat-shade mode bit | `OK` |
 | SHD-2 | Gouraud shading | FMT-8 | `OK` |
-| SHD-3 | Perspective-correct colour | none | `NO?` |
+| SHD-3 | Perspective-correct vertex colour and vertex alpha | material word 0 bit 9, with a texture or without: linear on the screen (FMT-8) if 0. If 1, at each vertex C = (c Q + 128) >> 8 for red, green, blue and alpha, with Q as for the texture (from the vertex's q and e, which count without a texture too); C and Q are linear on the screen; at the pixel c = C / Q, by the division of the texture coordinates, to the nearest, clamped to 0..255. As vgafpga's ATT-07 to the bit. Alphas that are all 255 stay 255. Right to 0.53 of a step where 1/w differs up to 16 times within a triangle, 0.9 at 100 times, 2.5 at 1,000 (rounding alone is 0.5) | `PLAN` |
 | SHD-4 | Texture environment | MODULATE: texel x (colour + 1) / 256, per channel; others by MAT-6 | `OK` |
 | SHD-5 | Environment REPLACE / DECAL | MAT-6, modes 5 and 4. (Before frame format 9: REPLACE as MODULATE with white vertices) | `OK` |
 | SHD-6 | Environment ADD, BLEND | ADD for the vertex colour by MAT-6, for a second texture by TEX-27. BLEND (by a constant colour): none | `OK`; BLEND `?` |
@@ -251,7 +251,7 @@ Mode word:
 | OUT-3 | Translucent triangles | by the entry's bit 15. In each tile all opaque triangles are drawn, then the translucent ones. These are tested against the depths the opaque ones left, with every depth function and bias; they write depth unless the material says otherwise, as opaque ones do | `OK` (`hist/2026-12-21-translucent-triangles.md`) |
 | OUT-4 | Alpha as a constant of the material | blend word [15:8] | `OK` |
 | OUT-16 | Alpha in the texel | the alpha that OUT-5 uses is texel alpha x (material's alpha + 1) >> 8: either one if the other is 255; the vertices' comes to it (OUT-18). Without a texture the material's. Functions 1 and 2 use it, the others do not; opaque triangles do not. A texel of alpha 0 changes no colour with these, but the triangle still writes depth there unless its material says otherwise, or has an alpha test (DEP-10) | `OK` |
-| OUT-18 | Vertex alpha | 8 bits a vertex, in vertices of 12 words; in those of 9 it is 255. A plane like a colour's, linear on the screen. The pixel's alpha is texel alpha x (own + 1) >> 8 with own = material's alpha x (vertex alpha + 1) >> 8, without a texture own: three factors, any of them alone if the others are 255 (vgafpga multiplies in another order, which can differ by one step). For the alpha test, and the blend functions that use an alpha. MAT-7 leaves factors out | `OK` |
+| OUT-18 | Vertex alpha | 8 bits a vertex, in vertices of 12 words; in those of 9 it is 255. A plane like a colour's, linear on the screen or in perspective (SHD-3). The pixel's alpha is texel alpha x (own + 1) >> 8 with own = material's alpha x (vertex alpha + 1) >> 8, without a texture own: three factors, any of them alone if the others are 255 (vgafpga multiplies in another order, which can differ by one step). For the alpha test, and the blend functions that use an alpha. MAT-7 leaves factors out | `OK` |
 | OUT-5 | Blend functions | blend word [2:0] (4 to 7 were reserved until frame format 6), for translucent entries only. With w = alpha + (alpha >> 7), per channel: 0 replace: s; 1 add: min(255, d + (s w >> 8)) (SRC_ALPHA / ONE; with alpha 255 ONE / ONE); 2 blend: d + ((s - d) w >> 8), rounded down (SRC_ALPHA / ONE_MINUS_SRC_ALPHA); 3 modulate: d (s + 1) >> 8 (DST_COLOR / ZERO) | `OK` |
 | OUT-19 | Blend functions for a second texture | blend word [2:0]: 4 modulate 2x: min(255, d (s + 1) >> 7) (DST_COLOR / SRC_COLOR): a light map that also brightens, s = 127 changes nothing; 5 add signed: d + s - 128, kept within 0 to 255: detail that lightens and darkens, s = 128 changes nothing. Neither uses the alpha. 6 and 7 are reserved: they do what 0 does, the reference model refuses them | `OK` |
 | OUT-6 | Order of blended fragments | the order of the tile's list: the host's. The device does not sort | `OK` |
@@ -297,7 +297,7 @@ Registers at `0x0400` (32 bits):
 | CTL-7 | Floor: 4.6 ms a frame for the framebuffer write | `OK` |
 | CTL-8 | Interrupts | `NO?` |
 | CTL-9 | Reading a register that does not exist returns 0 | `OK` |
-| CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words; 2: translucent triangles are drawn; 3: textures with alpha; 4: an alpha test; 5: the prototype on branch `multitexture`; 6: blend functions 4 and 5; 7: mipmapping is enabled or disabled by one bit; 8: a second texture; 9: vertex alpha, colour combine modes). A device without it reads as 0 | `OK` |
+| CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words; 2: translucent triangles are drawn; 3: textures with alpha; 4: an alpha test; 5: the prototype on branch `multitexture`; 6: blend functions 4 and 5; 7: mipmapping is enabled or disabled by one bit; 8: a second texture; 9: vertex alpha, colour combine modes; 10: vertex colour and vertex alpha in perspective). A device without it reads as 0 | `OK` |
 
 ## 12. Host interface
 
@@ -330,7 +330,7 @@ Registers at `0x0400` (32 bits):
 Every `?` above, grouped by what would close it. This list is the input for the next
 planning round; nothing in it is decided.
 
-**A. Alpha.** Closed with frame format 9: OUT-18, MAT-6 to MAT-8. Colour and alpha in perspective (SHD-3) are a step of their own.
+**A. Alpha.** Closed with frame format 9: OUT-18, MAT-6 to MAT-8. Colour and alpha in perspective: SHD-3, frame format 10.
 
 **B. Small independent modes.** Each is a mode bit, a few gates in one module, a scene in
 the model:
@@ -355,7 +355,7 @@ invalidation), OUT-14 (partial update), LIM-20 (100 MHz), TEX-3 (palettes), RAS-
 and points).
 
 **E. Exclusions to confirm.** Every `NO?`: LIM-4, LIM-13, FMT-13, FRM-5, RAS-14, RAS-15,
-DEP-9, DEP-13, SHD-3, TEX-4, TEX-17, TEX-18, TEX-24, OUT-2, OUT-7, OUT-8, OUT-9, CTL-8, HST-6.
+DEP-9, DEP-13, TEX-4, TEX-17, TEX-18, TEX-24, OUT-2, OUT-7, OUT-8, OUT-9, CTL-8, HST-6.
 
 ## 15. Revision rule
 

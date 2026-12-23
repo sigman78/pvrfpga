@@ -85,3 +85,4 @@ One line per completed step, newest last. Add with `scripts/log.sh "..."`.
 - 2026-12-22 22:18 — Vertex alpha and colour combine modes (frame format 9), aligned with vgafpga's: 12,000 pixels as its model has them, 58 frames the model's, 0.05% more clocks; two slow paths taken apart, 16 of 16 seeds at 87.8 to 93.8 MHz
 - 2026-12-22 22:24 — Vertex alpha on the board (seed 6): 70 of 70 scenes the model's image, no late display line; halls within 0.3% of frame format 8
 - 2026-12-22 22:49 — Terms: the blend functions 'multiply' and 'multiply twice' are 'modulate' and 'modulate 2x' now, as in the glossary, in docs, comments and names; the netlist is the same
+- 2026-12-22 23:39 — Vertex colour and vertex alpha in perspective (frame format 10), a bit of the material, off by default: arithmetic as vgafpga's in 6,000 channels, 61 frames the model's, no clock more in the old ones; the fog's product and sum in two clocks now, 16 of 16 seeds at 86.0 to 94.5 MHz

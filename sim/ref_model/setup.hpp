@@ -41,6 +41,7 @@ struct Material {
     int alpha = 255;          // of the same: 0 .. 255, with BLEND_ADD and BLEND_ALPHA; times the vertices' and the texel's
     bool no_tex_alpha = false, no_vtx_alpha = false;   // but not times the texel's, not times the vertices'
     int combine = COMBINE_MODULATE;   // how the texture and the vertex colour are combined (pixel.hpp, combine())
+    bool persp_color = false; // vertex colour and vertex alpha in perspective (by the vertices' iw), with a texture or without; else linear on the screen
     bool color_last = false;  // with two textures: these first, then the vertex colour (else the second texture comes last)
     int alpha_ref = 0;        // of the same, with any blend: a pixel whose alpha is below this is not drawn and writes no
                               // depth (0: every pixel is). Not with DEPTH_ALWAYS and depth write together

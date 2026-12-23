@@ -121,7 +121,7 @@ std::vector<uint16_t> IndexedFrame::pack() const {
     for (const IndexedMaterial& m : materials) {
         p.put(uint32_t(m.texture) | uint32_t(m.filter) << 1 | uint32_t(m.mip) << 2 | uint32_t(m.trilinear) << 3 |
                   uint32_t(m.fog) << 4 | uint32_t(m.dither) << 5 | uint32_t(m.depth_func & 1) << 6 | uint32_t(m.no_write) << 7 |
-                  uint32_t(m.tex_levels) << 8 | uint32_t(m.cull) << 10 |
+                  uint32_t(m.tex_levels) << 8 | uint32_t(m.persp_color) << 9 | uint32_t(m.cull) << 10 |
                   uint32_t(m.depth_func >> 1 & 1) << 12,
               16);
         p.put(uint32_t(m.lod), 16);
@@ -161,7 +161,7 @@ IndexedFrame IndexedFrame::unpack(const std::vector<uint16_t>& words) {
     for (IndexedMaterial& m : f.materials) {
         uint32_t w = u.get(16);
         m.texture = w & 1, m.filter = w >> 1 & 1, m.mip = w >> 2 & 1, m.trilinear = w >> 3 & 1, m.fog = w >> 4 & 1;
-        m.dither = w >> 5 & 1, m.depth_func = int((w >> 6 & 1) | (w >> 12 & 1) << 1), m.no_write = w >> 7 & 1, m.tex_levels = w >> 8 & 1;
+        m.dither = w >> 5 & 1, m.depth_func = int((w >> 6 & 1) | (w >> 12 & 1) << 1), m.no_write = w >> 7 & 1, m.tex_levels = w >> 8 & 1, m.persp_color = w >> 9 & 1;
         m.cull = int(w >> 10 & 3);
         m.lod = u.get_signed(16);
         m.tex_base = u.get(24), m.tex_nu = int(u.get(4)), m.tex_nv = int(u.get(4));
@@ -265,10 +265,6 @@ std::optional<Record> board_setup(const IndexedFrame& frame, size_t n, IndexedSt
 
     Plane depth = plane(c[0].z, c[1].z, c[2].z, 16);
     store(depth, &r.geom[8]);
-    store(plane(c[0].r, c[1].r, c[2].r, 16), &r.shade[0]);
-    store(plane(c[0].g, c[1].g, c[2].g, 16), &r.shade[3]);
-    store(plane(c[0].b, c[1].b, c[2].b, 16), &r.shade[6]);
-    store(plane(c[0].a, c[1].a, c[2].a, 16), &r.shade[30]);
     if (stats)
         for (double e : depth.error) {
             stats->depth_error_max = std::max(stats->depth_error_max, std::abs(e));
@@ -279,10 +275,11 @@ std::optional<Record> board_setup(const IndexedFrame& frame, size_t n, IndexedSt
     r.shade[20] = Record::blend_bits(m.blend) | uint32_t(m.alpha) << 8 | uint32_t(m.alpha_ref) << 16 | Record::end_bits(m.depth_func, m.no_write) |
                   Record::alpha_bits(m.no_tex_alpha, m.no_vtx_alpha) << 6;
     uint32_t mode = uint32_t(m.fog) << 20 | uint32_t(m.dither) << 21;
-    if (m.texture || m.second) {
-        // Q, S and T on one scale: the nearest vertex's.
-        int nearest = std::min({c[0].e, c[1].e, c[2].e});
-        int64_t q[3];
+    // Q, S and T on one scale: the nearest vertex's.
+    const int nearest = std::min({c[0].e, c[1].e, c[2].e});
+    int64_t q[3];
+    const bool persp_alpha = m.persp_color && (c[0].a & c[1].a & c[2].a) != 255;
+    if (m.texture || m.second || m.persp_color) {
         for (int i = 0; i < 3; i++) q[i] = int64_t(uint64_t(c[i].q) << 7 >> (c[i].e - nearest));
         Plane pq = plane(q[0], q[1], q[2], 0);
         store(pq, &r.shade[15]);
@@ -344,7 +341,14 @@ std::optional<Record> board_setup(const IndexedFrame& frame, size_t n, IndexedSt
             r.shade[29] = uint32_t(two.blend) | uint32_t(two.alpha) << 3 | 1u << 11 | Record::alpha_bits(two.no_tex_alpha, two.no_vtx_alpha) << 16;
         }
     }
-    r.shade[29] |= Record::combine_bits(m.combine, m.color_last);
+    auto channel = [&](int IndexedVertex::*of, bool in_perspective, uint32_t* out) {
+        int64_t v[3];
+        for (int i = 0; i < 3; i++) v[i] = in_perspective ? (c[i].*of * q[i] + 128) >> 8 : c[i].*of;
+        store(plane(v[0], v[1], v[2], in_perspective ? 0 : 16), out);
+    };
+    channel(&IndexedVertex::r, m.persp_color, &r.shade[0]), channel(&IndexedVertex::g, m.persp_color, &r.shade[3]), channel(&IndexedVertex::b, m.persp_color, &r.shade[6]);
+    channel(&IndexedVertex::a, persp_alpha, &r.shade[30]);
+    r.shade[29] |= Record::combine_bits(m.combine, m.color_last) | Record::persp_bits(m.persp_color, persp_alpha);
     r.shade[18] = mode;
     return r;
 }
@@ -376,7 +380,7 @@ IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, 
         const Source* s = log.find(r);
         if (!s) throw std::invalid_argument("a record that submit() did not log");
         sources.push_back(s);
-        if (s->material.texture || s->material.second)
+        if (s->material.texture || s->material.second || s->material.persp_color)
             for (const FixedVertex& v : s->v) nearest = std::max(nearest, v.iw);
     }
 
@@ -392,6 +396,7 @@ IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, 
             if (m.blend == BLEND_ADD || m.blend == BLEND_ALPHA || m.alpha_ref)                         // the others do not use it
                 m.alpha = look.alpha, m.no_tex_alpha = look.no_tex_alpha, m.no_vtx_alpha = look.no_vtx_alpha, with_alpha = !look.no_vtx_alpha;
         }
+        m.persp_color = look.persp_color;
         if (look.texture) m.combine = look.combine, m.color_last = look.color_last && look.second;
         auto texture_of = [](IndexedMaterial& m, const Material& look) {
             m.texture = true, m.filter = look.filter, m.mip = look.mip, m.trilinear = look.trilinear;
@@ -422,7 +427,7 @@ IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, 
             const FixedVertex& p = s->v[k];
             IndexedVertex v;
             v.x = p.x, v.y = p.y, v.z = p.z, v.r = p.r, v.g = p.g, v.b = p.b, v.a = with_alpha ? p.a : 255;
-            if (look.texture || look.second) {
+            if (look.texture || look.second || look.persp_color) {
                 int exponent;
                 double mantissa = std::frexp(p.iw / nearest, &exponent);   // 1/2 .. 1, times 2^exponent
                 int64_t q = std::llround(mantissa * 16777216.0);
@@ -433,7 +438,7 @@ IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, 
                 auto whole = [&](double over_w, double unit, double limit) {
                     return int32_t(std::clamp(std::round(over_w / p.iw * double(q) / 4096 / unit), -limit, limit));
                 };
-                if (look.texture || !look.second->pair) v.s = whole(p.uw, 1, (1 << 23) - 1), v.t = whole(p.vw, 1, (1 << 23) - 1);
+                if (look.texture || (look.second && !look.second->pair)) v.s = whole(p.uw, 1, (1 << 23) - 1), v.t = whole(p.vw, 1, (1 << 23) - 1);
                 if (look.second && look.second->pair) v.s2 = whole(p.uw2, 16, (1 << 19) - 1), v.t2 = whole(p.vw2, 16, (1 << 19) - 1);
             }
             auto [at, new_vertex] = vertex_at.try_emplace(v, uint16_t(f.vertices.size()));

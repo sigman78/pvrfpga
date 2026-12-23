@@ -96,6 +96,10 @@ Which settings for what (`gpu-spec.md`, MAT-6 to MAT-8, OUT-18; the scene `fades
 | Logo on paint | decal: the vertex colour is the paint. On a translucent triangle leave the texel's alpha out, or the paint is not there |
 | A glow over a lit surface | the second material added, vertex colour not last |
 
+**Vertex colours on large triangles seen at an angle:** the material's bit "in perspective" (`gpu-spec.md`, SHD-3; the scene `corners`). Without it a floor lit at its corners shows
+the seam between its two triangles, and an alpha between two grounds slides over them as the viewer moves. It costs no clock a pixel. The vertices' q and e have to be
+there, without a texture too. Leave it off for what faces the viewer (all at one distance): nothing changes there.
+
 Limits: 4,095 triangles, 4,096 vertices, 256 materials and 16,384 list entries a frame;
 textures up to 256 texels a side. A list entry that names a triangle the frame does not
 have, or an opaque one behind a translucent one, is passed over and counted in `PASSED`.

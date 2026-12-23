@@ -16,8 +16,8 @@
 //   - A texel is a colour of 16 bits, or has an alpha (`in_tex_format`), which
 //     goes through the filters as a fourth channel and is then multiplied by
 //     the material's and the vertices'. Fog does nothing to it.
-//   - A colour channel comes in with ten bits, signed, and is clamped to 0..255
-//     here (format.hpp, Record::channel).
+//   - A colour channel comes in as its plane has it, linear or in perspective (rast_persp_color), and is clamped to
+//     0..255 here (format.hpp, Record::channel).
 //   - The colour comes out with its 8 bits a channel. Dithering and the 16
 //     bits come after blending (rtl/tile/tile_blend.sv, rtl/shade/dither.sv).
 //   - Nothing waits at the end: who takes the pixels always can. So the
@@ -26,13 +26,14 @@
 // Stages (a pixel is in each for one clock; the numbers are the sibling's):
 //
 //   0       taken. S, T and Q go into the division
-//   1..19   ... rast_persp, 20 clocks; the rest waits in two delay lines
+//   1..19   ... rast_persp, 20 clocks, and beside it rast_persp_color, 22; the rest waits in two delay lines
 //   20      u and v, less half a texel if filtered; the level's size
 //   21      whole part and fraction; beyond the level's sides: which texel is
 //           seen there, and where its neighbour is (`place`). Into the queue
 //   22..23  ... rast_queue
 //   24      out of the queue
 //   25      the four texels' addresses in the level; where the level begins
+//   26, 27  the materials' alphas times the vertices'
 //   26      the cache is asked
 //   27..28  ... rast_cache, three clocks
 //   29      the texels are there, or the cache has to fetch: then this pixel
@@ -82,10 +83,10 @@ module shade_pipe #(
     output logic                 in_ready,
     input  logic [IW-1:0]        in_id,
     input  logic [15:0]          in_depth,
-    input  logic [2:0][9:0]      in_rgb,        // blue, green, red (red highest); signed
+    input  logic [3:0][31:0]     in_color,      // blue, green, red, the vertices' alpha (highest): each linear, 16.16,
+    input  logic [1:0]           in_persp,      //   or times 1 / w: [0] the colour, [1] the alpha
     input  logic [7:0]           in_alpha,      // the material's alpha,
-    input  logic [9:0]           in_vertex_alpha,   //   times the vertices' (signed, as a colour channel)
-    input  logic                 in_no_vtx,     //   unless this is set,
+    input  logic                 in_no_vtx,     //   times the vertices' unless this is set,
     input  logic                 in_no_tex,     //   times the texel's unless this is
     input  logic [2:0]           in_combine,    // the colour combine mode: 0 modulate, 1 modulate 2x, 2 add, 3 add signed, 4 decal, 5 the texture alone
     input  logic                 in_color_last, // with two textures: they are combined first, then comes the vertex colour
@@ -159,16 +160,14 @@ module shade_pipe #(
     wire  emit = in_valid && room;
     assign in_ready = room;
 
-    // A colour channel clamped to 0..255.
-    function automatic logic [7:0] clamp8(input logic [9:0] ch);
-        return ch[9] ? 8'd0 : ch[8] ? 8'd255 : ch[7:0];
-    endfunction
-
     // ---- the texture coordinates ------------------------------------------------
     localparam int unsigned DIV = 20;
 
     logic signed [17:0] u_div, v_div, ub_div, vb_div;
     logic [3:0]  level_div, levelb_div;
+    logic [4:0]  n_div;
+    logic [16:0] r_div;
+    logic [3:0][7:0] color_21;
 
     rast_persp u_persp (
         .clk        (clk),
@@ -179,6 +178,8 @@ module shade_pipe #(
         .sb         (in_sb),
         .tb         (in_tb),
         .levelb_in  (in_levelb),
+        .n          (n_div),
+        .r          (r_div),
         .u          (u_div),
         .v          (v_div),
         .level      (level_div),
@@ -186,6 +187,9 @@ module shade_pipe #(
         .vb         (vb_div),
         .levelb     (levelb_div)
     );
+
+    // It is there when the pixel goes into the queue.
+    rast_persp_color u_persp_color (.clk, .on(in_persp), .c(in_color), .n(n_div), .r(r_div), .color(color_21));
 
     // ---- small sums (the sibling's) ---------------------------------------------
     function automatic logic [23:0] expand565(input logic [15:0] c);
@@ -242,11 +246,12 @@ module shade_pipe #(
 
     // What goes with the pixel all the way, as one word.
     typedef struct packed {
+        logic [7:0]     vertex;   // the vertices' alpha: this and
+        logic [23:0]    c;        //   their colour (red, green, blue) come to it at the queue
         logic [15:0]    z;        // depth, for the fog
         logic [IW-1:0]  id;
-        logic [23:0]    c;        // the vertices' colour: red, green, blue
-        logic [7:0]     alpha;    // the material's alpha, with the vertices' if that counts
-        logic           no_tex, over_no_tex;
+        logic [7:0]     alpha;    // the material's alpha; from stage 27 on with the vertices' if that counts
+        logic           no_vtx, over_no_vtx, no_tex, over_no_tex;
         logic [2:0]     combine;
         logic           last;     // the vertices' colour comes last
         logic           textured;
@@ -270,39 +275,27 @@ module shade_pipe #(
         logic [3:0]     nvb;
     } along_t;
 
-    along_t along_in, along_wait, along_21;
-    assign along_in = '{z: in_depth, id: in_id, c: {clamp8(in_rgb[2]), clamp8(in_rgb[1]), clamp8(in_rgb[0])},
-                        alpha: 8'd0, no_tex: in_no_tex, over_no_tex: in_over_no_tex, combine: in_combine,      // (the alphas: below)
+    localparam int unsigned WW = $bits(along_t) - 32;       // what waits: all but the colour
+    along_t along_21;
+    /* verilator lint_off UNUSEDSIGNAL */
+    along_t along_in;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [WW-1:0] along_wait;
+    assign along_in = '{vertex: 8'd0, c: 24'd0, z: in_depth, id: in_id, alpha: in_alpha, no_vtx: in_no_vtx, over_no_vtx: in_over_no_vtx,
+                        no_tex: in_no_tex, over_no_tex: in_over_no_tex, combine: in_combine,
                         last: in_color_last && in_textured && (in_pair || in_second), textured: in_textured,
-                        fade: in_fade, two: in_two, frac: in_frac, pair: in_pair, first: in_first, second: in_second, over: in_over, over_alpha: 8'd0,
+                        fade: in_fade, two: in_two, frac: in_frac, pair: in_pair, first: in_first, second: in_second, over: in_over, over_alpha: in_over_alpha,
                         texture: in_texture, filter: in_filter, fog: in_fog, how: in_tex_format, base: in_tex_base[AW-1:BLOCK],
                         nu: in_tex_nu, nv: in_tex_nv, filterb: in_filterb, howb: in_tex_formatb, baseb: in_tex_baseb[AW-1:BLOCK],
                         nub: in_tex_nub, nvb: in_tex_nvb};
 
-    delay_line #(.WIDTH($bits(along_t)), .DELAY(QIN + 1)) u_wait (
-        .clk, .in(along_in), .out(along_wait)
+    delay_line #(.WIDTH(WW), .DELAY(QIN + 1)) u_wait (
+        .clk, .in(along_in[WW-1:0]), .out(along_wait)
     );
+    assign along_21 = {color_21, along_wait};
 
-    // The materials' alphas times the vertices', on the way: two clocks, and they wait for the rest of it.
-    logic [7:0] alpha_0, over_alpha_0, alpha_1, over_alpha_1;
-    logic [8:0] by_0, over_by_0;
-    logic [7:0] alpha_21, over_alpha_21;
-    always_ff @(posedge clk) begin
-        alpha_0      <= in_alpha;
-        over_alpha_0 <= in_over_alpha;
-        by_0         <= in_no_vtx ? 9'd256 : 9'(clamp8(in_vertex_alpha)) + 9'd1;
-        over_by_0    <= in_over_no_vtx ? 9'd256 : 9'(clamp8(in_vertex_alpha)) + 9'd1;
-        alpha_1      <= both(alpha_0, by_0);
-        over_alpha_1 <= both(over_alpha_0, over_by_0);
-    end
-    delay_line #(.WIDTH(16), .DELAY(QIN - 1)) u_wait_alpha (
-        .clk, .in({alpha_1, over_alpha_1}), .out({alpha_21, over_alpha_21})
-    );
-    always_comb begin
-        along_21            = along_wait;
-        along_21.alpha      = alpha_21;
-        along_21.over_alpha = over_alpha_21;
-    end
+    // The factor of the materials' alphas that the vertices' is, plus one (stage 26).
+    logic [8:0] by_26, over_by_26;
 
     // What the stages around the division's end need of it, two clocks earlier.
     logic [3:0] nu_19, nv_19, wrap_19, wrap_20;
@@ -441,7 +434,7 @@ module shade_pipe #(
         .at    (fog_at),
         .value (fog_value),
         .on    (sa[FOG-1].fog),
-        .depth (sa[FOG-4].z),
+        .depth (sa[FOG-5].z),
         .weight(weight_35)
     );
 
@@ -582,6 +575,11 @@ module shade_pipe #(
             else                   sv[i] <= sv[i-1] && !rst;
             sa[i] <= sa[i-1];
         end
+        // 26, 27: the materials' alphas times the vertices'.
+        by_26      <= sa[QO+1].no_vtx      ? 9'd256 : 9'(sa[QO+1].vertex) + 9'd1;
+        over_by_26 <= sa[QO+1].over_no_vtx ? 9'd256 : 9'(sa[QO+1].vertex) + 9'd1;
+        sa[QO+3].alpha      <= both(sa[QO+2].alpha, by_26);
+        sa[QO+3].over_alpha <= both(sa[QO+2].over_alpha, over_by_26);
         for (int i = QO + 2; i <= HIT + 2; i++) begin
             fu[i]  <= fu[i-1];
             fub[i] <= fub[i-1];

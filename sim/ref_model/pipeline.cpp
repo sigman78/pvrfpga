@@ -190,8 +190,9 @@ Rgba sample(const Record& r, uint32_t s, uint32_t t, uint32_t q, const World& wo
 
 Rgba shade_colour(const Record& r, const uint32_t value[Record::PLANES], int depth, bool translucent, const World& world,
                  std::vector<TexCache>* caches) {
-    Rgb c = {Record::channel(value[0]), Record::channel(value[1]), Record::channel(value[2])};
-    const int vertices = Record::channel(value[8]);
+    auto channel = [&](int i, bool persp) { return persp ? perspective_channel(value[i], value[5]) : Record::channel(value[i]); };
+    Rgb c = {channel(0, r.persp_color()), channel(1, r.persp_color()), channel(2, r.persp_color())};
+    const int vertices = channel(8, r.persp_alpha());
     int alpha = r.alpha_of(0, vertices, 255);
     Needed first, second;
     Rgba t1{}, t2{};

@@ -73,6 +73,8 @@ struct TexCoord {
     int u, v;                                       // sixteenths of a texel of level 0, signed, 18 bits
 };
 TexCoord perspective(uint32_t s, uint32_t t, uint32_t q);
+// A colour channel or an alpha in perspective: 256 C / Q as `perspective` has it with C for S, in 256ths, to the nearest whole number, 0 .. 255.
+int perspective_channel(uint32_t c, uint32_t q);
 
 int mip_lod(uint32_t q, uint16_t base);
 int mip_level(uint32_t q, uint16_t base, int last);

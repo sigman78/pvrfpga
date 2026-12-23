@@ -332,6 +332,100 @@ void test_combine() {
     std::printf("combine: %ld pixels of two textures, vertex colour and alphas as the Voodoo-class model has them; %ld alphas a step off\n", lines, off);
 }
 
+// Vertex colour in perspective: a pixel's channel as the Voodoo-class project's model has it (golden/persp_colour_vectors.txt), and
+// what a whole triangle gives against the plain statement: c / w and 1 / w change evenly on the screen, and c is the one divided by the
+// other. By both set-ups, the PC's and the board's.
+void test_perspective_colour() {
+    std::ifstream in("sim/ref_model/golden/persp_colour_vectors.txt");
+    CHECK(in.good(), "cannot read the vectors of colour in perspective");
+    char kind;
+    long long c, q;
+    int want;
+    long lines = 0, stopped = 0;
+    while (in >> kind >> c >> q >> want) {
+        int is = perspective_channel(uint32_t(c), uint32_t(q));
+        CHECK(is == want, "C %lld, Q %lld: %d, not %d", c, q, is, want);
+        lines++, stopped += want == 255 && 255 * q < 256 * c - 2 * q;
+    }
+    CHECK(lines == 6000 && stopped > 50, "only %ld lines, %ld stopped at 255", lines, stopped);
+
+    std::mt19937 rng(41);
+    World world;
+    double worst[2] = {}, linear = 0, by_ratio[7] = {};
+    long pixels[2] = {}, off[2] = {}, flat = 0;
+    for (int n = 0; n < 9000; n++) {
+        const double ratio = std::array{1.0, 1.2, 2.0, 4.0, 16.0, 100.0, 1000.0}[size_t(n % 7)];
+        const bool one = n % 5 == 0, with_alpha = n % 3 != 0;
+        const int spread = n % 4 ? 1600 : 6000;
+        const int colour = std::array{0, 255, 1, 254, int(rng() % 256)}[rng() % 5];
+        FixedVertex v[3];
+        const int ox = int(rng() % (16 * 260)), oy = int(rng() % (16 * 100));
+        for (int i = 0; i < 3; i++) {
+            auto any = [&] { return one ? colour : rng() % 3 ? int(rng() % 256) : rng() % 2 ? 255 : 0; };
+            v[i] = {ox + int(rng() % unsigned(spread)), oy + int(rng() % unsigned(spread)), 1 + int(rng() % 65534), any(), any(), any()};
+            v[i].a = with_alpha ? any() : 255;
+            v[i].iw = 1 / (i == 0 ? 1.0 : i == 1 ? ratio : 1 + (ratio - 1) * double(rng() % 1000) / 1000);
+        }
+        std::swap(v[0], v[rng() % 3]);
+        const double area = double(v[1].x - v[0].x) * (v[2].y - v[0].y) - double(v[2].x - v[0].x) * (v[1].y - v[0].y);
+        if (std::fabs(area) < 256.0 * 200) continue;
+        Material look;
+        look.persp_color = true, look.alpha = 255, look.blend = BLEND_ALPHA;
+        SourceLog log;
+        std::vector<Record> pb;
+        log_sources(&log);
+        Vertex p[3];
+        for (int i = 0; i < 3; i++) p[i] = Vertex{v[i].x / 16.0, v[i].y / 16.0, (v[i].z - 1) / 65533.0, double(v[i].r), double(v[i].g), double(v[i].b), 0, 0, 1 / v[i].iw, 0, 0, double(v[i].a)};
+        const int made = submit(pb, p[0], p[1], p[2], true, look);
+        log_sources(nullptr);
+        if (made != 1) continue;                  // (clipped: the vertices are others then)
+        const auto board = board_setup(build_indexed(pb, log), 0);
+        CHECK(board.has_value(), "a triangle that the board does not set up");
+        if (!board) continue;
+        const Record* by[2] = {&pb[0], &*board};
+        for (const Record* r : by) CHECK(r->persp_color() && r->persp_alpha() == ((v[0].a & v[1].a & v[2].a) != 255), "the bits for colour and alpha in perspective");
+        for (int y = by[0]->ymin(); y <= by[0]->ymax(); y += 5)
+            for (int x = by[0]->xmin() + y % 5; x <= by[0]->xmax(); x += 5) {
+                if (!covers(*by[0], x, y)) continue;
+                double e[3], over = 0, exact[4] = {}, even = 0;
+                for (int i = 0; i < 3; i++) {
+                    const FixedVertex &a = v[(i + 1) % 3], &b = v[(i + 2) % 3];
+                    e[i] = ((double(b.x) - a.x) * (16 * y + 8 - a.y) - (double(b.y) - a.y) * (16 * x + 8 - a.x)) / area;
+                    over += e[i] * v[i].iw, even += e[i] * v[i].r;
+                    const int of[4] = {v[i].r, v[i].g, v[i].b, v[i].a};
+                    for (int k = 0; k < 4; k++) exact[k] += e[i] * v[i].iw * of[k];
+                }
+                for (int which = 0; which < 2; which++) {
+                    uint32_t value[Record::PLANES];
+                    for (int k = 0; k < Record::PLANES; k++) {
+                        const uint32_t* f = &by[which]->shade[size_t(Record::plane_at(k))];
+                        value[k] = f[0] + f[1] * uint32_t(x) + f[2] * uint32_t(y);
+                    }
+                    const Rgba is = shade_colour(*by[which], value, 1000, true, world);
+                    const int got[4] = {is.r, is.g, is.b, is.a};
+                    for (int k = 0; k < 4; k++) {
+                        const double d = std::fabs(got[k] - exact[k] / over);
+                        worst[which] = std::max(worst[which], d), pixels[which]++, off[which] += d > 0.5 + 0.1;
+                        if (which) by_ratio[n % 7] = std::max(by_ratio[n % 7], d);
+                        if (one && (k < 3 || with_alpha)) {
+                            CHECK(got[k] == colour, "one colour %d at all three vertices, %d at a pixel, 1 / w to 1 / %g", colour, got[k], ratio);
+                            flat++;
+                        }
+                    }
+                }
+                if (ratio >= 4) linear = std::max(linear, std::fabs(even - exact[0] / over));
+            }
+    }
+    CHECK(flat > 10000 && pixels[1] > 500000, "only %ld channels", pixels[1]);
+    // The nearest whole number is 0.5 off at most. What the board's set-up adds are its steps' last bits, which count where 1 / w is small.
+    const double limit[7] = {0.6, 0.6, 0.6, 0.6, 0.6, 1.5, 3.5};
+    CHECK(worst[0] < 0.6, "colour in perspective by the PC's set-up: off by %g", worst[0]);
+    for (int k = 0; k < 7; k++) CHECK(by_ratio[k] < limit[k], "colour in perspective by the board's set-up: off by %g, ratio %d", by_ratio[k], k);
+    CHECK(off[1] * 1000 < pixels[1], "%ld channels off by more than 0.6", off[1]);
+    std::printf("colour in perspective: %ld channels as the Voodoo-class model has them; of whole triangles %ld, off by %.2f at most where 1 / w differs 16 times, %.2f at 100, %.2f at 1,000, %.3f%% by more than 0.6; linear up to %.0f\n",
+                lines, pixels[1], by_ratio[4], by_ratio[5], by_ratio[6], 100.0 * double(off[1]) / double(pixels[1]), linear);
+}
+
 // A pixel's texture coordinates, from the record, against the plain
 // statement: u / w, v / w and 1 / w change evenly across the screen, and u is
 // the first divided by the last. And which of the texture's MIP levels:
@@ -1329,6 +1423,7 @@ int run_tests(const std::string& golden) {
     test_fixed_level();
     test_two_textures();
     test_combine();
+    test_perspective_colour();
     test_glass();
     test_texture_alpha();
     test_alpha_test();

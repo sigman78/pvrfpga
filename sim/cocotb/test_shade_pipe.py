@@ -83,6 +83,9 @@ class Memory:
                 dut.rsp_valid.value = 0
 
 
+seen_persp = set()              # the colour, the alpha: given linear, given in perspective
+
+
 async def start(dut, seed, stall):
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     cocotb.start_soon(Memory(dut, random.Random(seed), stall).run())
@@ -94,6 +97,15 @@ async def start(dut, seed, stall):
     dut.rst.value = 0
     await ClockCycles(dut.clk, 600)       # the cache empties itself after reset
     await FallingEdge(dut.clk)
+
+
+def in_perspective(c, q):
+    """A colour channel from C and Q, as sim/ref_model/pixel.cpp, perspective_channel."""
+    zeros = min(32 - q.bit_length(), 31)
+    r = (1 << 31) // (0x8000 | (q << zeros) >> 16 & 0x7FFF)
+    window = (c << zeros) >> 15 & 0x3FFFF
+    window -= (window & 0x20000) << 1
+    return max(0, min(255, ((window * r >> 16) + 128) >> 8))
 
 
 def give(dut, n, case):
@@ -110,7 +122,18 @@ def give(dut, n, case):
         if n % 3 == 1 and part == 0:
             return 1023 - (n * 53) % 512
         return part
-    dut.in_rgb.value = beyond(case["r"]) << 20 | beyond(case["g"]) << 10 | beyond(case["b"])
+    # In the bits above the ten and below the whole number there is anything. Or the channel comes in perspective, as C (every
+    # third pixel, if that gives the same channel).
+    parts, q = [case["b"], case["g"], case["r"], case.get("vertex", 255)], case["q"]
+    junk = random.Random(n)
+    linear = [(junk.randrange(64) << 26 | beyond(part) << 16 | junk.randrange(1 << 16)) for part in parts]
+    # (255 also as something above it, 0 as something below.)
+    divided = [(part * q + 128 >> 8) + (q // 256 * junk.randrange(20) * (part == 255) - q // 256 * junk.randrange(20) * (part == 0) if n % 2 else 0) for part in parts]
+    good = [abs(c) < 1 << 31 and in_perspective(c, q) == part for c, part in zip(divided, parts)]
+    persp = [all(good[:3]) and n % 3 == 0, good[3] and n // 3 % 3 == 0]
+    seen_persp.update({(k, on) for k, on in enumerate(persp)})
+    dut.in_persp.value = persp[1] << 1 | persp[0]
+    dut.in_color.value = sum((divided if persp[k == 3] else linear)[k] % (1 << 32) << 32 * k for k in range(4))
     dut.in_s.value = case["s"]
     dut.in_t.value = case["t"]
     dut.in_q.value = case["q"]
@@ -143,7 +166,6 @@ def give(dut, n, case):
     dut.in_wrap.value = case.get("wrap", 0)
     dut.in_fade.value = case.get("fade", 0)
     dut.in_alpha.value = case.get("alpha", 0)
-    dut.in_vertex_alpha.value = beyond(case.get("vertex", 255))
     dut.in_no_vtx.value, dut.in_no_tex.value = case.get("leave", 0) >> 1, case.get("leave", 0) & 1
     dut.in_over_no_vtx.value, dut.in_over_no_tex.value = case.get("over_leave", 0) >> 1, case.get("over_leave", 0) & 1
     dut.in_combine.value, dut.in_color_last.value = case.get("combine", 0), case.get("last", 0)
@@ -539,6 +561,7 @@ async def colour_and_alpha_combined(dut):
         cocotb.log.error(f"{line}")
     assert not wrong, f"{len(wrong)} pixels differ"
     assert len(seen) == 3 * 6 * 2 * 4 * 4, len(seen)
+    assert len(seen_persp) == 4, seen_persp
 
 
 def wraps_word(wrap):
@@ -550,7 +573,7 @@ def test_shade_pipe():
     rtl = ROOT / "rtl"
     runner = get_runner("verilator")
     runner.build(
-        sources=[ROOT / "sim" / "cocotb" / "tb_shade.sv", rtl / "shade" / "shade_pipe.sv", rtl / "shade" / "dither.sv", rtl / "shade" / "rast_persp.sv",
+        sources=[ROOT / "sim" / "cocotb" / "tb_shade.sv", rtl / "shade" / "shade_pipe.sv", rtl / "shade" / "dither.sv", rtl / "shade" / "rast_persp.sv", rtl / "shade" / "rast_persp_color.sv",
                  rtl / "shade" / "rast_recip.sv", rtl / "common" / "leading_zeros.sv", rtl / "shade" / "rast_fog.sv", rtl / "shade" / "rast_queue.sv",
                  rtl / "shade" / "rast_cache.sv", rtl / "shade" / "rast_texram.sv", rtl / "shade" / "rast_bilinear.sv", rtl / "shade" / "rast_over.sv", rtl / "common" / "ram_write_or_read.sv", rtl / "common" / "delay_line.sv",
                  rtl / "common" / "ram_dual_clock.sv", rtl / "common" / "promise.sv"],

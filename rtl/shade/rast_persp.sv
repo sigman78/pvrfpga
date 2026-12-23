@@ -49,6 +49,8 @@ module rast_persp (
     input  logic [31:0] tb,
     input  logic [3:0]  levelb_in,
 
+    output logic [4:0]  n,          // a clock later: how far Q is shifted,
+    output logic [16:0] r,          // 18 clocks later: its reciprocal; both for rast_persp_color.sv
     output logic signed [17:0] u,   // 20 clocks later: sixteenths of a texel of the level
     output logic signed [17:0] v,
     output logic [3:0]  level,      // with them: level_in
@@ -60,9 +62,9 @@ module rast_persp (
 
     // A signed 32-bit number shifted left by n, bits 32..15 of it.
     /* verilator lint_off UNUSEDSIGNAL */
-    function automatic logic signed [17:0] window(input logic [31:0] x, input logic [4:0] n);
+    function automatic logic signed [17:0] window(input logic [31:0] x, input logic [4:0] by);
         logic [63:0] shifted;
-        shifted = {{32{x[31]}}, x} << n;
+        shifted = {{32{x[31]}}, x} << by;
         return shifted[32:15];
     endfunction
     /* verilator lint_on UNUSEDSIGNAL */
@@ -93,7 +95,7 @@ module rast_persp (
     logic signed [17:0] sbw [0:DIV];
     logic signed [17:0] tbw [0:DIV];
 
-    logic [16:0] r;
+    assign n = n_1;
 
     rast_recip u_recip (
         .clk     (clk),

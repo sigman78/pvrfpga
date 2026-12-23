@@ -61,7 +61,7 @@
 // the depth,
 //     c(px, py) = c0 + dcdx * px + dcdy * py   modulo 2^32, in 16.16
 // with 0 .. 255 at the vertices. The pixel's value is bits 25:16 read as a
-// signed number and clamped to 0 .. 255. Within what is promised the clamp never
+// signed number and clamped to 0 .. 255 (linear on the screen; or in perspective, below). Within what is promised the clamp never
 // acts (the plane stays between the vertices' values); it is there for the
 // triangles thinner than a pixel, so that a step gone wild gives a pixel
 // too dark or too bright and not one that wraps from one to the other.
@@ -89,8 +89,8 @@
 //   19     [23:0] the texture's address  [27:24], [31:28] logarithms of its
 //          width and height
 //   20     for a triangle in a translucent list: [1:0] how it goes over what is there
-//          (0 in its place, 1 added, 2 blended by the alpha, 3 multiplied; with [5], as 4 more: 4 multiplied
-//          twice, 5 added signed), [3:2] the depth function
+//          (0 in its place, 1 added, 2 blended by the alpha, 3 modulate; with [5], as 4 more: 4 modulate
+//          2x, 5 added signed), [3:2] the depth function
 //          (DEPTH_LESS ..) and [4] no depth write once more, for the test at the end, [15:8] the alpha,
 //          which the texel's is multiplied by, [23:16] the reference of the alpha test: a pixel
 //          whose alpha is below it is not there, neither its colour nor its depth (0: no test); [6] the texel's alpha is
@@ -102,10 +102,16 @@
 //   29     [2:0] how its colour goes over the first's (the functions of field 20, all three bits here), [10:3] its
 //          material's alpha, [11] there is a second texture;
 //          [14:12] the first texture's colour combine mode (COMBINE_MODULATE ..), [15] the vertex colour comes last;
-//          [16], [17] the second's texels' alpha, the vertices' alpha are left out of its weight
+//          [16], [17] the second's texels' alpha, the vertices' alpha are left out of its weight;
+//          [18] red, green and blue are in perspective, [19] the vertices' alpha is
 //   30-32  the vertices' alpha, a plane like a colour's
 //
 // Pass 2B reads all of them.
+//
+// Colour in perspective. What changes evenly on the screen is not a colour c but C = c * Q / 256, rounded to the nearest at
+// the vertices; a pixel's colour is C / Q, divided as a texture coordinate is, to the nearest, clamped to 0 .. 255 (pixel.hpp,
+// perspective_channel). C is a whole number, so its plane has no half unit. The alpha is by itself: where it is 255 at all three vertices
+// it stays a plane of 255 as without perspective.
 //
 // The pixel's colour. The first texture's colour and the vertex colour are combined by the colour combine mode; the
 // second texture goes over that, as a translucent pixel goes over the tile's. Or, with the vertex colour last, the second texture goes over
@@ -209,6 +215,9 @@ struct Record {
         if (!(out & 2)) own = (own * (vertices + 1)) >> 8;
         return (((out & 1) ? 255 : texels) * (own + 1)) >> 8;
     }
+    bool persp_color() const { return shade[29] >> 18 & 1; }
+    bool persp_alpha() const { return shade[29] >> 19 & 1; }
+    static uint32_t persp_bits(bool color, bool alpha) { return uint32_t(color) << 18 | uint32_t(alpha) << 19; }
     static uint32_t combine_bits(int mode, bool last) { return uint32_t(mode) << 12 | uint32_t(last) << 15; }
     static uint32_t alpha_bits(bool no_tex, bool no_vtx) { return uint32_t(no_tex) | uint32_t(no_vtx) << 1; }
     // The second texture as the first of a record.

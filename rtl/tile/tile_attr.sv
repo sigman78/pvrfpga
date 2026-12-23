@@ -11,13 +11,14 @@
 //   area    as in tile_setup; below 0: vertices 1 and 2 change places
 //   Q, S, T on one scale: each vertex's q, s, t shifted left by 7 and right by
 //           its exponent less the smallest of the three
-//   a plane through the values v0, v1, v2 (a colour times 2**16):
+//   a colour or an alpha in perspective: times its vertex's Q, by 2**8, rounded; a whole number, as Q, S and T are
+//   a plane through the values v0, v1, v2 (a linear colour times 2**16):
 //           across = (v1 - v0) dy2 - (v2 - v0) dy1,
 //           down   = (v2 - v0) dx1 - (v1 - v0) dx2;
 //           a step is 16 across / area, done as a product with the reciprocal
 //           of the area's upper 16 bits (rast_recip) and a shift, rounded; 36
 //           bits are kept; the start is
-//           v0 (+ 1/2 for a colour) + (step_x (8 - x0) + step_y (8 - y0)) / 16
+//           v0 (+ 1/2 for a linear colour) + (step_x (8 - x0) + step_y (8 - y0)) / 16
 //   the MIP word, unless the material names a level: with S3, T3, Q3 the
 //           sums of the three vertices' values, for each direction
 //           gu = ss Q3 - S3 qs, gv = ts Q3 - T3 qs; the larger of the two, or
@@ -33,7 +34,8 @@
 // texture, 47 with mipmapping disabled or one level only, 70 with the MIP word. With a second
 // texture there are eight planes, 49 clocks, or 71 with a MIP word for the first; one for the second goes
 // through the same multiplier behind that, 24 more. If the vertices have an alpha other than 255, that is one plane more behind the others:
-// a clock more, unless the MIP word takes longer anyway.
+// a clock more, unless the MIP word takes longer anyway. Colours in perspective take their products on the way to the planes' stages, and no clock;
+// without any texture there is Q's plane too then, one clock more.
 module tile_attr (
     input  logic          clk,
     input  logic          rst,        // synchronous, active high
@@ -72,6 +74,7 @@ module tile_attr (
     wire textured = look[0];
     wire fixed    = !(look[2] && look[8]);   // no LOD to be worked out: mipmapping is disabled, or there is one level only
     wire second   = (look[96:89] != 8'd0);
+    wire persp    = look[9];          // vertex colour and vertex alpha in perspective
     wire fixed2   = !(look2[2] && look2[8]);
     logic phase;                             // the MIP word being worked out is the second texture's
     logic [15:0] lod1;                       // the first's, meanwhile
@@ -129,15 +132,47 @@ module tile_attr (
             default: return {8'd0, alpha[v], 16'd0};
         endcase
     endfunction
-    // The plane behind plane k: the alpha's, 8, comes behind the last that the triangle has.
+    // The plane behind plane k: the alpha's, 8, comes behind the last that the triangle has. Without a texture that is blue's,
+    // or, with colours in perspective, Q's.
     function automatic logic [3:0] next(input logic [3:0] k);
-        return (!second && (k == 4'd5 || (k == 4'd2 && !textured))) ? 4'd8 : k + 4'd1;
+        if (!second && k == 4'd2 && !textured) return persp ? 4'd5 : 4'd8;
+        return (!second && k == 4'd5) ? 4'd8 : k + 4'd1;
     endfunction
+    function automatic logic is_colour(input logic [3:0] k);
+        return k < 4'd3 || k == 4'd8;
+    endfunction
+    /* verilator lint_off UNUSEDSIGNAL */
+    function automatic logic [7:0] channel(input logic [3:0] k, input logic [1:0] v);
+        return k[3] ? alpha[v] : k[1] ? colour[v][23:16] : k[0] ? colour[v][15:8] : colour[v][7:0];
+    endfunction
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    // The colours times Q, three clocks ahead of the choice: plane k's channels are chosen in clock 25 + k.
+    logic [3:0]  kp;
+    logic [7:0]  channel_p [3];
+    logic [25:0] low_p [3];
+    logic [21:0] high_p [3];
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [39:0] full_p [3];
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [31:0] times_q [3];
+    always_comb for (int v = 0; v < 3; v++) full_p[v] = {high_p[v], 18'd0} + 40'(low_p[v]) + 40'd128;
+    always_ff @(posedge clk) begin
+        kp <= (step == 7'd24) ? 4'd0 : next(kp);
+        for (int v = 0; v < 3; v++) begin
+            channel_p[v] <= channel(kp, 2'(v));
+            low_p[v]     <= channel_p[v] * qv[v][17:0];
+            high_p[v]    <= channel_p[v] * qv[v][31:18];
+            times_q[v]   <= full_p[v][39:8];
+        end
+    end
 
     logic [3:0]         k0, kk, kl;        // the plane whose values are chosen, the plane in stage K, in stage L
     logic               l_on;              // a plane is in stage L
     logic signed [31:0] va0, va1, va2;     // its three values
     logic [31:0]        base;              // K: its start at vertex 0
+    logic [31:0]        va0_k;             // va0, when the plane is there
+    delay_line #(.WIDTH(32), .DELAY(11)) u_base (.clk, .in(va0), .out(va0_k));
 
     logic signed [32:0] pd1, pd2;                    // A: v1 - v0, v2 - v0
     logic signed [32:0] b1l, b2l, b3l, b4l;          // B: the four products, in two parts
@@ -170,9 +205,9 @@ module tile_attr (
         kk   <= (step == 7'd39) ? 4'd0 : next(kk);
         kl   <= kk;
         l_on <= (step >= 7'd40 && step < planes_end) && !phase;
-        va0  <= value(k0, 2'd0);
-        va1  <= value(k0, 2'd1);
-        va2  <= value(k0, 2'd2);
+        va0  <= (persp && is_colour(k0)) ? times_q[0] : value(k0, 2'd0);
+        va1  <= (persp && is_colour(k0)) ? times_q[1] : value(k0, 2'd1);
+        va2  <= (persp && is_colour(k0)) ? times_q[2] : value(k0, 2'd2);
         // A
         pd1 <= 33'(va1) - 33'(va0);
         pd2 <= 33'(va2) - 33'(va0);
@@ -228,7 +263,7 @@ module tile_attr (
         sy2 <= sy1;
         // K
         tsum <= tx + ty;
-        base <= value(kk, 2'd0) + ((kk < 4'd3 || kk == 4'd8) ? 32'h8000 : 32'd0);
+        base <= va0_k + ((!persp && is_colour(kk)) ? 32'h8000 : 32'd0);
         sx3  <= sx2;
         sy3  <= sy2;
         // L
@@ -410,7 +445,7 @@ module tile_attr (
             end
             7'd13: begin
                 area <= 31'(m1) - 31'(m2);
-                planes_end <= 7'd40 + (second ? 7'd8 : textured ? 7'd6 : 7'd3) + 7'(with_alpha);
+                planes_end <= 7'd40 + (second ? 7'd8 : textured ? 7'd6 : persp ? 7'd4 : 7'd3) + 7'(with_alpha);
                 for (int i = 0; i < 3; i++) begin
                     qv[i] <= $signed({1'b0, q24[i], 7'd0} >> by[i]);
                     sv[i] <= textured ? $signed({s24[i][23], s24[i], 7'd0}) >>> by[i] : 32'sd0;
@@ -450,7 +485,7 @@ module tile_attr (
                 half     <= 68'sd1 <<< (6'd42 - 6'(zeros_r));
             end
             // The reciprocal is there 16 clocks after its mantissa; the planes are timed by that (above).
-            7'd43, 7'd44: begin
+            7'd43, 7'd44, 7'd45: begin
                 if (!textured && !second && step == planes_end) begin
                     done <= 1'b1;
                     step <= 7'd0;
@@ -560,7 +595,7 @@ module tile_attr (
         record[32 * 24 +: 96] = plane[7];
         record[32 * 27 +: 32] = second ? {3'd0, look2[69:64], look2[8], 2'b00, look2[3], look2[2], look2[1], 1'b1, lod} : 32'd0;
         record[32 * 28 +: 32] = second ? look2[63:32] : 32'd0;
-        record[32 * 29 +: 32] = {14'd0, second ? look2[104:103] : 2'd0, look[105], look[102:100],
+        record[32 * 29 +: 32] = {12'd0, persp && with_alpha, persp, second ? look2[104:103] : 2'd0, look[105], look[102:100],
                                  second ? {1'b1, look2[79:72], look2[88], look2[71:70]} : 12'd0};
         record[32 * 30 +: 96] = plane[8];
     end

@@ -78,6 +78,8 @@ TexCoord perspective(uint32_t s, uint32_t t, uint32_t q) {
     return {divide(s), divide(t)};
 }
 
+int perspective_channel(uint32_t c, uint32_t q) { return std::clamp((perspective(c, 0, q).u + 128) >> 8, 0, 255); }
+
 int mip_lod(uint32_t q, uint16_t base) {
     int n = leading_zeros(q);
     return int16_t(base) + 32 * n - int(((uint64_t(q) << n) >> 26) & 31);

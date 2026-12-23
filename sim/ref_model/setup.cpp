@@ -96,19 +96,17 @@ std::optional<Record> setup(FixedVertex c0, FixedVertex c1, FixedVertex c2, bool
     };
     auto z = [&](int i) { return biased(c[i].z, material.depth_bias); };
     plane(z(0), z(1), z(2), &r.geom[8]);
-    plane(c[0].r, c[1].r, c[2].r, &r.shade[0]);
-    plane(c[0].g, c[1].g, c[2].g, &r.shade[3]);
-    plane(c[0].b, c[1].b, c[2].b, &r.shade[6]);
-    plane(c[0].a, c[1].a, c[2].a, &r.shade[30]);
 
     uint32_t mode = uint32_t(material.fog) << 20 | uint32_t(material.dither) << 21;
-    if (material.texture || material.second) {
+    const bool persp = material.persp_color, persp_alpha = persp && (c[0].a & c[1].a & c[2].a) != 255;
+    double q[3] = {};
+    if (material.texture || material.second || persp) {
         // Q is 1 / w scaled so that it is 2^31 at the vertex nearest the eye;
         // S and T are u / w and v / w on the same scale, less the 4096 that
         // the division puts back. The planes are made in units of 65536, as
         // the others are, so that the words come out as these whole numbers.
         double nearest = std::max({c[0].iw, c[1].iw, c[2].iw});
-        double q[3], q_step[2];
+        double q_step[2];
         for (int i = 0; i < 3; i++) q[i] = std::round(2147483648.0 * c[i].iw / nearest);
         plane(q[0] / 65536, q[1] / 65536, q[2] / 65536, &r.shade[15], 0, q_step);
 
@@ -153,7 +151,15 @@ std::optional<Record> setup(FixedVertex c0, FixedVertex c1, FixedVertex c2, bool
             r.shade[29] = uint32_t(two.blend) | uint32_t(two.alpha) << 3 | 1u << 11 | Record::alpha_bits(two.no_tex_alpha, two.no_vtx_alpha) << 16;
         }
     }
-    r.shade[29] |= Record::combine_bits(material.combine, material.color_last);
+    // The colours and the alpha, linear or times Q.
+    auto channel = [&](int FixedVertex::*of, bool in_perspective, uint32_t* out) {
+        double v[3];
+        for (int i = 0; i < 3; i++) v[i] = in_perspective ? std::floor((c[i].*of * q[i] + 128) / 256) / 65536 : c[i].*of;
+        plane(v[0], v[1], v[2], out, in_perspective ? 0 : 0.5);
+    };
+    channel(&FixedVertex::r, persp, &r.shade[0]), channel(&FixedVertex::g, persp, &r.shade[3]), channel(&FixedVertex::b, persp, &r.shade[6]);
+    channel(&FixedVertex::a, persp_alpha, &r.shade[30]);
+    r.shade[29] |= Record::combine_bits(material.combine, material.color_last) | Record::persp_bits(persp, persp_alpha);
     r.shade[18] = mode;
     if (translucent) r.shade[20] = Record::blend_bits(material.blend) | uint32_t(material.alpha) << 8 | uint32_t(material.alpha_ref) << 16 |
                                  Record::alpha_bits(material.no_tex_alpha, material.no_vtx_alpha) << 6 |
@@ -219,8 +225,11 @@ int submit(std::vector<Record>& out, Vertex p0, Vertex p1, Vertex p2, bool trans
     // Clipped against the four sides of the screen, one after the other
     // (Sutherland-Hodgman). Depth and colour are linear on the screen, so
     // they are interpolated along; of the texture it is u / w, v / w and 1 / w that
-    // are, so those stand in u, v and w while the clipping goes on.
+    // are, so those stand in u, v and w while the clipping goes on. Colours in perspective as well: times 1 / w here, and back at the end.
     for (Vertex* p : {&p0, &p1, &p2}) p->u /= p->w, p->v /= p->w, p->u2 /= p->w, p->v2 /= p->w, p->w = 1 / p->w;
+    auto colours_times = [](Vertex& p, double by) { p.r *= by, p.g *= by, p.b *= by, p.a *= by; };
+    if (material.persp_color)
+        for (Vertex* p : {&p0, &p1, &p2}) colours_times(*p, p->w);
     std::vector<Vertex> poly = {p0, p1, p2}, next;
     auto clip = [&](auto inside, auto cross) {
         next.clear();
@@ -252,6 +261,8 @@ int submit(std::vector<Record>& out, Vertex p0, Vertex p1, Vertex p2, bool trans
     clip([](Vertex p) { return p.y >= 0; }, at_y(0));
     clip([ch](Vertex p) { return p.y <= ch; }, at_y(ch));
     if (poly.size() < 3) return 0;
+    if (material.persp_color)
+        for (Vertex& p : poly) colours_times(p, 1 / p.w);
 
     auto snap = [](Vertex p) {
         return FixedVertex{std::clamp(int(std::lround(p.x * SUB)), 0, COORD_MAX),
