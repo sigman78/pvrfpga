@@ -22,6 +22,8 @@ block RAM placement in general is in the sibling's `docs/timing-notes.md` and is
 | 10 | One queue whose words get a late part | no wait registers, one pointer | none in memory |
 | 17 | A write port that is idle while you read is a second read port | a second lookup in every clock, 0 block RAMs | 1,150 LUT4, and fixed places for its RAMs (14 of 16 seeds without, 16 with) |
 | 18 | A far user of the reset gets a reset register of its own | with the bookkeeping of 7: worst seed 79.88 to 87.77 MHz | a register each |
+| 19 | The plain case is the general one with a constant | colour in perspective: no stage and no clock a pixel, old images the same to the bit | 4 multipliers |
+| 20 | Take the input a stage earlier, and a register is free | the worst seed 81.36 to 86.01 MHz, no clock more | 2 registers more in all |
 | 11 | Make the simulation nastier than the chip | hidden dependences show at once | none |
 | 12 | The model says how much work, not only which picture | faults that change no pixel are caught | a counter each |
 
@@ -95,6 +97,15 @@ With it: **a simpler rule may be nearly as good.** "Not filled last" for "not us
 bit a set. Count it in the model first; it took minutes.
 *Applies* to every memory that is filled in one phase and read in another: tables, the frame's copy, the tile's colours. The ECP5's block RAM has two full ports up to 18 bits wide.
 
+**19. The plain case is the general one with a constant.** Linear colour goes through the division for perspective too, divided by 1 (shifted by 7, times 65536). So there is one way and no choice behind the
+multiplier; what is chosen is two constants, well before they are used, in registers (the sibling's, `rtl/rast/rast_persp_color.sv`). *Applies* where two kinds of items share a pipeline and one is a special case of the
+other's sum. Look for constants that give the old result to the bit, or every old image changes.
+With it: **products ahead of a stage that takes one item a clock.** The set-up works out one plane in each clock, so the colours times 1 / w are three multipliers just in front of it, not twelve and not a phase of their own: no clock for a
+textured triangle.
+
+**20. Take the input a stage earlier.** The fog's product and sum were in one clock. The depth it starts from travels with the pixel for thirty stages, so the unit got a stage more and its input from one stage before: the weight
+comes when it came. *Applies* to every side sum whose input waits in a delay line anyway: look there before adding a stage to the pipeline (`hist/2026-12-22-perspective-colour.md`).
+
 ## Checking
 
 **11. Nastier than the chip.** In simulation `ram_sync` returns the *inverted* old word when a word is read while written. The chip may return anything there, and
@@ -133,6 +144,7 @@ stayed the same to the clock after a repair for perspective only, and did not (`
   80 columns from their logic: 4 of 16 seeds failed, in paths the change had not touched. After a RAM is added, look where those without a fixed place went.
 - **A region that nobody looked at again.** The shading set-up's multipliers were held in two rows, and their logic stood two rows higher. The slow paths' coordinates showed it at once; seeds never would have.
 - **Committing a timing change before its placements are read** (af7f763). And place exactly the source that is committed.
+- **One median of a board run, for a difference of 2%.** The same bitstream's medians of 16 frames of `halls` differ by up to 3% from load to load. Load the two in turn, several times, or take the simulation's count.
 - **Both textures at one visit**, for the clocks: with one lookup a clock it is only 1 to 3% faster than a second pass over the triangles, since the lookups are the work
   (`multitexture.md`). Look for what the bottleneck does, not for how often the pipeline is entered.
 

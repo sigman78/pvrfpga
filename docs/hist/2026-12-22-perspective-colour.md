@@ -39,6 +39,8 @@ count where both are small. Linear colour is up to 239 off on the same triangles
 - `test_shade_pipe` gives a third of its colours and of its alphas in perspective, some beyond 0 and 255.
 - 21 deliberate faults, all stopped; that a channel is not stopped at 0 or at 255 shows in `test_shade_pipe` alone. (One of the first 20 dropped the top bit of the product with Q, which is always 0; the bit below it counts.)
 
+**What it costs where it is on.** The same RTL with the switch held off, against it as it is: 2 clocks more in `corners`, 109 and 32 in `tilts`, of 477,379 to 617,252. (On the board the new scenes were compared by image, not timed.)
+
 **Clock.** First placement: 15 of 16 seeds, 81.36 to 94.16 MHz. The miss was no path of this step but the fog's product and sum in one clock, the slowest path in 5 of the 16. With a register between them: 16 of 16 at
 83.33 MHz, 86.01 to 94.49, middle 89.24; seed 6 86.96. Same images and same clocks in all 61 frames. 166 block RAMs as before, 121 multipliers of 156 (10 more), 26,804 LUT4 (about 700 more), 34,825 registers.
 
