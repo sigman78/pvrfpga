@@ -44,4 +44,5 @@ moves over large triangles seen at an angle; premultiplied alpha (its BLD-16).
 With both: 16 of 16, 87.77 / 91.47 / 93.80 MHz (worst / middle / best; before this step 84.31 / 88.87 / 92.06), the default seed 6 91.37. 166 block RAMs (164), 111 multipliers (105), 26,106 LUT4 (25,488),
 33,441 registers (32,282). Slowest now: the fog's amount and the product of the second texture's weight, each a multiplier behind or before logic.
 
-**On the board.** Not yet.
+**On the board** (seed 6, 83.33 MHz): 70 of 70 scenes the model's image at every pixel, the 63 of before and 7 of the new ones, and no display line late in any of them. `halls`, medians of 15 frames,
+3 views each of 4 kinds: within 0.3% of frame format 8.

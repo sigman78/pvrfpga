@@ -67,8 +67,8 @@ decision is a cell behind it, and the one lookup that slipped through is stopped
 *Applies* where something is stopped early only because that is the obvious place. Ask: what is the *last* stage at which stopping it is still invisible?
 A proof is worth having here ("every lookup is answered three clocks later, unless a miss stops it").
 
-   The same with bookkeeping: what a decision changes in a table (a bit among 32 cleared, a count) can follow a clock later, out of the decision's register, if nobody
-   reads it in between. With the reset below it took the worst of 16 seeds from 79.9 to 87.8 MHz.
+The same with bookkeeping: what a decision changes in a table (a bit among 32 cleared, a count) can follow a clock later, out of the decision's register, if nobody
+reads it in between. With the reset below it took the worst of 16 seeds from 79.9 to 87.8 MHz.
 
 **18. A far user of the reset gets its own register.** One reset for the whole chip is a wire of 9 ns to the corners. Each unit far off (the memory controller, the host port) takes it a clock or two later.
 
