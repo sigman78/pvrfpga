@@ -26,7 +26,7 @@
 //   6 a vertex   attributes: [23:0] q, [47:24] s, [71:48] t (signed),
 //                [79:72] red, [87:80] green, [95:88] blue
 //   or 9         and [115:96] s2, [135:116] t2 (signed: the upper 20 of 24 bits), a second
-//                pair as s and t, [143:136] 255 (for an alpha; not used yet)
+//                pair as s and t, [143:136] the vertex alpha (255 in the short ones)
 //   3 a triangle [11:0] vertex and [15:12] four bits of the material, three
 //                times: the material's low four, its high four, nothing
 //   8 a material [0] texture [1] filtered [2] mipmapping enabled [3] trilinear [4] fog
@@ -45,13 +45,15 @@
 //                mirrored), [5:4] what a texel's word is (0 RGB565, 1 ARGB1555,
 //                2 ARGB4444); of a second material: [6] which pair of the vertices'
 //                coordinates, [8:7] times 1, 2, 4 or 8 (the product has to fit
-//                what s and t may be: fits() says no);
+//                what s and t may be: fits() says no); [9] with two textures, the vertex colour comes last;
 //                then 16 bits, signed: added to the depth of each vertex, the
 //                sum kept within 1 .. 65534;
 //                then, for its translucent triangles, [2:0] how they go over
 //                what is there (0 in its place, 1 added, 2 blended by the
 //                alpha, 3 multiplied, 4 multiplied twice, 5 added signed),
-//                [15:8] the alpha, which a texel's is multiplied by;
+//                [15:8] the alpha, which the vertices' and a texel's are multiplied by, [6] but not a texel's,
+//                [7] not the vertices'; for opaque ones too: [5:3] how the texture and the vertex colour
+//                are combined (0 modulate, 1 modulate 2x, 2 add, 3 add signed, 4 decal, 5 the texture alone);
 //                then, for the same, [7:0] the reference of the alpha test: a pixel
 //                whose alpha is below it is not drawn and writes no depth (0: no
 //                test). Not together with the depth function "always" and depth
@@ -64,7 +66,7 @@
 //                translucent one is passed over)
 //
 // The second material. Its texture goes over the first's, by its own function and alpha (format.hpp, "Two textures"). Of
-// it count the texture with its filter, MIP, wrap and format settings, `lod`, the function and the alpha, and nothing else; not its own second
+// it count the texture with its filter, MIP, wrap and format settings, `lod`, the function, the alpha and what is left out of it, and nothing else; not its own second
 // material either.
 //
 // Positions and attributes are two tables so that a pass can have one
@@ -129,7 +131,7 @@ inline constexpr int MAX_ENTRIES = 16384;      // over all the lists
 inline constexpr int CULL_NONE = 0, CULL_NEGATIVE = 1, CULL_POSITIVE = 2;
 inline constexpr uint16_t ENTRY_TRANSLUCENT = 0x8000;
 inline constexpr int POSITION_WORDS = 3, ATTRIBUTE_WORDS = 6, ATTRIBUTE_WORDS_LONG = 9, TRIANGLE_WORDS = 3, MATERIAL_WORDS = 8;
-inline constexpr int FRAME_FORMAT = 8;          // the renderer's register ID says which one it reads (5 was a prototype's)
+inline constexpr int FRAME_FORMAT = 9;          // the renderer's register ID says which one it reads (5 was a prototype's)
 
 struct IndexedVertex {
     int x = 0, y = 0;          // sixteenths of a pixel, 14 bits
@@ -139,6 +141,7 @@ struct IndexedVertex {
     int32_t s = 0, t = 0;      // 24 bits, signed
     int r = 255, g = 255, b = 255;
     int32_t s2 = 0, t2 = 0;    // 20 bits, signed: sixteenths of what s and t count
+    int a = 255;
     auto operator<=>(const IndexedVertex&) const = default;
 };
 
@@ -162,6 +165,8 @@ struct IndexedMaterial {
     int alpha_ref = 0;         // for the same
     int second = 0;            // the number of the second material; 0: none
     int pair = 0, scale = 0;   // of a second material: its coordinates
+    int combine = COMBINE_MODULATE;
+    bool color_last = false, no_tex_alpha = false, no_vtx_alpha = false;
     auto operator<=>(const IndexedMaterial&) const = default;
 };
 
@@ -172,7 +177,7 @@ struct IndexedFrame {
     std::array<uint32_t, TILES + 1> offset{};
     std::vector<uint16_t> entries;
 
-    bool long_vertices() const;              // a vertex has a second pair of coordinates
+    bool long_vertices() const;              // a vertex has a second pair of coordinates or an alpha
     bool fits() const;                       // within the format's limits
     size_t words() const;                    // in the memory
     std::vector<uint16_t> pack() const;      // fits() must hold

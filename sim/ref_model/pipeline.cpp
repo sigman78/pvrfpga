@@ -191,17 +191,19 @@ Rgba sample(const Record& r, uint32_t s, uint32_t t, uint32_t q, const World& wo
 Rgba shade_colour(const Record& r, const uint32_t value[Record::PLANES], int depth, bool translucent, const World& world,
                  std::vector<TexCache>* caches) {
     Rgb c = {Record::channel(value[0]), Record::channel(value[1]), Record::channel(value[2])};
-    int alpha = r.alpha();
+    const int vertices = Record::channel(value[8]);
+    int alpha = r.alpha_of(0, vertices, 255);
     Needed first, second;
+    Rgba t1{}, t2{};
     if (r.textured()) {
-        Rgba t = sample(r, value[3], value[4], value[5], world, caches ? &first : nullptr);
-        c = {(t.r * (c.r + 1)) >> 8, (t.g * (c.g + 1)) >> 8, (t.b * (c.b + 1)) >> 8};
-        alpha = (t.a * (alpha + 1)) >> 8;
+        t1 = sample(r, value[3], value[4], value[5], world, caches ? &first : nullptr);
+        alpha = r.alpha_of(0, vertices, t1.a);
     }
-    if (r.has_second()) {
-        Rgba t = sample(r.second(), value[6], value[7], value[5], world, caches ? &second : nullptr);
-        c = over(r.second_blend(), (t.a * (r.second_alpha() + 1)) >> 8, t, c);
-    }
+    if (r.has_second()) t2 = sample(r.second(), value[6], value[7], value[5], world, caches ? &second : nullptr);
+    auto second_over = [&](Rgb d) { return r.has_second() ? over(r.second_blend(), r.alpha_of(1, vertices, t2.a), t2, d) : d; };
+    if (!r.textured()) c = second_over(c);
+    else if (r.color_last()) c = combine(r.combine(), {second_over(t1), t1.a}, c);
+    else c = second_over(combine(r.combine(), t1, c));
     if (caches) {
         // A lookup is of two levels: one of each texture, or, if either of them needs two, the first texture's and in a lookup
         // of its own the second's.

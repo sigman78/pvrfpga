@@ -96,9 +96,17 @@ module pvr_core #(
     logic [31:0] bus_wdata, bus_rdata;
     logic        rx_overflow;
 
+    // The host port's own reset, two clocks after the others' (behind the memory controller's, below, for the same reason: it
+    // stands in a corner, a long way from the reset's register). At the reset's end nothing is asked yet; at its beginning the bridge may
+    // hold an access a little longer, whose target is in reset.
+    /* verilator lint_off PROCASSINIT */
+    logic rst_mem = 1'b1, rst_host = 1'b1;
+    /* verilator lint_on PROCASSINIT */
+    always_ff @(posedge clk) rst_host <= rst_mem;
+
     host_uart #(.CLK_HZ(CLK_HZ), .BAUD(UART_BAUD), .FIFO_DEPTH(HOST_FIFO_DEPTH)) u_host (
         .clk        (clk),
-        .rst        (rst),
+        .rst        (rst_host),
         .rxd        (uart_rxd),
         .txd        (uart_txd),
         .bus_valid  (bus_valid),
@@ -137,7 +145,7 @@ module pvr_core #(
     logic [31:0] sys_rdata_q, mem_rdata_q, bist_rdata_q, fb_rdata_q, pvr_rdata_q;
 
     always_ff @(posedge clk) begin
-        bus_done     <= !rst && tgt_valid && tgt_ready;
+        bus_done     <= !rst_host && tgt_valid && tgt_ready;
         sel_q        <= {sel_pvr, sel_fb, sel_bist, sel_mem, sel_sys};
         sys_rdata_q  <= sys_rdata;
         mem_rdata_q  <= mem_rdata;
@@ -337,9 +345,6 @@ module pvr_core #(
     // for the memory to start. At its beginning the controller may take one more request, whose answer goes to
     // nobody: the arbiter has forgotten who asked. High from configuration on, as `rst` is: the controller's
     // first clock must be one of reset.
-    /* verilator lint_off PROCASSINIT */
-    logic rst_mem = 1'b1;
-    /* verilator lint_on PROCASSINIT */
     always_ff @(posedge clk) rst_mem <= rst;
 
     sdram_ctrl #(

@@ -6,7 +6,7 @@
 // What comes out is sim/ref_model/pipeline.cpp, Shade::tile ("way B"): one
 // pass over the tile's pixels in order, whatever triangle each belongs to.
 //
-// The records. A shading record is 30 words (sim/ref_model/format.hpp: eight
+// The records. A shading record is 33 words (sim/ref_model/format.hpp: nine
 // planes of start, per pixel across and per pixel down; the modes; the
 // textures), set up from the triangle's vertices by rtl/tile/tile_attr.sv. As
 // in the model the records of the last 16 triangles set up are kept, from
@@ -98,9 +98,9 @@ module tile_shade #(
     input  logic [43:0]          tri_q,
     output logic [11:0]          vtx_raddr,
     input  logic [31:0]          pos_q,
-    input  logic [135:0]         att_q,
+    input  logic [143:0]         att_q,
     output logic [7:0]           look_raddr,
-    input  logic [99:0]          look_q,
+    input  logic [105:0]         look_q,
 
     // To the pixel pipeline (what there is of these in shade_pipe.sv is said there).
     output logic                 px_valid,
@@ -108,7 +108,13 @@ module tile_shade #(
     output logic [9:0]           px_id,
     output logic                 px_over,       // translucent
     output logic [2:0]           px_blend,      //   how it goes over what is there: 0 for an opaque one
-    output logic [7:0]           px_alpha,      //   its material's; the texel's comes to it
+    output logic [7:0]           px_alpha,      //   its material's alpha; the vertices' and the texel's come to it
+    output logic [9:0]           px_vertex_alpha,
+    output logic                 px_no_vtx,
+    output logic                 px_no_tex,
+    output logic [2:0]           px_combine,
+    output logic                 px_color_last,
+    output logic                 px_textured,
     output logic [7:0]           px_alpha_ref,  //   for the test at the end (rtl/tile/tile_blend.sv): the reference,
     output logic [1:0]           px_func,       //   the depth function,
     output logic                 px_no_write,   //   no depth write,
@@ -143,13 +149,15 @@ module tile_shade #(
     output logic                 px_first,      // the pixel goes twice: this is the first time, with the first texture,
     output logic                 px_second,     //   and this the second
     output logic [2:0]           px_second_blend,   // how the second texture goes over the first
-    output logic [7:0]           px_second_alpha
+    output logic [7:0]           px_second_alpha,
+    output logic                 px_second_no_vtx,
+    output logic                 px_second_no_tex
 );
-    localparam int unsigned RW     = 32 * 30;       // a record: 30 fields of 32 bits
-    localparam int unsigned PLANES = 8;
-    // Where a plane is in the record: red, green, blue, S, T, Q; behind the modes the second S and T.
+    localparam int unsigned RW     = 32 * 33;       // a record: 33 fields of 32 bits
+    localparam int unsigned PLANES = 9;
+    // Where a plane is in the record: red, green, blue, S, T, Q; behind the modes the second S and T; behind those of the second the alpha.
     function automatic int unsigned plane_at(input int unsigned i);
-        return 32 * (i < 6 ? 3 * i : 21 + 3 * (i - 6));
+        return 32 * (i < 6 ? 3 * i : i < 8 ? 21 + 3 * (i - 6) : 30);
     endfunction
     localparam int unsigned KEPT   = 16;            // keys
     localparam int unsigned PLACES = 32;            // records
@@ -287,8 +295,8 @@ module tile_shade #(
     wire            x_again = y_new && x_same;
     wire            x_new   = x_valid && !x_none && !x_again && (x_match & ~gone) == '0;
 
-    // Pixels that were the first of their triangle, from X up to R, and whether A may send: with those that
-    // can still come out of A, B, C and T there are then never more than 16.
+    // Pixels that were the first of their triangle, from Y's queue up to R, and whether A may send: with the one in Y and
+    // those that can still come out of A, B, C, T and X there are then never more than 16.
     logic [4:0] span;
     logic       span_ok;
 
@@ -346,6 +354,9 @@ module tile_shade #(
         logic [3:0]      tex_nub, tex_nvb;
         logic [2:0]      second_blend;
         logic [7:0]      second_alpha;
+        logic [9:0]      vertex_alpha;
+        logic            no_vtx, no_tex, color_last, second_no_vtx, second_no_tex;
+        logic [2:0]      combine;
     } pixel_t;
 
     // What a texture's MIP level at a pixel is.
@@ -427,6 +438,9 @@ module tile_shade #(
     typedef struct packed {
         logic [9:0]        id;
         logic              over, won, no_write, fog, dither, pair, first, second, texture, filter, two, filterb;
+        logic              no_vtx, no_tex, color_last, textured, second_no_vtx, second_no_tex;
+        logic [2:0]        combine;
+        logic [9:0]        vertex_alpha;
         logic [2:0]        blend, second_blend;
         logic [7:0]        alpha, alpha_ref, second_alpha;
         logic [1:0]        func, tex_format, tex_formatb;
@@ -453,6 +467,14 @@ module tile_shade #(
         o.dither        = px.dither;
         o.second_blend  = px.second_blend;
         o.second_alpha  = px.second_alpha;
+        o.vertex_alpha  = px.vertex_alpha;
+        o.no_vtx        = px.no_vtx;
+        o.no_tex        = px.no_tex;
+        o.color_last    = px.color_last;
+        o.combine       = px.combine;
+        o.textured      = px.texture;
+        o.second_no_vtx = px.second_no_vtx;
+        o.second_no_tex = px.second_no_tex;
         o.pair          = o_pair;
         o.first         = q_twice && !again;
         o.second        = again;
@@ -483,7 +505,8 @@ module tile_shade #(
         .in_valid (q_valid),
         .in_ready (o_ready),
         .out_data ({px_id, px_over, px_won, px_no_write, px_fog, px_dither, px_pair, px_first, px_second, px_texture, px_filter,
-                    px_two, px_filterb, px_blend, px_second_blend, px_alpha, px_alpha_ref, px_second_alpha, px_func, px_tex_format,
+                    px_two, px_filterb, px_no_vtx, px_no_tex, px_color_last, px_textured, px_second_no_vtx, px_second_no_tex, px_combine, px_vertex_alpha,
+                    px_blend, px_second_blend, px_alpha, px_alpha_ref, px_second_alpha, px_func, px_tex_format,
                     px_tex_formatb, px_depth, px_rgb, px_q, px_s, px_t, px_sb, px_tb, px_level, px_wrap, px_tex_nu, px_tex_nv,
                     px_frac, px_levelb, px_wrapb, px_tex_nub, px_tex_nvb, px_tex_base, px_tex_baseb}),
         .out_valid(px_valid),
@@ -549,11 +572,12 @@ module tile_shade #(
             there[fill[3:0]] <= 1'b1;
             upper[fill[3:0]] <= fill[4];
             want[fill]       <= x_tag;
-            ready[fill]      <= 1'b0;
             fill             <= fill + 5'd1;
             fetches          <= fetches + 32'd1;
         end
-        span    <= span + 5'(x_new) - 5'(r_valid && r_new);
+        // What X decided, a clock later and from registers: the pixel is in Y, and W does not see it before the next clock.
+        if (y_new) ready[y_place] <= 1'b0;
+        span    <= span + 5'(y_new) - 5'(r_valid && r_new);
         span_ok <= (span <= 5'd8);
         // W
         if (w_load) begin
@@ -665,6 +689,14 @@ module tile_shade #(
             p.tex_nvb      <= v_modes2[60 +: 4];
             p.second_blend <= v_modes2[64 +: 3];
             p.second_alpha <= v_modes2[64 + 3 +: 8];
+            // The alpha, and how colours and alphas are combined.
+            p.vertex_alpha  <= value[8][25:16];
+            p.no_tex        <= v_modes[70];
+            p.no_vtx        <= v_modes[71];
+            p.combine       <= v_modes2[64 + 12 +: 3];
+            p.color_last    <= v_modes2[64 + 15];
+            p.second_no_tex <= v_modes2[64 + 16];
+            p.second_no_vtx <= v_modes2[64 + 17];
         end
 
         l_valid <= {l_valid[2:0], p_valid};
@@ -730,7 +762,7 @@ module tile_shade #(
                 else $error("tile_shade: a translucent pixel before the tile's own are through");
             assert (ahead <= 7'(FRONT))
                 else $error("tile_shade: more pixels in front of W than the queue holds");
-            assert (span <= 5'd16)
+            assert (6'(span) + 6'(y_new) <= 6'd16)
                 else $error("tile_shade: more new triangles on the way than places to spare");
         end
     end

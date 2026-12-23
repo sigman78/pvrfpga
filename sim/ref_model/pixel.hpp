@@ -20,10 +20,10 @@
 //       mirrored: that is settled for each texel looked up, in its level.
 //       (The Voodoo-class project's repeats; it keeps 12 bits of u.)
 //   Filtered (bilinear): the four texels around, blended by 4 bits of fraction each way.
-//   colour = texel * (vertex colour + 1) >> 8; then fog by a table of 64
+//   colour = texel * (vertex colour + 1) >> 8, or another combine mode; then fog by a table of 64
 //       amounts over the depth; then, with dithering, onto the framebuffer's
 //       scale plus a number from a 4x4 pattern.
-//   alpha = texel's * (material's + 1) >> 8, for translucent triangles; it is
+//   alpha = texel's * (own + 1) >> 8 with own = material's * (vertices' + 1) >> 8, for translucent triangles; it is
 //       what they are blended by, and what an alpha test looks at.
 #pragma once
 #include <array>
@@ -53,6 +53,16 @@ uint16_t to565(Rgb c, int x, int y, bool dither);
 //   multiply twice   d (s + 1) >> 7, at most 255
 //   add signed       d + s - 128, within 0 .. 255
 Rgb over(int blend, int alpha, Rgb s, Rgb d);
+
+// A texture's colour `t` and the vertex colour `c`, a channel at a time, 8 bits each; the Voodoo-class project's colour
+// combine modes (its `lit`; golden/combine_vectors.txt), and the texture alone:
+//   modulate      t (c + 1) >> 8
+//   modulate 2x   t (c + 1) >> 7, at most 255
+//   add           t + c, at most 255
+//   add signed    t + c - 128, within 0 .. 255
+//   decal         c + ((t - c) w >> 8), rounded down, with w = a + (a >> 7) of the texture's alpha
+//   texture       t
+Rgb combine(int mode, Rgba t, Rgb c);
 
 using FogTable = std::array<uint8_t, 64>;
 int fog_weight(const FogTable& table, int depth);   // 0 .. 256

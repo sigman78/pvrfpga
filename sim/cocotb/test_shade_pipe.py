@@ -143,6 +143,11 @@ def give(dut, n, case):
     dut.in_wrap.value = case.get("wrap", 0)
     dut.in_fade.value = case.get("fade", 0)
     dut.in_alpha.value = case.get("alpha", 0)
+    dut.in_vertex_alpha.value = beyond(case.get("vertex", 255))
+    dut.in_no_vtx.value, dut.in_no_tex.value = case.get("leave", 0) >> 1, case.get("leave", 0) & 1
+    dut.in_over_no_vtx.value, dut.in_over_no_tex.value = case.get("over_leave", 0) >> 1, case.get("over_leave", 0) & 1
+    dut.in_combine.value, dut.in_color_last.value = case.get("combine", 0), case.get("last", 0)
+    dut.in_textured.value = case.get("textured", mode >> 4 & 1)
     dut.in_tex_format.value = case.get("format", 0)
 
 
@@ -435,7 +440,7 @@ async def two_textures(dut):
         at = len(plan)
         group += [one, dict(two, r=255, g=255, b=255, alpha=255)]
         plan += [("one", at), ("two", at)]
-        ways = [[dict(one, visit=1), dict(two, visit=2, **blend)]] + ([] if levels else [[dict(one, pair=two, **blend)]])
+        ways = [[dict(one, visit=1), dict(two, visit=2, textured=one["mode"] >> 4 & 1, **blend)]] + ([] if levels else [[dict(one, pair=two, **blend)]])
         rng.shuffle(ways)
         for way in ways:
             group += way
@@ -458,6 +463,82 @@ async def two_textures(dut):
         cocotb.log.error(f"{line}")
     assert not wrong, f"{len(wrong)} pixels differ"
     assert len(seen) == 12
+
+
+@cocotb.test()
+async def colour_and_alpha_combined(dut):
+    """The vertices' colour and alpha with one texture and with two, by the specification's formulas (docs/gpu-spec.md, MAT-6 to
+    MAT-8, OUT-18): each colour combine mode, each function for the second texture, either order, each alpha left out or not, in one visit
+    and in two. The textures' own colours are what the pipeline gives for them alone."""
+    await start(dut, 10, 0.1)
+    rng = random.Random(14)
+    group, plan = [], []
+
+    def texture(q):
+        nu, nv = rng.randint(0, 8), rng.randint(0, 8)
+        return dict(mode=1 << 4 | rng.randrange(2) << 5 | 1 << 7, nu=nu, nv=nv, levels=1, base=0, address=64 * rng.randrange(400), q=q,
+                    s=int(rng.uniform(-1.5, 2.5) * (1 << nu) * q / 4096) & 0xFFFFFFFF, t=int(rng.uniform(-1.5, 2.5) * (1 << nv) * q / 4096) & 0xFFFFFFFF,
+                    level=(rng.randint(0, max(nu, nv)), 0), wrap=rng.randrange(3) | rng.randrange(3) << 2, format=rng.choice([0, 1, 2, 2]))
+
+    def some():
+        return rng.choice([0, 127, 128, 255, rng.randrange(256), rng.randrange(256)])
+
+    white = dict(r=255, g=255, b=255, alpha=255)
+    for n in range(4000):
+        q = rng.choice([1 << 28, 1 << 31])
+        one, two = (dict(texture(q), x=0, y=0, depth=0) for _ in range(2))
+        textured = int(rng.random() < 0.9)
+        own = dict(r=some(), g=some(), b=some(), alpha=some(), vertex=some(), leave=rng.randrange(4), combine=n % 6, last=n // 6 % 2, textured=textured,
+                   over=rng.randrange(6), over_alpha=some(), over_leave=rng.randrange(4))
+        first = dict(one, **own)
+        first["mode"] = first["mode"] if textured else 0
+        at = len(plan)
+        group += [dict(one, **white), dict(two, **white)]
+        plan += [None, None]
+        ways = [("one", [first]), ("both", [dict(first, pair=two)]), ("twice", [dict(first, visit=1), dict(two, **own, visit=2)])]
+        rng.shuffle(ways)
+        for kind, visits in ways:
+            group += visits
+            plan.append((kind, at, own))
+    before = []
+    got = await run_group(dut, 0, group, rng, 0.05, before=before)
+    assert [n for n, _ in got] == [n & 0xFFF for n, case in enumerate(group) if case.get("visit") != 1]
+    colours = [[rgb >> 16, rgb >> 8 & 255, rgb & 255, alpha] for rgb, alpha in before]
+
+    def combined(mode, t, a, c):
+        weight = a + (a >> 7)
+        way = [lambda t, c: t * (c + 1) >> 8, lambda t, c: t * (c + 1) >> 7, lambda t, c: t + c, lambda t, c: t + c - 128,
+               lambda t, c: c + ((t - c) * weight >> 8), lambda t, c: t][mode]
+        return [max(0, min(255, way(x, y))) for x, y in zip(t, c)]
+
+    wrong, seen = [], set()
+    for n, line in enumerate(plan):
+        if line is None:
+            continue
+        kind, at, own = line
+        t1, t2, c = colours[at], colours[at + 1], [own["r"], own["g"], own["b"]]
+
+        def alpha(material, leave, texel):
+            a = material if leave & 2 else material * (own["vertex"] + 1) >> 8
+            return a if leave & 1 else texel * (a + 1) >> 8
+
+        def second(d):
+            return d if kind == "one" else over(own["over"], alpha(own["over_alpha"], own["over_leave"], t2[3]), t2[:3], d)
+
+        if not own["textured"]:
+            want = second(c)
+        elif own["last"] and kind != "one":
+            want = combined(own["combine"], second(t1[:3]), t1[3], c)
+        else:
+            want = second(combined(own["combine"], t1[:3], t1[3], c))
+        want.append(alpha(own["alpha"], own["leave"], t1[3] if own["textured"] else 255))
+        seen.add((kind, own["combine"], own["last"], own["leave"], own["over_leave"]))
+        if colours[n] != want:
+            wrong.append((n, kind, own, t1, t2, colours[n], want))
+    for line in wrong[:5]:
+        cocotb.log.error(f"{line}")
+    assert not wrong, f"{len(wrong)} pixels differ"
+    assert len(seen) == 3 * 6 * 2 * 4 * 4, len(seen)
 
 
 def wraps_word(wrap):

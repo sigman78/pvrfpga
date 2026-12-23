@@ -113,7 +113,7 @@ module tile_render #(
     output logic [15:0]   fl_req_wdata
 );
     localparam int unsigned BLOCK = 6;
-    localparam logic [15:0] FRAME_FORMAT = 16'd8;
+    localparam logic [15:0] FRAME_FORMAT = 16'd9;
 
     // ---- registers ------------------------------------------------------------------
     logic [12:0]   triangles;
@@ -242,10 +242,10 @@ module tile_render #(
     logic [11:0]        tri_raddr, pos_raddr;
     logic [43:0]        tri_q;
     logic [43:0]        pos_q;
-    logic [135:0]       att_q;
+    logic [143:0]       att_q;
     logic [7:0]         mat_raddr, look_raddr;
     logic [21:0]        mat_q;
-    logic [99:0]        look_q;
+    logic [105:0]        look_q;
     // Pass 2B's own copies of the triangles and of a vertex's place.
     logic [11:0]        sh_tri_raddr, sh_vtx_raddr;
     logic [43:0]        sh_tri_q;
@@ -345,6 +345,9 @@ module tile_render #(
     logic [AW-1:0]      px_tex_baseb;
     logic [2:0]         px_second_blend;
     logic [7:0]         px_second_alpha;
+    logic [9:0]         px_vertex_alpha;
+    logic [2:0]         px_combine;
+    logic               px_no_vtx, px_no_tex, px_color_last, px_textured, px_second_no_vtx, px_second_no_tex;
 
     tile_shade #(.AW(AW)) u_shade (
         .clk, .rst,
@@ -360,7 +363,8 @@ module tile_render #(
         .px_valid, .px_ready, .px_id, .px_over, .px_blend, .px_alpha, .px_alpha_ref, .px_func, .px_no_write, .px_won, .px_depth, .px_rgb, .px_s, .px_t, .px_q, .px_level, .px_frac,
         .px_texture, .px_filter, .px_fog, .px_dither, .px_tex_base, .px_tex_nu, .px_tex_nv,
         .px_wrap, .px_tex_format, .px_two, .px_sb, .px_tb, .px_levelb, .px_filterb, .px_tex_baseb, .px_tex_nub, .px_tex_nvb, .px_wrapb, .px_tex_formatb,
-        .px_pair, .px_first, .px_second, .px_second_blend, .px_second_alpha
+        .px_pair, .px_first, .px_second, .px_second_blend, .px_second_alpha,
+        .px_vertex_alpha, .px_no_vtx, .px_no_tex, .px_combine, .px_color_last, .px_textured, .px_second_no_vtx, .px_second_no_tex
     );
 
     // What the blender needs of a pixel goes through the pipeline as its number.
@@ -395,6 +399,12 @@ module tile_render #(
         .in_depth     (px_depth),
         .in_rgb       (px_rgb),
         .in_alpha     (px_alpha),
+        .in_vertex_alpha(px_vertex_alpha),
+        .in_no_vtx    (px_no_vtx),
+        .in_no_tex    (px_no_tex),
+        .in_combine   (px_combine),
+        .in_color_last(px_color_last),
+        .in_textured  (px_textured),
         .in_s         (px_s),
         .in_t         (px_t),
         .in_q         (px_q),
@@ -425,6 +435,8 @@ module tile_render #(
         .in_second    (px_second),
         .in_over      (px_second_blend),
         .in_over_alpha(px_second_alpha),
+        .in_over_no_vtx(px_second_no_vtx),
+        .in_over_no_tex(px_second_no_tex),
         .out_valid, .out_id, .out_rgb, .out_alpha,
         /* verilator lint_off PINCONNECTEMPTY */
         .busy         (),                   // the blender counts its pixels too

@@ -19,6 +19,7 @@ struct FixedVertex {
     // distance from the eye. These change evenly across the screen.
     double uw = 0, vw = 0, iw = 1;
     double uw2 = 0, vw2 = 0;          // the second pair of coordinates
+    int a = 255;                      // vertex alpha, 0 .. 255
 };
 
 // What a triangle is drawn with.
@@ -37,11 +38,14 @@ struct Material {
     int depth_bias = 0;       // added to the depth of each vertex: below 0 is nearer (16 bits, signed)
     bool depth_write = true;  // without: what is given after it is tested as if it were not there
     int blend = BLEND_REPLACE;   // of a translucent triangle: how it goes over what is there (pixel.hpp, over())
-    int alpha = 255;          // of the same: 0 .. 255, with BLEND_ADD and BLEND_ALPHA; times the texel's, if it has one
+    int alpha = 255;          // of the same: 0 .. 255, with BLEND_ADD and BLEND_ALPHA; times the vertices' and the texel's
+    bool no_tex_alpha = false, no_vtx_alpha = false;   // but not times the texel's, not times the vertices'
+    int combine = COMBINE_MODULATE;   // how the texture and the vertex colour are combined (pixel.hpp, combine())
+    bool color_last = false;  // with two textures: these first, then the vertex colour (else the second texture comes last)
     int alpha_ref = 0;        // of the same, with any blend: a pixel whose alpha is below this is not drawn and writes no
                               // depth (0: every pixel is). Not with DEPTH_ALWAYS and depth write together
-    // A second texture over the first: this material's texture, filter, MIP and wrap settings, and `blend` and `alpha` for how it
-    // goes over it. `pair` and `scale` say by which coordinates.
+    // A second texture over the first: this material's texture, filter, MIP and wrap settings, and `blend`, `alpha` and what is
+    // left out of that for how it goes over it. `pair` and `scale` say by which coordinates.
     std::shared_ptr<const Material> second;
     int pair = 0;             // of a second one: 0 the vertices' first pair of coordinates, 1 their second
     int scale = 0;            //   times 2^scale: 0 .. 3
@@ -63,6 +67,7 @@ struct Vertex {
     double u = 0, v = 0;                // texels
     double w = 1;                       // distance from the eye, above 0
     double u2 = 0, v2 = 0;              // a second pair, for a second texture
+    double a = 255;                     // vertex alpha, 0 .. 255
 };
 
 // Clips the triangle to the screen, rounds, and appends the records of what is

@@ -57,7 +57,7 @@
 //
 // Pass 2A reads fields 0 to 10 (22 memory words).
 //
-// The shading record is 128 bytes, 32 fields. Red, green and blue are planes like
+// The shading record is 132 bytes, 33 fields. Red, green and blue are planes like
 // the depth,
 //     c(px, py) = c0 + dcdx * px + dcdy * py   modulo 2^32, in 16.16
 // with 0 .. 255 at the vertices. The pixel's value is bits 25:16 read as a
@@ -93,20 +93,27 @@
 //          twice, 5 added signed), [3:2] the depth function
 //          (DEPTH_LESS ..) and [4] no depth write once more, for the test at the end, [15:8] the alpha,
 //          which the texel's is multiplied by, [23:16] the reference of the alpha test: a pixel
-//          whose alpha is below it is not there, neither its colour nor its depth (0: no test)
+//          whose alpha is below it is not there, neither its colour nor its depth (0: no test); [6] the texel's alpha is
+//          left out of the pixel's, [7] the vertices' is
 //   21-23  S of the second texture, if there is one (its Q is the first's)
 //   24-26  T of it
 //   27     as 18, [28:0], for the second texture ([20] and [21] are 0)
 //   28     as 19 for it
 //   29     [2:0] how its colour goes over the first's (the functions of field 20, all three bits here), [10:3] its
-//          material's alpha, which its texel's is multiplied by, [11] there is a second texture
-//   30, 31 0
+//          material's alpha, [11] there is a second texture;
+//          [14:12] the first texture's colour combine mode (COMBINE_MODULATE ..), [15] the vertex colour comes last;
+//          [16], [17] the second's texels' alpha, the vertices' alpha are left out of its weight
+//   30-32  the vertices' alpha, a plane like a colour's
 //
-// Pass 2B reads fields 0 to 29.
+// Pass 2B reads all of them.
 //
-// Two textures. The pixel's colour with the first texture (or without one) is what the second goes over, as a translucent
-// pixel goes over the tile's; then comes the fog. The second texture's colour is taken as it is: the vertices' colour has gone into the
-// first. The alpha a translucent triangle has is the first's.
+// The pixel's colour. The first texture's colour and the vertex colour are combined by the colour combine mode; the
+// second texture goes over that, as a translucent pixel goes over the tile's. Or, with the vertex colour last, the second texture goes over
+// the first and what they give is combined with the vertex colour. Without a first texture its place is the vertex colour's, in either order.
+// Then comes the fog.
+//
+// Alpha. The material's times the vertices', and that times the texel's, 255 standing for 1. The first texture's and material's is
+// the pixel's alpha, the second's the weight of the second texture. Either material can leave the texel's or the vertices' out.
 #pragma once
 #include <array>
 #include <cstdint>
@@ -133,14 +140,16 @@ inline constexpr int TEX_565 = 0, TEX_1555 = 1, TEX_4444 = 2;
 
 // How a translucent triangle's pixel goes over the colour that is there (pixel.hpp, over()).
 inline constexpr int BLEND_REPLACE = 0, BLEND_ADD = 1, BLEND_ALPHA = 2, BLEND_MULTIPLY = 3, BLEND_MULTIPLY2 = 4, BLEND_SIGNED = 5;
+// How a texture's colour and the vertex colour are combined (pixel.hpp, combine()).
+inline constexpr int COMBINE_MODULATE = 0, COMBINE_MODULATE2 = 1, COMBINE_ADD = 2, COMBINE_SIGNED = 3, COMBINE_DECAL = 4, COMBINE_TEXTURE = 5;
 
 inline constexpr int SUB = 16;                       // vertex units a pixel
 inline constexpr int COORD_MAX = 1024 * SUB - 1;     // largest vertex coordinate
 
 inline constexpr int GEOM_RECORD_FIELDS = 16;
 inline constexpr int HSR_FIELDS = 11;                // what Pass 2A reads
-inline constexpr int SHADE_RECORD_FIELDS = 32;
-inline constexpr int SHADE_FIELDS = 30;              // what Pass 2B reads
+inline constexpr int SHADE_RECORD_FIELDS = 33;
+inline constexpr int SHADE_FIELDS = 33;              // what Pass 2B reads
 
 struct Record {
     std::array<uint32_t, GEOM_RECORD_FIELDS> geom{};    // the geometry record
@@ -186,11 +195,22 @@ struct Record {
         return c < 0 ? 0 : c > 255 ? 255 : c;
     }
 
-    static constexpr int PLANES = 8;   // of the shading record: red, green, blue, S, T, Q, and the second texture's S and T
-    static constexpr int plane_at(int i) { return i < 6 ? 3 * i : 21 + 3 * (i - 6); }   // the field of plane i's start
+    static constexpr int PLANES = 9;   // of the shading record: red, green, blue, S, T, Q, the second texture's S and T, alpha
+    static constexpr int plane_at(int i) { return i < 6 ? 3 * i : i < 8 ? 21 + 3 * (i - 6) : 30; }   // the field of plane i's start
     bool has_second() const { return shade[29] >> 11 & 1; }
     int second_blend() const { return int(shade[29] & 7); }
     int second_alpha() const { return int(shade[29] >> 3 & 255); }
+    int combine() const { return int(shade[29] >> 12 & 7); }
+    bool color_last() const { return shade[29] >> 15 & 1; }
+    // A material's alpha (0 the first's, 1 the second's) with the vertices' and the texel's, as far as they count.
+    int alpha_of(int which, int vertices, int texels) const {
+        uint32_t out = which ? shade[29] >> 16 : shade[20] >> 6;
+        int own = which ? second_alpha() : alpha();
+        if (!(out & 2)) own = (own * (vertices + 1)) >> 8;
+        return (((out & 1) ? 255 : texels) * (own + 1)) >> 8;
+    }
+    static uint32_t combine_bits(int mode, bool last) { return uint32_t(mode) << 12 | uint32_t(last) << 15; }
+    static uint32_t alpha_bits(bool no_tex, bool no_vtx) { return uint32_t(no_tex) | uint32_t(no_vtx) << 1; }
     // The second texture as the first of a record.
     Record second() const {
         Record r;

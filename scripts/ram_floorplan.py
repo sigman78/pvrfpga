@@ -68,7 +68,7 @@ CACHE_TAGS = r"u_cache\.g_quarter\[(\d+)\]\.g_way\[(\d+)\]\.u_tags\.mem\.0\.0$"
 KEEP = [("attr", r"u_shade\.u_attr\.", (0, 0, 60, 36)),
         ("setup", r"u_hsr\.u_setup\.", (44, 0, 112, 36)),
         ("span", r"u_shade\.s_[xy][lh]\[", (0, 0, 72, 60)),
-        ("texel", r"u_pipe\.(?:c_34|share_36|u_over)", (36, 24, 84, 60))]
+        ("texel", r"u_pipe\.(?:share_36|u_over|u_wait_out|u_wait_weight)", (36, 24, 84, 60))]
 
 rows = {}
 for bel in ctx.getBels():

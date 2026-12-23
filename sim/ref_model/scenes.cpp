@@ -534,6 +534,164 @@ std::vector<Record> scene_pairs(unsigned seed, World& world) {
     return pb;
 }
 
+// Vertex colour and vertex alpha with one texture and with two, in every combination: 96 squares, a material each. With an odd
+// seed some have the vertex colour last; from seed 5 on there is fog, and small translucent triangles over them.
+std::vector<Record> scene_combines(unsigned seed, World& world) {
+    Rng rng(seed);
+    world.fog_colour = rgb565(120, 150, 190);
+    for (int i = 0; i < 64; i++) world.fog[size_t(i)] = uint8_t(std::min(255, i * 5));
+    const Texture brick = add_texture(world, 6, 6, true, brick_texel), flat = add_texture(world, 5, 5, false, floor_texel);
+    const Texture grain = add_texture(world, 5, 3, true, [](int u, int v) { return rgb565(90 + 7 * (u * 5 % 11), 120 + 9 * (v * 3 % 7), 100 + 5 * ((u ^ v) % 16)); });
+    const Texture hard = bush_texture(world, TEX_1555), soft = bush_texture(world, TEX_4444);
+    const Texture all[5] = {soft, brick, hard, grain, flat};
+    auto filters = [](Material& m, int how) {
+        m.texture = true, m.filter = how > 0, m.mip = m.trilinear = how == 2;
+    };
+    auto look = [&](int n) {
+        Material m;
+        filters(m, int(rng() % 3));
+        m.texture = n % 8 != 5 && n % 16 != 15, m.tex = all[n % 5];
+        m.combine = n % 6, m.color_last = seed % 2 && n / 6 % 2;
+        m.dither = rng() % 4 != 0;
+        if (n % 4 == 3) return m;
+        Material two;
+        filters(two, int(rng() % 3));
+        two.tex = all[rng() % 5], two.pair = int(rng() % 2);
+        two.blend = n % 3 ? BLEND_ALPHA : int(rng() % 6), two.alpha = rng() % 2 ? 255 : 60 + int(rng() % 190);
+        two.no_tex_alpha = n / 2 % 2, two.no_vtx_alpha = n / 4 % 2;
+        m.second = std::make_shared<Material>(two);
+        return m;
+    };
+    auto any = [&] { return rng() % 3 ? double(rng() % 256) : rng() % 2 ? 255.0 : 0.0; };
+    std::vector<Record> pb;
+    for (int n = 0; n < 96; n++) {
+        Material m = look(n);
+        m.fog = seed >= 5 && n % 3 == 0;
+        double x = 2 + 53 * (n % 12), y = 2 + 59.5 * (n / 12), w = 50, h = 56, far = 1 + 0.4 * (n % 7), side = 24 + 12 * (rng() % 4);
+        auto at = [&](double cx, double cy, double z, double away) {
+            Vertex v{x + cx * w, y + cy * h, z, any(), any(), any(), side * cx - 8, side * cy - 8, away};
+            v.u2 = 40 * cy - 4, v.v2 = 30 * cx + 10 * cy, v.a = any();
+            return v;
+        };
+        Vertex a = at(0, 0, 0.7, far), b = at(1, 0.1, 0.5, 1 + far / 2), c = at(0.95, 1, 0.3, 1), d = at(0, 0.9, 0.4, 1.2);
+        if (n % 2) submit(pb, a, b, c, false, m), submit(pb, a, c, d, false, m);
+        else submit(pb, a, c, b, false, m), submit(pb, a, d, c, false, m);        // the other winding
+    }
+    if (seed < 5) return pb;
+    std::vector<Material> looks;
+    for (int n = 0; n < 64; n++) {
+        Material m = look(n);
+        m.fog = rng() % 3 == 0, m.depth_write = rng() % 3 == 0;
+        m.blend = n % 3 ? BLEND_ALPHA : int(rng() % 6), m.alpha = 60 + int(rng() % 196), m.alpha_ref = n % 5 == 4 ? 90 : 0;
+        m.no_tex_alpha = rng() % 3 == 0, m.no_vtx_alpha = rng() % 4 == 0;
+        looks.push_back(m);
+    }
+    for (int n = 0; n < 500; n++) {
+        double x = uniform(rng, 0, SCREEN_W), y = uniform(rng, 200, SCREEN_H), big = uniform(rng, 2, 36), z = uniform(rng, 0.1, 0.6);
+        double s = uniform(rng, 0.2, 2), u = uniform(rng, -20, 20), v = uniform(rng, -20, 20);
+        Vertex p{x, y - big, z, any(), any(), any(), u, v, 1}, q{x + big, y + big, z + 0.05, any(), any(), any(), u + s * big, v + s * big, 1.5},
+               o{x - big, y + big, z, any(), any(), any(), u - s * big, v + s * big, 1};
+        p.u2 = v, p.v2 = u, q.u2 = v + big / 2, q.v2 = u, o.u2 = v, o.v2 = u + big / 3;
+        p.a = any(), q.a = any(), o.a = any();
+        const Material& m = looks[rng() % looks.size()];
+        if (n % 2) submit(pb, p, q, o, n % 6 != 0, m);
+        else submit(pb, p, o, q, n % 6 != 0, m);
+    }
+    return pb;
+}
+
+// What vertex alpha and the colour combine modes are for.
+std::vector<Record> scene_fades(unsigned seed, World& world) {
+    Rng rng(seed);
+    const Texture brick = add_texture(world, 6, 6, true, brick_texel);
+    const Texture grass = add_texture(world, 6, 6, true, [](int u, int v) { int n = (u * 37 ^ v * 91 ^ u * v) & 31; return rgb565(50 + n, 120 + 2 * n, 40 + n / 2); });
+    const Texture sand = add_texture(world, 6, 6, true, [](int u, int v) { int n = (u * 53 ^ v * 29 ^ (u + v) * 7) & 31; return rgb565(205 + n, 180 + n, 120 + n); });
+    const Texture glow = add_texture(world, 5, 5, false, [](int u, int v) {
+        int d = (2 * u - 31) * (2 * u - 31) + (2 * v - 31) * (2 * v - 31), c = std::max(0, 255 - d / 3);
+        return rgb565(c, c * 3 / 4, c / 3);
+    });
+    const Texture ring = add_texture(world, 6, 6, true, [](int u, int v) {      // a logo: a ring and a dot, soft at the edge
+        double r = std::hypot(u - 31.5, v - 31.5), in = std::max(8 - std::fabs(r - 22), 9 - r);
+        int a = std::clamp(int(in * 5), 0, 15);
+        return uint16_t(a << 12 | 15 << 8 | (r < 12 ? 13 : 4) << 4 | 2);
+    }, TEX_4444);
+    std::vector<Record> pb;
+    auto quad = [&](double x, double y, double w, double h, double z, const Material& m, bool translucent, double texels, auto corner) {
+        Vertex v[4];
+        for (int i = 0; i < 4; i++) {
+            double cx = i == 1 || i == 2, cy = i > 1;
+            v[i] = Vertex{x + cx * w, y + cy * h, z, 255, 255, 255, texels * cx, texels * cy * h / w, 1};
+            v[i].u2 = v[i].u, v[i].v2 = v[i].v;
+            corner(v[i], cx, cy);
+        }
+        submit(pb, v[0], v[1], v[2], translucent, m), submit(pb, v[0], v[2], v[3], translucent, m);
+    };
+    auto of = [](const Texture& t) { Material m; m.texture = true, m.tex = t; return m; };
+
+    // Above: the ground, grass and sand mixed by an alpha at the corners of 32 squares, and lit as a whole by the vertices' colour.
+    Material ground = of(grass), over = of(sand);
+    over.blend = BLEND_ALPHA, over.no_tex_alpha = true, over.pair = 1;
+    ground.second = std::make_shared<Material>(over), ground.color_last = true;
+    double mix[5][9], light[5][9];
+    for (int j = 0; j < 5; j++)
+        for (int i = 0; i < 9; i++) mix[j][i] = std::clamp(127 + 220 * std::sin(i * 0.9 + seed) * std::cos(j * 1.3), 0.0, 255.0), light[j][i] = 110 + 145 * std::fabs(std::sin(0.45 * i + 0.3 * j));
+    for (int j = 0; j < 4; j++)
+        for (int i = 0; i < 8; i++)
+            quad(40 * i, 40 * j, 40, 40, 0.9, ground, false, 64, [&](Vertex& v, double cx, double cy) {
+                int a = i + int(cx), b = j + int(cy);
+                v.a = mix[b][a], v.r = light[b][a], v.g = light[b][a] * 0.95, v.b = light[b][a] * 0.85;
+            });
+    // Beside it: the colour combine modes, bricks with a vertex colour from black to white; decal and texture alone with the logo.
+    for (int mode = 0; mode < 6; mode++) {
+        Material m = of(mode < 4 ? brick : ring);
+        m.combine = mode;
+        quad(324 + 158 * (mode % 2), 54 * (mode / 2), 154, 50, 0.9, m, false, 128, [&](Vertex& v, double cx, double) {
+            v.r = mode == 4 ? 40 : 255 * cx, v.g = mode == 4 ? 60 : 255 * cx, v.b = mode == 4 ? 200 : 255 * cx;
+        });
+    }
+    // Below: a wall, and over it smoke that goes to nothing at its rim, the same faded as a whole by the material, a glow that is added,
+    // a strip that fades out to the right, logos on paint that fade with it or not, and a cut-out by the vertices' alpha.
+    quad(0, 164, 640, 316, 0.95, of(brick), false, 420, [](Vertex& v, double, double cy) { v.r = v.g = v.b = 130 + 80 * cy; });
+    auto cloud = [&](double x, double y, double big, const Material& m, double grey) {
+        for (int puff = 0; puff < 6; puff++) {
+            double px = x + uniform(rng, -0.6, 0.6) * big, py = y + uniform(rng, -0.4, 0.4) * big, r = big * uniform(rng, 0.45, 0.8), z = uniform(rng, 0.3, 0.6);
+            for (int i = 0; i < 15; i++) {
+                auto rim = [&](int k) {
+                    double a = k * 2 * 3.14159265358979 / 15;
+                    Vertex v{px + r * std::cos(a), py + r * std::sin(a), z, grey, grey, grey};
+                    v.a = 0;
+                    return v;
+                };
+                Vertex mid{px, py, z, grey + 20, grey + 20, grey + 20};
+                mid.a = 170;
+                submit(pb, mid, rim(i), rim(i + 1), true, m);
+            }
+        }
+    };
+    Material smoke;
+    smoke.blend = BLEND_ALPHA, smoke.depth_write = false;
+    cloud(110, 250, 80, smoke, 200);
+    smoke.alpha = 110;
+    cloud(300, 250, 80, smoke, 200);
+    Material shine = of(glow);
+    shine.mip = shine.trilinear = false, shine.blend = BLEND_ADD, shine.depth_write = false;
+    quad(420, 180, 140, 140, 0.5, shine, true, 32, [](Vertex& v, double cx, double) { v.a = 255 - 200 * cx; });
+    Material strip = of(sand);
+    strip.blend = BLEND_ALPHA;
+    quad(20, 350, 280, 50, 0.4, strip, true, 256, [](Vertex& v, double cx, double) { v.a = 255 * (1 - cx); });
+    for (int n = 0; n < 4; n++) {
+        Material logo = of(ring);
+        logo.combine = COMBINE_DECAL, logo.blend = BLEND_ALPHA, logo.no_tex_alpha = n != 1, logo.no_vtx_alpha = n == 3;
+        quad(20 + 72 * n, 408, 66, 66, 0.4, logo, true, 64, [&](Vertex& v, double cx, double) {
+            v.r = n < 2 ? 40 : 190, v.g = 50, v.b = n < 2 ? 190 : 40, v.a = n > 1 ? 255 * (1 - cx) : 255;
+        });
+    }
+    Material cut = of(grass);
+    cut.alpha_ref = 128;
+    for (int n = 0; n < 3; n++) quad(330 + 100 * n, 350, 90, 120, 0.4, cut, true, 64, [&](Vertex& v, double cx, double cy) { v.a = 255 * (n == 0 ? cx : n == 1 ? cy : (cx + cy) / 2); });
+    return pb;
+}
+
 // Textures with holes, drawn with an alpha test (docs/alpha-test.md).
 std::vector<Record> scene_leaves(unsigned seed, World& world) {
     Rng rng(seed);
@@ -1238,6 +1396,8 @@ const std::vector<Scene>& scenes() {
         {"glass", "translucent triangles: replacing, added, blended by an alpha, multiplied", scene_glass},
         {"overlays", "light maps and detail textures as a second pass: multiplied, multiplied twice, added signed", scene_overlays},
         {"pairs", "two textures at each pixel, in every combination; from seed 5 on with small translucent triangles over them", scene_pairs},
+        {"combines", "vertex colour and alpha with one texture and two, in every combination; an odd seed: also the vertex colour last; from 5 on with translucent triangles", scene_combines},
+        {"fades", "what vertex alpha and the colour combine modes are for: smoke, mixed ground, logos on paint, cut-outs", scene_fades},
         {"sprites", "textures with alpha: 1555 and 4444, filtered, with every way to blend", scene_sprites},
         {"leaves", "textures with holes by the alpha test, in any order, with everything else among them", scene_leaves},
         {"forest", "leaves over leaves over a ground, for timing; the seed says how many and in which order", scene_forest},

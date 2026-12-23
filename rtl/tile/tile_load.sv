@@ -8,7 +8,7 @@
 //   3 a vertex   positions: [13:0] x, [27:14] y, [43:28] depth, [47:44] e
 //   6 a vertex   attributes: [23:0] q, [47:24] s, [71:48] t, [79:72] red,
 //                [87:80] green, [95:88] blue
-//   or 9         and [115:96], [135:116] a second pair of coordinates; without it that is 0
+//   or 9         and [115:96], [135:116] a second pair of coordinates, [143:136] alpha; without them 0 and 255
 //   3 a triangle [11:0] a vertex, [15:12] four bits of the material
 //   8 a material modes, the MIP word's bias, the texture (2), what is beyond
 //                its sides and how its texels are read, the depth bias, how a translucent triangle goes
@@ -45,7 +45,7 @@ module tile_load #(
     input  logic [11:0]          pos_raddr,
     output logic [43:0]          pos_q,      // [13:0] x, [27:14] y, [43:28] depth
     input  logic [11:0]          att_raddr,
-    output logic [135:0]         att_q,      // the attributes' words, the first lowest
+    output logic [143:0]         att_q,      // the attributes' words, the first lowest
     // Pass 2B's own copies, so that it reads while Pass 2A does: a vertex's
     // place and exponent beside its attributes, and the triangles.
     output logic [31:0]          att_pos_q,  // [13:0] x, [27:14] y, [31:28] e
@@ -57,10 +57,12 @@ module tile_load #(
     output logic [21:0]          mat_q,      // [1:0] the depth function (rtl/tile/tile_hsr.sv), [2] no depth write,
                                              // [4:3] culling, [20:5] the depth bias, signed, [21] an alpha test
     input  logic [7:0]           look_raddr,
-    output logic [99:0]          look_q,     // a material's first four words, the first lowest, 6 bits of the fifth, and of
+    output logic [105:0]         look_q,     // a material's first four words, the first lowest, 6 bits of the fifth, and of
                                              // the seventh [88] and [71:70] the blend function, [79:72] the alpha,
                                              // [87:80] the alpha test's reference; [96:89] the second material; as one: [97] the
-                                             // vertices' second pair of coordinates, [99:98] the logarithm of a factor
+                                             // vertices' second pair of coordinates, [99:98] the logarithm of a factor;
+                                             // [102:100] the colour combine mode, [103] the texel's alpha is left out, [104] the
+                                             // vertices', [105] the vertices' colour comes last
     input  logic [8:0]           off_raddr,  // 0 .. 300
     output logic [15:0]          off_q,
     input  logic [LIST_AW-1:0]   list_raddr,
@@ -134,11 +136,11 @@ module tile_load #(
 
     logic [43:0] pos_m;
     logic [95:0] att_m;
-    logic [39:0] att2_m;
+    logic [47:0] att2_m;
     logic [43:0] tri_m, tri2_m;
     logic [31:0] att_pos_m;
     logic [21:0] mat_m;
-    logic [99:0] look_m;
+    logic [105:0] look_m;
     logic [12:0] list_m;
 
     ram_sync #(.WIDTH(44), .DEPTH(4096)) u_pos (
@@ -149,9 +151,9 @@ module tile_load #(
         .clk, .wr_en(att_we), .wr_addr(item[11:0]), .wr_data({rsp_rdata, w4, w3, w2, w1, w0}),
         .rd_en(1'b1), .rd_addr(att_raddr), .rd_data(att_m)
     );
-    // The second pair by itself: it is written when the vertex's last word is there, or as 0 if there is none.
-    ram_sync #(.WIDTH(40), .DEPTH(4096)) u_att2 (
-        .clk, .wr_en(att2_we), .wr_addr(item[11:0]), .wr_data(longer ? {rsp_rdata[7:0], w7, w6} : 40'd0),
+    // The second pair and the alpha by themselves: written when the vertex's last word is there, or as 0 and 255 if there are none.
+    ram_sync #(.WIDTH(48), .DEPTH(4096)) u_att2 (
+        .clk, .wr_en(att2_we), .wr_addr(item[11:0]), .wr_data(longer ? {rsp_rdata, w7, w6} : {8'd255, 40'd0}),
         .rd_en(1'b1), .rd_addr(att_raddr), .rd_data(att2_m)
     );
     ram_sync #(.WIDTH(44), .DEPTH(4096)) u_tri (
@@ -172,8 +174,8 @@ module tile_load #(
         .clk, .wr_en(mat_we), .wr_addr(item[7:0]), .wr_data({|rsp_rdata[7:0], w5, w0[11:10], w0[7], w0[12], w0[6]}),
         .rd_en(1'b1), .rd_addr(mat_raddr), .rd_data(mat_m)
     );
-    ram_sync #(.WIDTH(100), .DEPTH(256)) u_look (
-        .clk, .wr_en(look_we), .wr_addr(item[7:0]), .wr_data({w4[8:6], rsp_rdata[15:8], w6[2], rsp_rdata[7:0], w6[15:8], w6[1:0], w4[5:0], w3, w2, w1, w0}),
+    ram_sync #(.WIDTH(106), .DEPTH(256)) u_look (
+        .clk, .wr_en(look_we), .wr_addr(item[7:0]), .wr_data({w4[9], w6[7:3], w4[8:6], rsp_rdata[15:8], w6[2], rsp_rdata[7:0], w6[15:8], w6[1:0], w4[5:0], w3, w2, w1, w0}),
         .rd_en(1'b1), .rd_addr(look_raddr), .rd_data(look_m)
     );
     ram_sync #(.WIDTH(16), .DEPTH(512)) u_off (

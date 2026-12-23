@@ -99,6 +99,7 @@ std::optional<Record> setup(FixedVertex c0, FixedVertex c1, FixedVertex c2, bool
     plane(c[0].r, c[1].r, c[2].r, &r.shade[0]);
     plane(c[0].g, c[1].g, c[2].g, &r.shade[3]);
     plane(c[0].b, c[1].b, c[2].b, &r.shade[6]);
+    plane(c[0].a, c[1].a, c[2].a, &r.shade[30]);
 
     uint32_t mode = uint32_t(material.fog) << 20 | uint32_t(material.dither) << 21;
     if (material.texture || material.second) {
@@ -149,11 +150,13 @@ std::optional<Record> setup(FixedVertex c0, FixedVertex c1, FixedVertex c2, bool
             std::array<double, 3> uw, vw;
             for (size_t i = 0; i < 3; i++) uw[i] = (two.pair ? c[i].uw2 : c[i].uw) * (1 << two.scale), vw[i] = (two.pair ? c[i].vw2 : c[i].vw) * (1 << two.scale);
             texture(two, uw, vw, &r.shade[21], r.shade[27], r.shade[28]);
-            r.shade[29] = uint32_t(two.blend) | uint32_t(two.alpha) << 3 | 1u << 11;
+            r.shade[29] = uint32_t(two.blend) | uint32_t(two.alpha) << 3 | 1u << 11 | Record::alpha_bits(two.no_tex_alpha, two.no_vtx_alpha) << 16;
         }
     }
+    r.shade[29] |= Record::combine_bits(material.combine, material.color_last);
     r.shade[18] = mode;
     if (translucent) r.shade[20] = Record::blend_bits(material.blend) | uint32_t(material.alpha) << 8 | uint32_t(material.alpha_ref) << 16 |
+                                 Record::alpha_bits(material.no_tex_alpha, material.no_vtx_alpha) << 6 |
                                  Record::end_bits(material.depth_func, !material.depth_write);
     return r;
 }
@@ -233,14 +236,14 @@ int submit(std::vector<Record>& out, Vertex p0, Vertex p1, Vertex p2, bool trans
         return [x](Vertex a, Vertex b) {
             double t = (x - a.x) / (b.x - a.x);
             return Vertex{x, a.y + t * (b.y - a.y), a.z + t * (b.z - a.z), a.r + t * (b.r - a.r), a.g + t * (b.g - a.g), a.b + t * (b.b - a.b),
-                         a.u + t * (b.u - a.u), a.v + t * (b.v - a.v), a.w + t * (b.w - a.w), a.u2 + t * (b.u2 - a.u2), a.v2 + t * (b.v2 - a.v2)};
+                         a.u + t * (b.u - a.u), a.v + t * (b.v - a.v), a.w + t * (b.w - a.w), a.u2 + t * (b.u2 - a.u2), a.v2 + t * (b.v2 - a.v2), a.a + t * (b.a - a.a)};
         };
     };
     auto at_y = [](double y) {
         return [y](Vertex a, Vertex b) {
             double t = (y - a.y) / (b.y - a.y);
             return Vertex{a.x + t * (b.x - a.x), y, a.z + t * (b.z - a.z), a.r + t * (b.r - a.r), a.g + t * (b.g - a.g), a.b + t * (b.b - a.b),
-                         a.u + t * (b.u - a.u), a.v + t * (b.v - a.v), a.w + t * (b.w - a.w), a.u2 + t * (b.u2 - a.u2), a.v2 + t * (b.v2 - a.v2)};
+                         a.u + t * (b.u - a.u), a.v + t * (b.v - a.v), a.w + t * (b.w - a.w), a.u2 + t * (b.u2 - a.u2), a.v2 + t * (b.v2 - a.v2), a.a + t * (b.a - a.a)};
         };
     };
     clip([](Vertex p) { return p.x >= 0; }, at_x(0));
@@ -255,7 +258,7 @@ int submit(std::vector<Record>& out, Vertex p0, Vertex p1, Vertex p2, bool trans
                       std::clamp(int(std::lround(p.y * SUB)), 0, COORD_MAX),
                       std::clamp(int(std::lround(1 + p.z * 65533.0)), 1, 65534),
                       std::clamp(int(std::lround(p.r)), 0, 255), std::clamp(int(std::lround(p.g)), 0, 255),
-                      std::clamp(int(std::lround(p.b)), 0, 255), p.u, p.v, p.w, p.u2, p.v2};
+                      std::clamp(int(std::lround(p.b)), 0, 255), p.u, p.v, p.w, p.u2, p.v2, std::clamp(int(std::lround(p.a)), 0, 255)};
     };
     int made = 0;
     for (size_t i = 1; i + 1 < poly.size(); i++) {

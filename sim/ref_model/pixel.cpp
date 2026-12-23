@@ -45,6 +45,17 @@ Rgb over(int blend, int alpha, Rgb s, Rgb d) {
     return {channel(s.r, d.r), channel(s.g, d.g), channel(s.b, d.b)};
 }
 
+Rgb combine(int mode, Rgba t, Rgb c) {
+    switch (mode) {
+        case COMBINE_MODULATE: return over(BLEND_MULTIPLY, 255, c, t);
+        case COMBINE_MODULATE2: return over(BLEND_MULTIPLY2, 255, c, t);
+        case COMBINE_ADD: return over(BLEND_ADD, 255, c, t);
+        case COMBINE_SIGNED: return over(BLEND_SIGNED, 255, c, t);
+        case COMBINE_DECAL: return over(BLEND_ALPHA, t.a, t, c);
+        default: return t;
+    }
+}
+
 int fog_weight(const FogTable& table, int depth) {
     int i = depth >> 10;
     int here = table[i], after = table[std::min(i + 1, 63)];

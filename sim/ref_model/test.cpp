@@ -277,7 +277,7 @@ void test_pixel(const std::string& golden) {
             whole.fog = fog_table(int(v[5]));
             whole.fog_colour = uint16_t(v[6]);
             uint32_t value[Record::PLANES] = {uint32_t(v[10]) << 16 | 0x1234, uint32_t(v[11]) << 16 | 0xFEDC, uint32_t(v[12]) << 16,
-                                              uint32_t(v[13]), uint32_t(v[14]), uint32_t(v[15])};
+                                              uint32_t(v[13]), uint32_t(v[14]), uint32_t(v[15]), 0, 0, 255u << 16};
             int w = shade_pixel(r, value, int(v[9]), int(v[7]), int(v[8]), whole);
             CHECK(w == v[16], "%s: %d", text, w);
         } else {
@@ -286,6 +286,50 @@ void test_pixel(const std::string& golden) {
     }
     CHECK(lines > 10000, "only %ld lines in %s", lines, golden.c_str());
     std::printf("pixel: %ld cases as the Voodoo-class model has them\n", lines);
+}
+
+// Two textures, the vertices' colour and the alphas against what the Voodoo-class project's model gives
+// (golden/combine_vectors.txt; scripts/combine_vectors.py): its order is ours with the vertex colour last.
+void test_combine() {
+    std::ifstream in("sim/ref_model/golden/combine_vectors.txt");
+    CHECK(in.good(), "cannot read the combine vectors");
+    World world;
+    world.mem.resize(192);
+    char kind;
+    int two, mode, first, second, r, g, b, vertex, constant, leave, red, green, blue, alpha;
+    long lines = 0, off = 0, same_order = 0;
+    while (in >> kind >> two >> mode >> first >> second >> r >> g >> b >> vertex >> constant >> leave >> red >> green >> blue >> alpha) {
+        lines++;
+        world.mem[64] = uint16_t(first), world.mem[128] = uint16_t(second);      // textures of one texel
+        const uint32_t look = 1u << 16 | uint32_t(TEX_4444) << 27;
+        Record rec{};
+        rec.shade[18] = look, rec.shade[19] = 64;
+        rec.shade[20] = uint32_t(BLEND_ALPHA) | uint32_t(leave) << 6 | uint32_t(constant) << 8;
+        rec.shade[29] = Record::combine_bits(mode, true);
+        if (two >= 0) {
+            const int how[6] = {BLEND_MULTIPLY, BLEND_MULTIPLY2, BLEND_ADD, BLEND_SIGNED, BLEND_ALPHA, BLEND_ALPHA};
+            rec.shade[27] = look, rec.shade[28] = 128;
+            rec.shade[29] |= uint32_t(how[two]) | 255u << 3 | 1u << 11 | Record::alpha_bits(two == 2 || two == 4, two == 2 || two == 5) << 16;
+        }
+        uint32_t value[Record::PLANES] = {uint32_t(r) << 16, uint32_t(g) << 16, uint32_t(b) << 16, 0, 0, 1u << 31, 0, 0, uint32_t(vertex) << 16};
+        Rgba c = shade_colour(rec, value, 1000, true, world);
+        CHECK(c.r == red && c.g == green && c.b == blue, "two %d, mode %d, %04x %04x: %d %d %d, not %d %d %d", two, mode, first, second, c.r, c.g, c.b, red, green, blue);
+        // Three factors in another order: a step at most, and none if one of them is 255.
+        const int texel = first >> 12 & 15;
+        const bool plain = constant == 255 || vertex == 255 || texel == 15 || leave;
+        CHECK(std::abs(c.a - alpha) <= 1, "alpha %d, not %d", c.a, alpha);
+        if (texel == 15 || leave & 1) CHECK(c.a == alpha, "alpha %d, not %d: %s", c.a, alpha, plain ? "one factor less" : "");
+        off += c.a != alpha;
+        // Multiplied both ways the order hardly shows; without a second texture not at all.
+        rec.shade[29] &= ~Record::combine_bits(0, true);
+        if (two < 0) {
+            Rgba d = shade_colour(rec, value, 1000, true, world);
+            CHECK(d.r == c.r && d.g == c.g && d.b == c.b && d.a == c.a, "one texture, and the order shows");
+            same_order++;
+        }
+    }
+    CHECK(lines == 12000 && same_order > 1000, "only %ld lines", lines);
+    std::printf("combine: %ld pixels of two textures, vertex colour and alphas as the Voodoo-class model has them; %ld alphas a step off\n", lines, off);
 }
 
 // A pixel's texture coordinates, from the record, against the plain
@@ -816,7 +860,7 @@ void test_two_textures() {
         unsigned seed;
         long allowed;
     };
-    for (auto [name, seed, allowed] : {Case{"pairs", 1, 0}, Case{"pairs", 2, 0}, Case{"pairs", 3, 0}, Case{"pairs", 4, 0}, Case{"halls", 41, 200}, Case{"halls", 44, 200},
+    for (auto [name, seed, allowed] : {Case{"pairs", 1, 0}, Case{"pairs", 2, 0}, Case{"pairs", 3, 0}, Case{"pairs", 4, 0}, Case{"combines", 2, 0}, Case{"combines", 4, 0}, Case{"halls", 41, 200}, Case{"halls", 44, 200},
                                        Case{"halls", 63, 200}}) {
         World world;
         SourceLog log;
@@ -824,7 +868,7 @@ void test_two_textures() {
         auto pb = find_scene(name)->make(seed, world);
         log_sources(nullptr);
         IndexedFrame once = build_indexed(pb, log), twice = second_as_a_pass(once);
-        CHECK(once.fits() && once.long_vertices() && !twice.long_vertices(), "%s %u: the frame", name, seed);
+        CHECK(once.fits() && once.long_vertices() && (std::string(name) == "combines" || !twice.long_vertices()), "%s %u: the frame", name, seed);
         IndexedStats a, b;
         Frame one = render_indexed(once, world, &a), two = render_indexed(twice, world, &b);
         long differ = 0;
@@ -1026,7 +1070,7 @@ void test_texture_alpha() {
         r.shade[18] = uint32_t(rng() % 90) | 1u << 16 | uint32_t(rng() % 4 != 0) << 17 | uint32_t(rng() % 4 != 0) << 18 | uint32_t(rng() % 2) << 19 | 1u << 22 | uint32_t(TEX_4444) << 27;
         r.shade[19] = 64 | 5u << 24 | 5u << 28;
         r.shade[20] = uint32_t(BLEND_ALPHA) | uint32_t(own) << 8;
-        uint32_t value[Record::PLANES] = {uint32_t(own) << 16, uint32_t(rng() % 256) << 16, uint32_t(rng() % 256) << 16, uint32_t(rng()) >> 5, uint32_t(rng()) >> 5, 1u << 31};
+        uint32_t value[Record::PLANES] = {uint32_t(own) << 16, uint32_t(rng() % 256) << 16, uint32_t(rng() % 256) << 16, uint32_t(rng()) >> 5, uint32_t(rng()) >> 5, 1u << 31, 0, 0, 255u << 16};
         Rgba c = shade_colour(r, value, 1000, true, world);
         CHECK(c.a == c.r && c.a >= 0 && c.a <= 255, "alpha %d, red %d, material %08x, own %d", c.a, c.r, r.shade[18], own);
         seen.insert(c.a);
@@ -1284,6 +1328,7 @@ int run_tests(const std::string& golden) {
     test_modes();
     test_fixed_level();
     test_two_textures();
+    test_combine();
     test_glass();
     test_texture_alpha();
     test_alpha_test();
