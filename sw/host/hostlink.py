@@ -800,9 +800,9 @@ def cmd_play(link, args):
                 raise HostLinkError("a frame did not finish in 5 s")
         return link.read_many([PVR_CLOCKS, PVR_QUADS, PVR_PASSED])
 
-    # There and back, so that the last frame shown is next to the first.
+    # There and back, so that the last frame shown is next to the first; or forward only, for a scene that ends where it begins.
     order = list(range(len(movie.frames)))
-    order = (order + order[::-1]) * args.loops
+    order = (order if args.forward else order + order[::-1]) * args.loops
     link.write(FB_STATUS, 1)
     link.fb_show(PLAY_PAGES[0])
     back, wrong, clocks_sum, clocks_most = 1, 0, 0, 0
@@ -976,6 +976,7 @@ def main():
     p = sub.add_parser("play", help="frames of a moving scene (build/ref/pvr_ref frames), drawn from the board's memory")
     p.add_argument("file")
     p.add_argument("--loops", type=int, default=1, help="times through the frames, there and back")
+    p.add_argument("--forward", action="store_true", help="not back: for a scene that ends where it begins (stroll)")
     p.add_argument("--clock", type=float, default=500 / 6, help="the system clock in MHz")
     p.set_defaults(func=cmd_play)
 

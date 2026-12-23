@@ -266,6 +266,8 @@ build/ref/pvr_ref export town -o build/town.scene        # make ref builds pvr_r
 python sw/host/hostlink.py render build/town.scene       # draw it, read it back, compare every pixel
 build/ref/pvr_ref frames demo 0 600 -o build/demo600.pvrm
 python sw/host/hostlink.py play build/demo600.pvrm       # double buffered, from the board's memory
+build/ref/pvr_ref frames stroll 0 2292 -o build/stroll.pvrm        # a walk through the level of halls, 38 s, a closed loop
+python sw/host/hostlink.py play build/stroll.pvrm --forward        # not there and back; --loops 5 for five rounds
 ```
 
 `render` and `play` are the two submission paths written out in full, and the place to copy

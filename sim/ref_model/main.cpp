@@ -16,10 +16,13 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <fstream>
+#include <future>
 #include <numeric>
 #include <set>
 #include <string>
+#include <thread>
 
 #include "indexed.hpp"
 #include "pipeline.hpp"
@@ -306,6 +309,26 @@ int export_frames(const Scene& scene, unsigned first, unsigned count, const std:
     World world0;
     Frame first_image, last_image;
     size_t triangles = 0, words = 0;
+    // A frame's image takes most of the time: several are drawn at once, and written in their order.
+    struct Drawn {
+        Frame image;
+        Stats stats;
+    };
+    struct Waiting {
+        std::string body;
+        std::future<Drawn> drawn;
+    };
+    std::deque<Waiting> waiting;
+    const size_t at_once = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 16u);
+    unsigned written = 0;
+    auto write_one = [&] {
+        Drawn d = waiting.front().drawn.get();
+        if (written == 0) first_image = d.image;
+        if (written == count - 1) last_image = d.image;
+        u32(uint32_t(d.stats.hsr.quads)), u32(uint32_t(d.stats.shade.hw_fetches));
+        out << waiting.front().body;
+        waiting.pop_front(), written++;
+    };
     for (unsigned n = 0; n < count; n++) {
         World world;
         std::vector<Record> made;
@@ -330,15 +353,16 @@ int export_frames(const Scene& scene, unsigned first, unsigned count, const std:
         auto b16 = [&](uint32_t v) { body.put(char(v)).put(char(v >> 8)); };
         Lists lists;
         std::vector<Record> pb = put_frame(indexed.frame, lists, b32, b16);
-        Stats s;
-        Frame frame = render(pb, world, &s, &lists);
-        if (n == 0) first_image = frame;
-        if (n == count - 1) last_image = frame;
-        u32(uint32_t(s.hsr.quads)), u32(uint32_t(s.shade.hw_fetches));
-        out << body.str();
         triangles += pb.size();
         words += indexed.frame.words();
+        if (waiting.size() == at_once) write_one();
+        waiting.push_back({body.str(), std::async(std::launch::async, [&world0, pb = std::move(pb), lists = std::move(lists)] {
+                               Drawn d;
+                               d.image = render(pb, world0, &d.stats, &lists);
+                               return d;
+                           })});
     }
+    while (!waiting.empty()) write_one();
     for (uint16_t c : first_image) u16(c);
     for (uint16_t c : last_image) u16(c);
     std::printf("%s: %u frames from %u, %.1f triangles and %.0f words of frame a frame, %zu texture words, to %s\n", scene.name.c_str(),
