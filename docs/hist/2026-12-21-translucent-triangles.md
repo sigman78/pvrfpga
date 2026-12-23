@@ -9,7 +9,7 @@ with one alpha a material. In the model, in the RTL and run on the board.
 | | spec | how |
 |---|---|---|
 | translucent triangles | OUT-3, OUT-6 | after a tile's opaque ones, in the order of its list |
-| replace, add, blend by an alpha, multiply | OUT-4, OUT-5 | material word 6: [1:0] which, [15:8] the alpha |
+| replace, add, blend by an alpha, modulate | OUT-4, OUT-5 | material word 6: [1:0] which, [15:8] the alpha |
 | 8 bits a channel until the tile is written out | OUT-15 | dithered once, at the end |
 | fog on what is added or multiplied | OUT-17 | fades to black, or to white |
 | opaque entries first in a tile's list | FRM-9 | `ID` now reads format 2 |

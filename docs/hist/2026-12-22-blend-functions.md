@@ -7,7 +7,7 @@
 
 | Function | | For |
 |---|---|---|
-| 4, multiply twice | min(255, d (s + 1) >> 7) | light maps that also brighten |
+| 4, modulate 2x | min(255, d (s + 1) >> 7) | light maps that also brighten |
 | 5, add signed | d + s - 128, within 0..255 | detail that lightens and darkens |
 
 Blend word [2:0], for translucent triangles (OUT-19). With EQUAL they put a second texture on a surface as a second pass. The
@@ -17,7 +17,7 @@ frame is form 6: an older bitstream would draw them as "replace". (5 was the pro
 
 Both fit the sum that the blender has, base + (x * by >> 8), with its multipliers and in its six clocks:
 
-- Multiply twice: x is 2 d. The prototype shifted by 7 in place of 8 behind the multiplier, on a path with little to spare; here nothing is there.
+- Modulate 2x: x is 2 d. The prototype shifted by 7 in place of 8 behind the multiplier, on a path with little to spare; here nothing is there.
 - Add signed: x is s - 128, by is 256. It is the first function whose sum can be below 0, so the sum is now cut off there too.
 - In fog both fade to the grey 128. That is one bit more in what the fog's colour is chosen from.
 

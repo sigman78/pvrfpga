@@ -735,7 +735,7 @@ std::vector<Record> scene_leaves(unsigned seed, World& world) {
         }
         rectangle(pb, x, y, 100, 60, 0.5, 64, 32, true, leaf);
         if (k < 3) {
-            Material again = k == 2 ? look(soft, 0, BLEND_REPLACE, 250) : look(plain, 1, k ? BLEND_MULTIPLY : BLEND_REPLACE, 0);
+            Material again = k == 2 ? look(soft, 0, BLEND_REPLACE, 250) : look(plain, 1, k ? BLEND_MODULATE : BLEND_REPLACE, 0);
             again.depth_func = k == 1 ? DEPTH_LEQUAL : DEPTH_EQUAL;
             rectangle(pb, x, y, 100, 60, 0.5, 48, 48, true, again, 255, 200, 200);
         }
@@ -1315,7 +1315,7 @@ std::vector<Record> demo(unsigned tick_number, World& world, bool live) {
 
 // A second texture as a second pass (OUT-19): a wall of bricks in perspective, and over it, at the same depth, a light map or a
 // detail texture; the lower half in fog, on both. Below, every shade from left to right over every shade from top to
-// bottom, for the functions that multiply, multiply twice and add signed: what is cut off at 0 and at 255. At the bottom heaps of
+// bottom, for modulate, modulate 2x and add signed: what is cut off at 0 and at 255. At the bottom heaps of
 // small triangles on the same pixels, with all six functions one right behind the other.
 std::vector<Record> scene_overlays(unsigned seed, World& world) {
     Rng rng(seed);
@@ -1333,7 +1333,7 @@ std::vector<Record> scene_overlays(unsigned seed, World& world) {
         return rgb565(c, c, c);
     });
     std::vector<Record> pb;
-    const int functions[3] = {BLEND_MULTIPLY, BLEND_MULTIPLY2, BLEND_SIGNED};
+    const int functions[3] = {BLEND_MODULATE, BLEND_MODULATE2, BLEND_SIGNED};
     for (int row = 0; row < 2; row++)
         for (int n = 0; n < 6; n++) {
             double x0 = 8 + 105 * n, y0 = 6 + 112 * row, near = 1, far = 1.6 + 0.3 * (n % 3), z0 = 0.3 + 0.05 * n, z1 = z0 + 0.2;
@@ -1393,8 +1393,8 @@ const std::vector<Scene>& scenes() {
         {"decals", "posters on a wall by the depth bias, and every depth function", scene_decals},
         {"wraps", "textures beyond their sides: repeated, their edge going on, mirrored", scene_wraps},
         {"levels", "strips of floor with every setting of the MIP switches, on textures with levels and without", scene_levels},
-        {"glass", "translucent triangles: replacing, added, blended by an alpha, multiplied", scene_glass},
-        {"overlays", "light maps and detail textures as a second pass: multiplied, multiplied twice, added signed", scene_overlays},
+        {"glass", "translucent triangles: replacing, added, blended by an alpha, modulated", scene_glass},
+        {"overlays", "light maps and detail textures as a second pass: modulate, modulate 2x, added signed", scene_overlays},
         {"pairs", "two textures at each pixel, in every combination; from seed 5 on with small translucent triangles over them", scene_pairs},
         {"combines", "vertex colour and alpha with one texture and two, in every combination; an odd seed: also the vertex colour last; from 5 on with translucent triangles", scene_combines},
         {"fades", "what vertex alpha and the colour combine modes are for: smoke, mixed ground, logos on paint, cut-outs", scene_fades},

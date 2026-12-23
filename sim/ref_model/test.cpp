@@ -307,7 +307,7 @@ void test_combine() {
         rec.shade[20] = uint32_t(BLEND_ALPHA) | uint32_t(leave) << 6 | uint32_t(constant) << 8;
         rec.shade[29] = Record::combine_bits(mode, true);
         if (two >= 0) {
-            const int how[6] = {BLEND_MULTIPLY, BLEND_MULTIPLY2, BLEND_ADD, BLEND_SIGNED, BLEND_ALPHA, BLEND_ALPHA};
+            const int how[6] = {BLEND_MODULATE, BLEND_MODULATE2, BLEND_ADD, BLEND_SIGNED, BLEND_ALPHA, BLEND_ALPHA};
             rec.shade[27] = look, rec.shade[28] = 128;
             rec.shade[29] |= uint32_t(how[two]) | 255u << 3 | 1u << 11 | Record::alpha_bits(two == 2 || two == 4, two == 2 || two == 5) << 16;
         }
@@ -924,7 +924,7 @@ void test_glass() {
             for (int s = 0; s < 256; s++)
                 for (int d = 0; d < 256; d++) {
                     double a = alpha / 255.0, want = blend == BLEND_ADD ? std::min(d + s * a, 255.0) : blend == BLEND_ALPHA ? d + (s - d) * a
-                                                    : blend == BLEND_MULTIPLY ? d * s / 255.0 : blend == BLEND_MULTIPLY2 ? std::min(2 * d * s / 255.0, 255.0)
+                                                    : blend == BLEND_MODULATE ? d * s / 255.0 : blend == BLEND_MODULATE2 ? std::min(2 * d * s / 255.0, 255.0)
                                                     : blend == BLEND_SIGNED ? std::clamp(d + s - 127.5, 0.0, 255.0) : s;
                     Rgb c = over(blend, alpha, {s, d, s}, {d, s, d});
                     CHECK(c.r == c.b && c.r >= 0 && c.r <= 255 && std::abs(c.r - want) < 2, "blend %d, alpha %d, %d over %d: %d, exactly %.2f", blend, alpha, s, d, c.r, want);
@@ -932,14 +932,14 @@ void test_glass() {
                     // And to the bit: the specification's words (docs/gpu-spec.md, OUT-5), in whole and rounded down.
                     double w = (alpha + (alpha >= 128)) / 256.0;
                     int exact = blend == BLEND_ADD ? int(std::min(d + std::floor(s * w), 255.0)) : blend == BLEND_ALPHA ? int(std::floor(d + (s - d) * w))
-                                : blend == BLEND_MULTIPLY ? int(std::floor(d * (s + 1) / 256.0)) : blend == BLEND_MULTIPLY2 ? int(std::min(std::floor(d * (s + 1) / 128.0), 255.0))
+                                : blend == BLEND_MODULATE ? int(std::floor(d * (s + 1) / 256.0)) : blend == BLEND_MODULATE2 ? int(std::min(std::floor(d * (s + 1) / 128.0), 255.0))
                                 : blend == BLEND_SIGNED ? std::max(0, std::min(255, d + s - 128)) : s;
                     CHECK(c.r == exact, "blend %d, alpha %d, %d over %d: %d, by the specification %d", blend, alpha, s, d, c.r, exact);
                     if (blend == BLEND_ALPHA && (alpha == 0 || alpha == 255)) CHECK(c.r == (alpha ? s : d), "alpha %d, %d over %d: %d", alpha, s, d, c.r);
                     if (blend == BLEND_ADD && alpha == 0) CHECK(c.r == d, "nothing of %d added to %d: %d", s, d, c.r);
-                    if (blend == BLEND_MULTIPLY && s == 255) CHECK(c.r == d, "%d times white: %d", d, c.r);
-                    if ((blend == BLEND_MULTIPLY2 && s == 127) || (blend == BLEND_SIGNED && s == 128)) CHECK(c.r == d, "blend %d, what changes nothing over %d: %d", blend, d, c.r);
-                    if (blend >= BLEND_MULTIPLY2 && s == 128) CHECK(c.r - d <= 1 && c.r >= d, "blend %d, the fog's grey over %d: %d", blend, d, c.r);
+                    if (blend == BLEND_MODULATE && s == 255) CHECK(c.r == d, "%d times white: %d", d, c.r);
+                    if ((blend == BLEND_MODULATE2 && s == 127) || (blend == BLEND_SIGNED && s == 128)) CHECK(c.r == d, "blend %d, what changes nothing over %d: %d", blend, d, c.r);
+                    if (blend >= BLEND_MODULATE2 && s == 128) CHECK(c.r - d <= 1 && c.r >= d, "blend %d, the fog's grey over %d: %d", blend, d, c.r);
                 }
 
     // 2. The order. Red and then blue at half over black is not blue and then red; what is opaque and farther, given
@@ -1024,7 +1024,7 @@ void test_glass() {
         for (IndexedMaterial& m : f.materials) change(m);
         return render_indexed(f, w2);
     };
-    for (int blend : {BLEND_MULTIPLY2, BLEND_SIGNED}) {
+    for (int blend : {BLEND_MODULATE2, BLEND_SIGNED}) {
         for (int other = 0; other < 6; other++)
             if (other != blend) CHECK(with != changed([&](IndexedMaterial& m) { if (m.blend == blend) m.blend = other; }), "blend %d for %d changes nothing", other, blend);
         CHECK(with != changed([&](IndexedMaterial& m) { if (m.blend == blend) m.fog = false; }), "fog with blend %d changes nothing", blend);

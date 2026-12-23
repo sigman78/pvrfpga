@@ -84,3 +84,4 @@ One line per completed step, newest last. Add with `scripts/log.sh "..."`.
 - 2026-12-22 21:24 — The light-map scenes again as medians of 15 frames (the line before had single frames): bilinear 106.5 to 146.2 frames a second (27% fewer clocks), trilinear 104.3 to 122.1 (15%); no display line late in 63 scenes; 5 faults of fb_fetch, 4 stopped, the fifth cannot matter
 - 2026-12-22 22:18 — Vertex alpha and colour combine modes (frame format 9), aligned with vgafpga's: 12,000 pixels as its model has them, 58 frames the model's, 0.05% more clocks; two slow paths taken apart, 16 of 16 seeds at 87.8 to 93.8 MHz
 - 2026-12-22 22:24 — Vertex alpha on the board (seed 6): 70 of 70 scenes the model's image, no late display line; halls within 0.3% of frame format 8
+- 2026-12-22 22:49 — Terms: the blend functions 'multiply' and 'multiply twice' are 'modulate' and 'modulate 2x' now, as in the glossary, in docs, comments and names; the netlist is the same

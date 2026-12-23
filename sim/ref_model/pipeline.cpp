@@ -219,8 +219,8 @@ Rgba shade_colour(const Record& r, const uint32_t value[Record::PLANES], int dep
         int w = fog_weight(world.fog, depth);
         // What is added or multiplied fades to what changes nothing: the fog itself is on the pixel below already.
         int blend = translucent ? r.blend() : BLEND_REPLACE;
-        Rgb f = blend == BLEND_ADD ? Rgb{0, 0, 0} : blend == BLEND_MULTIPLY ? Rgb{255, 255, 255}
-                : blend == BLEND_MULTIPLY2 || blend == BLEND_SIGNED ? Rgb{128, 128, 128} : expand565(world.fog_colour);
+        Rgb f = blend == BLEND_ADD ? Rgb{0, 0, 0} : blend == BLEND_MODULATE ? Rgb{255, 255, 255}
+                : blend == BLEND_MODULATE2 || blend == BLEND_SIGNED ? Rgb{128, 128, 128} : expand565(world.fog_colour);
         c = {c.r + (((f.r - c.r) * w) >> 8), c.g + (((f.g - c.g) * w) >> 8), c.b + (((f.b - c.b) * w) >> 8)};
     }
     return {c, alpha};

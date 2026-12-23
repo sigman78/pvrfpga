@@ -50,7 +50,7 @@
 //                sum kept within 1 .. 65534;
 //                then, for its translucent triangles, [2:0] how they go over
 //                what is there (0 in its place, 1 added, 2 blended by the
-//                alpha, 3 multiplied, 4 multiplied twice, 5 added signed),
+//                alpha, 3 modulate, 4 modulate 2x, 5 added signed),
 //                [15:8] the alpha, which the vertices' and a texel's are multiplied by, [6] but not a texel's,
 //                [7] not the vertices'; for opaque ones too: [5:3] how the texture and the vertex colour
 //                are combined (0 modulate, 1 modulate 2x, 2 add, 3 add signed, 4 decal, 5 the texture alone);

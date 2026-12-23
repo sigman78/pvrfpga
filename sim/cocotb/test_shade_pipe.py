@@ -236,7 +236,7 @@ async def fading_to_black_and_to_white(dut):
 
 @cocotb.test()
 async def fading_to_grey(dut):
-    """What is multiplied twice or added signed fades to the grey 128, by the fog's formula (docs/gpu-spec.md, OUT-1)."""
+    """What is modulated 2x or added signed fades to the grey 128, by the fog's formula (docs/gpu-spec.md, OUT-1)."""
     await start(dut, 5, 0.0)
     rng = random.Random(11)
     k, group, want = 4, [], []

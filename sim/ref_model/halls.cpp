@@ -288,7 +288,7 @@ std::vector<Record> scene_halls(unsigned seed, World& world) {
         wall.texture = light.texture = true;
         wall.tex = looks[size_t(f.look)], wall.trilinear = trilinear;
         light.tex = pages[size_t(f.page)], light.mip = light.trilinear = false;
-        light.blend = BLEND_MULTIPLY, light.depth_func = DEPTH_EQUAL, light.depth_write = false;
+        light.blend = BLEND_MODULATE, light.depth_func = DEPTH_EQUAL, light.depth_write = false;
         light.pair = 1;
         if (lit && at_once) wall.second = std::make_shared<Material>(light);
         std::vector<Vertex> a, b;

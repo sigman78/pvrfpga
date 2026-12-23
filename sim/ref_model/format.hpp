@@ -139,7 +139,7 @@ inline constexpr int WRAP_REPEAT = 0, WRAP_CLAMP = 1, WRAP_MIRROR = 2;
 inline constexpr int TEX_565 = 0, TEX_1555 = 1, TEX_4444 = 2;
 
 // How a translucent triangle's pixel goes over the colour that is there (pixel.hpp, over()).
-inline constexpr int BLEND_REPLACE = 0, BLEND_ADD = 1, BLEND_ALPHA = 2, BLEND_MULTIPLY = 3, BLEND_MULTIPLY2 = 4, BLEND_SIGNED = 5;
+inline constexpr int BLEND_REPLACE = 0, BLEND_ADD = 1, BLEND_ALPHA = 2, BLEND_MODULATE = 3, BLEND_MODULATE2 = 4, BLEND_SIGNED = 5;
 // How a texture's colour and the vertex colour are combined (pixel.hpp, combine()).
 inline constexpr int COMBINE_MODULATE = 0, COMBINE_MODULATE2 = 1, COMBINE_ADD = 2, COMBINE_SIGNED = 3, COMBINE_DECAL = 4, COMBINE_TEXTURE = 5;
 

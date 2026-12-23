@@ -24,7 +24,7 @@ from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
 from cocotb_tools.runner import get_runner
 
 ROOT = Path(__file__).resolve().parents[2]
-REPLACE, ADD, ALPHA, MULTIPLY, MULTIPLY2, SIGNED = range(6)
+REPLACE, ADD, ALPHA, MODULATE, MODULATE2, SIGNED = range(6)
 LESS, ALWAYS, LEQUAL, EQUAL = range(4)
 PATTERN = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
 
@@ -35,9 +35,9 @@ def blended(blend, alpha, s, d):
         return min(255, d + s * w // 256)
     if blend == ALPHA:
         return d + (s - d) * w // 256           # rounded down, below 0 too
-    if blend == MULTIPLY:
+    if blend == MODULATE:
         return d * (s + 1) // 256
-    if blend == MULTIPLY2:
+    if blend == MODULATE2:
         return min(255, d * (s + 1) // 128)
     if blend == SIGNED:
         return max(0, min(255, d + s - 128))
@@ -231,7 +231,7 @@ async def every_shade_over_every_shade(dut):
     pairs = [(s, d) for s in range(256) for d in range(256)]
     rng.shuffle(pairs)
     pairs += pairs[:-len(pairs) % 3]
-    for blend in (ADD, MULTIPLY2, SIGNED):
+    for blend in (ADD, MODULATE2, SIGNED):
         for first in range(0, len(pairs), 3 * 1024):
             of = [pairs[n:n + 3] for n in range(first, min(first + 3 * 1024, len(pairs)), 3)]
             of += [of[0]] * (1024 - len(of))

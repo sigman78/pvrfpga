@@ -10,11 +10,11 @@
 // own channel, d the one there, w = alpha + (alpha >> 7),
 //
 //   replace    s                  add        d + (s w >> 8), at most 255
-//   multiply   d (s + 1) >> 8     alpha      d + ((s - d) w >> 8)
-//   multiply twice   d (s + 1) >> 7, at most 255
+//   modulate   d (s + 1) >> 8     alpha      d + ((s - d) w >> 8)
+//   modulate 2x      d (s + 1) >> 7, at most 255
 //   add signed       d + s - 128, within 0 .. 255
 //
-// all of them a sum and one product: base + (x * by >> 8). To multiply twice, x
+// all of them a sum and one product: base + (x * by >> 8). For modulate 2x, x
 // is 2 d; to add signed, x is s - 128 and `by` is 256.
 //
 // The pixels come out of the pixel pipeline, which cannot wait, in the order
@@ -83,7 +83,7 @@ module tile_blend #(
     output logic [15:0] rd_color
 );
     localparam int unsigned CW = $clog2(DEPTH + 1);
-    localparam logic [2:0] ADD = 3'd1, ALPHA = 3'd2, MULTIPLY = 3'd3, MULTIPLY2 = 3'd4, SIGNED = 3'd5;      // else: replace
+    localparam logic [2:0] ADD = 3'd1, ALPHA = 3'd2, MODULATE = 3'd3, MODULATE2 = 3'd4, SIGNED = 3'd5;      // else: replace
 
     typedef struct packed {
         logic [9:0]  id;
@@ -262,8 +262,8 @@ module tile_blend #(
                 unique case (p[3].blend)
                     ADD:       begin base_4[c] <= d;    x_4[c] <= $signed({2'b00, s}); end
                     ALPHA:     begin base_4[c] <= d;    x_4[c] <= $signed({2'b00, s}) - $signed({2'b00, d}); end
-                    MULTIPLY:  begin base_4[c] <= 8'd0; x_4[c] <= $signed({2'b00, d});      by_4[c] <= 9'(s) + 9'd1; end
-                    MULTIPLY2: begin base_4[c] <= 8'd0; x_4[c] <= $signed({1'b0, d, 1'b0}); by_4[c] <= 9'(s) + 9'd1; end
+                    MODULATE:  begin base_4[c] <= 8'd0; x_4[c] <= $signed({2'b00, d});      by_4[c] <= 9'(s) + 9'd1; end
+                    MODULATE2: begin base_4[c] <= 8'd0; x_4[c] <= $signed({1'b0, d, 1'b0}); by_4[c] <= 9'(s) + 9'd1; end
                     SIGNED:    begin base_4[c] <= d;    x_4[c] <= $signed({{3{!s[7]}}, s[6:0]}); by_4[c] <= 9'd256; end
                     default: ;
                 endcase

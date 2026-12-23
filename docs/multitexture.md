@@ -248,7 +248,7 @@ more than for speed. If the second visit does not meet the clock, layers are lef
 | Where | Bits | |
 | --- | --- | --- |
 | alpha test word | [15:8] | the second material's number; 0: none |
-| blend word | [2:0] | the blend function, one bit more: 4 multiply twice, 5 add signed. In a second material: how it goes over the first |
+| blend word | [2:0] | the blend function, one bit more: 4 modulate 2x, 5 add signed. In a second material: how it goes over the first |
 | blend word | [3] | alpha: 0 the material's, 1 the vertex's |
 | sampler word | [6] | texture coordinates: 0 the first pair, 1 the second |
 | sampler word | [8:7] | these times 1, 2, 4 or 8: a detail texture needs no pair of its own |
@@ -258,7 +258,7 @@ Of a second material only texture, sampler, LOD and blend count. Its own second 
 
 **The two new functions,** per channel, d the colour there and s the new one:
 
-    4  multiply twice   min(255, d (s + 1) >> 7)        light maps brighter than the texture; Quake III's detail
+    4  modulate 2x      min(255, d (s + 1) >> 7)        light maps brighter than the texture; Quake III's detail
     5  add signed       d + s - 128, within 0..255      detail that lightens and darkens
 
 They hold for translucent triangles too, so they are of use with two passes at once. With the four there are now: light map (3 or 4),
