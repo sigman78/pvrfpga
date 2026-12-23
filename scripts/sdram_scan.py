@@ -34,7 +34,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "sw" / "host"))
 
-from hostlink import HostLink, HostLinkError, ID, ID_VALUE, MEM_STATUS, MEM_WORDS  # noqa: E402
+from hostlink import HostLink, HostLinkError, ID, ID_VALUE, MEM_STATUS, MEM_WORDS, ask_for_the_board  # noqa: E402
 
 
 def phase_list(text):
@@ -68,6 +68,7 @@ def build(combination):
 
 def measure(args, phase, delay):
     """Load and test one combination. Returns a short result string."""
+    ask_for_the_board(args.port)
     result = subprocess.run(["openFPGALoader", "-b", "ulx3s", f"{build_dir(phase, delay)}/top_ulx3s.bit"],
                             cwd=ROOT, capture_output=True, text=True)
     if result.returncode != 0:
