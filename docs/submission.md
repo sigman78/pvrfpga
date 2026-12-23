@@ -270,6 +270,8 @@ build/ref/pvr_ref frames stroll 0 2292 -o build/stroll.pvrm        # a walk thro
 python sw/host/hostlink.py play build/stroll.pvrm --forward        # not there and back; --loops 5 for five rounds
 ```
 
+`stroll` is not for regular runs: play it to measure a level with light maps under a moving camera.
+
 `render` and `play` are the two submission paths written out in full, and the place to copy
 from: `render` loads one frame and checks image and counters against the model, `play` loads
 all frames once and then draws each with three register writes. The other commands (`info`,

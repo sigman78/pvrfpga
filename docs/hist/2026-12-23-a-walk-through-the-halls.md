@@ -30,7 +30,8 @@ files are the same byte for byte (`demo`, 40 frames; `stroll`, 30). `play --forw
 The 23 frames of `halls` that were kept from before are the same too.
 
 **Not a test.** The scene is a demo (`demo_only` in the list of scenes): `make ref` and `pvr_ref run all` leave it out, and it
-is drawn when it is asked for by name.
+is drawn when it is asked for by name. On the board it is not part of the regular runs either (the user's decision):
+it is played to measure what it stands for, a level with light maps seen by a moving camera, frame after frame.
 
 **On the board** (83.33 MHz, the bitstream that was loaded): three rounds, 6,876 frames at 59.5 a second, the display's own
 rate; 8.6 ms a frame on average, 11.3 the longest; no frame with a wrong count of quads, the first and the last the model's
