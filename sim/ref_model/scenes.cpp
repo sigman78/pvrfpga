@@ -203,7 +203,7 @@ std::vector<Record> scene_levels(unsigned, World& world) {
     for (int row = 0; row < 6; row++) {
         for (int k = 0; k < 6; k++) {
             Material m;
-            m.texture = true, m.tex = kinds[size_t(k)], m.mip = row < 2 || row > 3, m.trilinear = row & 1, m.filter = true;
+            m.texture = true, m.tex = kinds[size_t(k)], m.mip = row < 2, m.trilinear = row & 1, m.filter = true;
             if (row > 3) m.level = k, m.tex = kinds[size_t(row == 4 ? 0 : k % 3)];
             double x = 6 + 106 * k, y = 5 + 79 * row, w = 98, h = 74, far = 12;
             auto at = [&](double cx, double cy, double z, double u, double v, double away) {
@@ -973,7 +973,7 @@ std::vector<Record> demo(unsigned tick_number, World& world, bool live) {
                 Material mip = paint;
                 mip.texture = true;
                 mip.tex = tex;                 // the texture, and of it the level before
-                mip.level = level - 1;
+                mip.mip = false, mip.level = level - 1;
                 mip.trilinear = mip.dither = false;
                 mip.clip_w = 1 << tu, mip.clip_h = 1 << tv;
                 const double w = 1 << tu, h = 1 << tv, sw = 1 << tex.nu, sh = 1 << tex.nv;   // u, v in the texture's own texels

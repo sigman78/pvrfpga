@@ -79,7 +79,7 @@ PVR_TEX_BLOCKS = 0x043C
 PVR_OVER = 0x0440
 PVR_ID = 0x0448            # read only: [31:16] 0x5056, [15:0] the form of the frame it reads (PVR_FRAME_FORMAT)
 PVR_SKIPPED = 0x044C       # translucent pixels not shaded, as they were hidden by then, since reset
-PVR_FRAME_FORMAT = 6       # sim/ref_model/indexed.hpp, FRAME_FORMAT: 6 since there are blend functions 4 and 5
+PVR_FRAME_FORMAT = 7       # sim/ref_model/indexed.hpp, FRAME_FORMAT: 7 since one bit says whether mipmapping is enabled
 PVR_TARGET = 0x0444        # [8] draw into a texture at FB_BASE, 2^[3:0] wide, 2^[7:4] high
 # Where a scene goes in the memory (as in sim/verilator/tb_render.cpp):
 # textures from word 0, then the framebuffer, the frame.
@@ -519,8 +519,8 @@ class SceneFile:
 
     def __init__(self, path):
         data = open(path, "rb").read()
-        if data[:4] != b"PVRS" or struct.unpack_from("<I", data, 4)[0] != 6:
-            raise HostLinkError(f"{path} is no scene file of version 6 (pvr_ref export writes one)")
+        if data[:4] != b"PVRS" or struct.unpack_from("<I", data, 4)[0] != 7:
+            raise HostLinkError(f"{path} is no scene file of version 7 (pvr_ref export writes one)")
         (self.background, self.fog_colour, self.quads, self.records, self.behind, texture_words, passes) = struct.unpack_from("<7I", data, 8)
         at = 36
         self.fog = list(data[at : at + 64])
@@ -721,8 +721,8 @@ class FramesFile:
 
     def __init__(self, path):
         data = open(path, "rb").read()
-        if data[:4] != b"PVRM" or struct.unpack_from("<I", data, 4)[0] != 4:
-            raise HostLinkError(f"{path} is no file of frames, version 4 (pvr_ref frames writes one)")
+        if data[:4] != b"PVRM" or struct.unpack_from("<I", data, 4)[0] != 5:
+            raise HostLinkError(f"{path} is no file of frames, version 5 (pvr_ref frames writes one)")
         count, self.background, self.fog_colour, texture_words = struct.unpack_from("<4I", data, 8)
         at = 24
         self.fog = list(data[at : at + 64])

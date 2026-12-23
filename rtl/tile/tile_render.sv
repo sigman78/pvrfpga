@@ -113,7 +113,7 @@ module tile_render #(
     output logic [15:0]   fl_req_wdata
 );
     localparam int unsigned BLOCK = 6;
-    localparam logic [15:0] FRAME_FORMAT = 16'd6;
+    localparam logic [15:0] FRAME_FORMAT = 16'd7;
 
     // ---- registers ------------------------------------------------------------------
     logic [12:0]   triangles;

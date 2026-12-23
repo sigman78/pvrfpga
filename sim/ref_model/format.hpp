@@ -78,14 +78,14 @@
 //    9-11  S
 //   12-14  T
 //   15-17  Q
-//   18     [15:0]  where among the texture's MIP levels (pixel.hpp, mip_lod)
-//          [16] texture  [17] filtered  [18] MIP mapped
+//   18     [15:0]  mipmapping enabled: where among the texture's MIP levels (pixel.hpp, mip_lod); disabled: the
+//                  fixed level, times 16
+//          [16] texture  [17] filtered  [18] mipmapping enabled
 //          [19] trilinear: a blend of two of them  [20] fog  [21] dithering
 //          [22] the texture has MIP levels
 //          [24:23], [26:25] beyond the texture's sides, across and down
 //               (0 it repeats, 1 its edge goes on, 2 it is mirrored)
 //          [28:27] what a texel's word is: 0 RGB565, 1 ARGB1555, 2 ARGB4444
-//          [29] mipmapping disabled with a fixed level: [15:0] is it, times 16
 //   19     [23:0] the texture's address  [27:24], [31:28] logarithms of its
 //          width and height
 //   20     for a triangle in a translucent list: [1:0] how it goes over what is there
@@ -178,7 +178,6 @@ struct Record {
 
     static constexpr int PLANES = 6;   // of the shading record: red, green, blue, S, T, Q
     uint16_t lod_base() const { return uint16_t(shade[18]); }
-    bool fixed_level() const { return shade[18] >> 29 & 1; }
     bool textured() const { return shade[18] >> 16 & 1; }
     bool filtered() const { return shade[18] >> 17 & 1; }
     bool mip() const { return shade[18] >> 18 & 1; }

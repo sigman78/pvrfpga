@@ -135,7 +135,7 @@ std::optional<Record> setup(FixedVertex c0, FixedVertex c1, FixedVertex c2, bool
             double level = std::log2(most) + material.mip_bias + 0.5 - 0.086;
             base = int(std::clamp(std::round(16 * level - 32 * (31 - std::log2(qm))), -32768.0, 32767.0));
         }
-        if (material.level >= 0) base = 16 * material.level, mode |= 1u << 29;
+        if (!material.mip) base = 16 * material.level;
         if (material.tex.base % 64) throw std::invalid_argument("a texture's address is a multiple of 64");
         mode |= uint32_t(base) & 0xFFFF;
         mode |= 1u << 16 | uint32_t(material.filter) << 17 | uint32_t(material.mip) << 18 |

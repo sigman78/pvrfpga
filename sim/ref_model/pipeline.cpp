@@ -155,8 +155,8 @@ Rgba shade_colour(const Record& r, const uint32_t value[Record::PLANES], int dep
         Texture tex{r.tex_base(), r.tex_nu(), r.tex_nv(), r.tex_levels(), r.wrap_u(), r.wrap_v(), r.tex_format()};
         uint32_t q = value[5];
         TexCoord p = perspective(value[3], value[4], q);
-        bool levels = r.mip() && tex.levels;
-        uint32_t far = r.fixed_level() ? 1u << 31 : q;   // Q for the pixel's LOD: with a fixed level 1/w has no say
+        bool levels = tex.levels;
+        uint32_t far = r.mip() ? q : 1u << 31;           // Q for the pixel's LOD: with a fixed level 1/w has no say
         uint32_t needed[8];                              // the texels, for the cache: a level after the other,
         int needs = 0;
         auto look = [&](int level) {

@@ -117,7 +117,7 @@ A frame is one block of 16-bit words at `FRAME_BASE`:
 | FRM-4 | Tile lists built by the host, by the triangles' edges | `OK` |
 | FRM-5 | Tile lists built by the device | `NO?` |
 | FRM-6 | Draw order: a tile's list order. Observable only with depth test or depth write off | `OK` |
-| FRM-7 | Reserved bits: 3 in the mode word, 10 in the sampler word, 5 in the blend word, the upper 8 of the alpha test word, 4 in a triangle's third word, 3 in an entry. The device ignores them; the host writes zeros | `OK` |
+| FRM-7 | Reserved bits: 4 in the mode word, 10 in the sampler word, 5 in the blend word, the upper 8 of the alpha test word, 4 in a triangle's third word, 3 in an entry. The device ignores them; the host writes zeros | `OK` |
 | FRM-8 | Frame format version field in the frame | `NO`: the device names the format it reads in a register (CTL-10), and scene files carry a version of their own |
 | FRM-9 | A tile's list has its opaque entries first, then its translucent ones in the order they are drawn. An opaque entry behind a translucent one is skipped and counted in `PASSED` | `OK`; the skipping in simulation only |
 
@@ -140,7 +140,7 @@ A frame is one block of 16-bit words at `FRAME_BASE`:
 | RAS-13 | Depth bias (Glide's `grDepthBiasLevel`) | per material: a signed 16-bit number of depth units, added to the depth of each of the triangle's vertices in set-up; the sum is limited to 1..65,534 there. Below 0 is nearer. Fog goes by the depth with the bias. No part that goes with the slope (OpenGL's `factor`) | `OK` |
 | RAS-14 | Anti-aliasing | none | `NO?` |
 | RAS-15 | Wireframe or point fill modes | none | `NO?` |
-| RAS-16 | Set-up cost | 46 clocks an entry for geometry; 44 (untextured) or 70 (textured) for shading, once per visible triangle | `OK` |
+| RAS-16 | Set-up cost | 46 clocks an entry for geometry; 44 (untextured), 47 (textured, mipmapping disabled or no mip chain) or 70 for shading, once per visible triangle | `OK` |
 
 ## 6. Material state
 
@@ -153,21 +153,21 @@ Mode word:
 | --- | --- | --- | --- |
 | 0 | `TEXTURE` | texturing on | `OK` |
 | 1 | `FILTER` | bilinear (else nearest) | `OK` |
-| 2 | `MIP` | 0: mipmapping disabled, sampled from the topmost level (0). 1: see bit 9 | `OK` |
+| 2 | `MIPMAP` | 1: mipmapping enabled, the LOD word is the LOD bias. 0: disabled, the LOD word is the fixed level | `OK` |
 | 3 | `TRILINEAR` | with mipmapping enabled: blend two adjacent MIP levels | `OK` |
 | 4 | `FOG` | apply fog | `OK` |
 | 5 | `DITHER` | dither to 565 | `OK` |
 | 6 | `NO_DEPTH_TEST` | depth test always passes; with bit 12 set: EQUAL | `OK` |
 | 7 | `NO_DEPTH_WRITE` | depth is not updated | `OK` |
 | 8 | `TEX_LEVELS` | the texture has MIP levels stored | `OK` |
-| 9 | `FIXED_LEVEL` | with bit 2 set. 0: mipmapping enabled, the LOD word is the LOD bias. 1: mipmapping disabled, the LOD word is the fixed level | `OK` |
+| 9 | reserved | (format 6: with bit 2, a fixed level) | |
 | 11:10 | `CULL` | 0 none, 1 negative, 2 positive | `OK` |
 | 12 | `DEPTH_OR_EQUAL` | with bit 6 the depth function: neither LESS, bit 6 ALWAYS, bit 12 LEQUAL, both EQUAL | `OK` |
 | 15:13 | reserved | | see section 14 for candidates |
 
 | ID | Item | Status |
 | --- | --- | --- |
-| MAT-1 | LOD word. Mipmapping enabled: the LOD bias (signed sixteenths of a level). Disabled: the fixed level x 16 (with `MIP` = 0 it is ignored, the level is 0) | `OK` |
+| MAT-1 | LOD word. Mipmapping enabled: the LOD bias (signed sixteenths of a level). Disabled: the fixed level x 16, 0 for the topmost | `OK` |
 | MAT-2 | Texture address (24 bits, low 6 ignored: must be a multiple of 64), log2 width, log2 height | `OK` |
 | MAT-3 | Invalid combinations (e.g. `TRILINEAR` without `TEX_LEVELS`, `CULL` = 3) | `?` behaviour not specified; the host tool does not produce them |
 | MAT-4 | Global state: `BACKGROUND`, `FOG_COLOR`, fog table, render target | `OK` (registers, section 11) |
@@ -292,7 +292,7 @@ Registers at `0x0400` (32 bits):
 | CTL-7 | Floor: 4.6 ms a frame for the framebuffer write | `OK` |
 | CTL-8 | Interrupts | `NO?` |
 | CTL-9 | Reading a register that does not exist returns 0 | `OK` |
-| CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words; 2: translucent triangles are drawn; 3: textures with alpha; 4: an alpha test; 5: the prototype on branch `multitexture`, never on a board; 6: blend functions 4 and 5). A device without it reads as 0 | `OK` |
+| CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words; 2: translucent triangles are drawn; 3: textures with alpha; 4: an alpha test; 5: the prototype on branch `multitexture`; 6: blend functions 4 and 5; 7: mipmapping is enabled or disabled by one bit). A device without it reads as 0 | `OK` |
 
 ## 12. Host interface
 
@@ -338,7 +338,7 @@ the model:
 | SHD-7 specular colour | three more planes, attribute words | 1 |
 | TEX-9, TEX-14 filter and LOD controls | pixel pipeline | 1 to 2 |
 
-The material has room for these and for group A since it is 8 words: 3 bits in the mode
+The material has room for these and for group A since it is 8 words: 4 bits in the mode
 word, 10 in the sampler word, 5 in the blend word, 8 in the alpha test word (FRM-7).
 
 Left out of the depth bias: a part that goes with the triangle's slope (OpenGL's `factor`).

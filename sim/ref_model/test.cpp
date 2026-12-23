@@ -266,10 +266,11 @@ void test_pixel(const std::string& golden) {
             CHECK(c.r == v[7] && c.g == v[8] && c.b == v[9], "%s: %d %d %d", text, c.r, c.g, c.b);
         } else if (kind == 'X') {
             // That model's mode bits: 8 dithering, 16 texture, 32 filtered,
-            // 128 MIP levels, 512 fog, 1024 trilinear.
+            // 128 MIP levels, 512 fog, 1024 trilinear. Without 128 it is level 0, whatever the word says; here the word is
+            // the level then.
             Record r{};
             int mode = int(v[0]);
-            r.shade[18] = (uint32_t(v[4]) & 0xFFFF) | uint32_t(mode >> 4 & 1) << 16 | uint32_t(mode >> 5 & 1) << 17 |
+            r.shade[18] = (mode >> 7 & 1 ? uint32_t(v[4]) & 0xFFFF : 0) | uint32_t(mode >> 4 & 1) << 16 | uint32_t(mode >> 5 & 1) << 17 |
                       uint32_t(mode >> 7 & 1) << 18 | uint32_t(mode >> 10 & 1) << 19 | uint32_t(mode >> 9 & 1) << 20 |
                       uint32_t(mode >> 3 & 1) << 21 | uint32_t(v[3]) << 22;
             r.shade[19] = uint32_t(v[17]) | uint32_t(v[1]) << 24 | uint32_t(v[2]) << 28;
@@ -772,7 +773,7 @@ void test_fixed_level() {
         for (int level = 0; level <= 6; level++) {
             for (bool trilinear : {false, true}) {
                 Material m;
-                m.texture = true, m.tex = tex, m.level = level, m.trilinear = trilinear, m.dither = false;
+                m.texture = true, m.tex = tex, m.mip = false, m.level = level, m.trilinear = trilinear, m.dither = false;
                 std::vector<Record> pb;
                 submit(pb, Vertex{0, 0, 0.5, 255, 255, 255, 0, 0, 1}, Vertex{200, 0, 0.5, 255, 255, 255, 40, 0, 1},
                        Vertex{0, 200, 0.5, 255, 255, 255, 0, 900, away}, false, m);

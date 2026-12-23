@@ -24,10 +24,10 @@ struct Material {
     bool texture = false;
     Texture tex;
     bool filter = true;
-    bool mip = true;          // mipmapping, if the texture has a mip chain; false: disabled, level 0
+    bool mip = true;          // mipmapping enabled, if the texture has a mip chain; false: disabled, sampled from `level`
     bool trilinear = true;    // a blend of two of them
     double mip_bias = 0;      // LOD bias, with mipmapping enabled. 1: a level smaller (smoother), -1: a level larger (sharper)
-    int level = -1;           // 0 and up: mipmapping disabled, this fixed level (with `mip` true: that is how the word has it)
+    int level = 0;            // with mipmapping disabled: the fixed level
     int wrap_u = WRAP_REPEAT, wrap_v = WRAP_REPEAT;   // beyond the texture's sides
     bool fog = false;
     bool dither = true;

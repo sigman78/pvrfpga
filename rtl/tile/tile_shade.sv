@@ -521,9 +521,9 @@ module tile_shade #(
             p.t          <= value[4];
             p.q          <= value[5];
             p_lod        <= v_modes[15:0];
-            p_fixed      <= v_modes[29];
+            p_fixed      <= !v_modes[18];
             p.filter     <= v_modes[17];
-            p_last       <= !(v_modes[18] && v_modes[22]) ? 4'd0 : (v_modes[56 +: 4] > v_modes[60 +: 4]) ? v_modes[56 +: 4] : v_modes[60 +: 4];
+            p_last       <= !v_modes[22] ? 4'd0 : (v_modes[56 +: 4] > v_modes[60 +: 4]) ? v_modes[56 +: 4] : v_modes[60 +: 4];
             p_trilinear  <= v_modes[19] && v_modes[16] && !v_none;     // (with p_last 0 there is no second level)
             p.wrap       <= v_modes[26:23];
             p.tex_format <= v_modes[28:27];
