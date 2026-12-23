@@ -169,7 +169,7 @@ Mode word:
 | --- | --- | --- |
 | MAT-1 | LOD word. Mipmapping enabled: the LOD bias (signed sixteenths of a level). Disabled: the fixed level x 16, 0 for the topmost | `OK` |
 | MAT-2 | Texture address (24 bits, low 6 ignored: must be a multiple of 64), log2 width, log2 height | `OK` |
-| MAT-5 | Second texture | alpha test word [15:8]: the number of a second material, 0: none (so material 0 cannot be one). Of it count: the texture with filter, mipmapping, wrap and format, the LOD word, the blend function and the alpha. Sampler word of the second material: [6] its coordinates are the vertices' second pair (else the first), [8:7] times 1, 2, 4 or 8. The product has to fit s and t (FMT-6); `fits()` refuses it otherwise | `OK` in simulation (`hist/2026-12-22-two-textures.md`) |
+| MAT-5 | Second texture | alpha test word [15:8]: the number of a second material, 0: none (so material 0 cannot be one). Of it count: the texture with filter, mipmapping, wrap and format, the LOD word, the blend function and the alpha. Sampler word of the second material: [6] its coordinates are the vertices' second pair (else the first), [8:7] times 1, 2, 4 or 8. The product has to fit s and t (FMT-6); `fits()` refuses it otherwise | `OK` (`hist/2026-12-22-two-textures.md`) |
 | MAT-3 | Invalid combinations (e.g. `TRILINEAR` without `TEX_LEVELS`, `CULL` = 3) | `?` behaviour not specified; the host tool does not produce them |
 | MAT-4 | Global state: `BACKGROUND`, `FOG_COLOR`, fog table, render target | `OK` (registers, section 11) |
 
@@ -236,7 +236,7 @@ Mode word:
 | TEX-22 | Render to texture | powers of two to 256 x 256; a separate frame; written in Morton order | `OK` |
 | TEX-23 | MIP generation on the device | one render pass a level | `OK` |
 | TEX-24 | Cube maps, 3D textures | none | `NO?` |
-| TEX-27 | Two textures a pixel | first texture x vertex colour, then the second texture's colour over that by one of the six blend functions (OUT-5, OUT-19), weighted by its texel's alpha x (its material's alpha + 1) / 256; then the fog. The pixel's alpha, for the alpha test and the blender, is the first texture's. The first may be left out: the vertex colour then. Opaque and translucent triangles. One clock a pixel; two where either texture is blended from two MIP levels at that pixel. More than two: another pass over the triangles | `OK` in simulation |
+| TEX-27 | Two textures a pixel | first texture x vertex colour, then the second texture's colour over that by one of the six blend functions (OUT-5, OUT-19), weighted by its texel's alpha x (its material's alpha + 1) / 256; then the fog. The pixel's alpha, for the alpha test and the blender, is the first texture's. The first may be left out: the vertex colour then. Opaque and translucent triangles. One clock a pixel; two where either texture is blended from two MIP levels at that pixel. More than two: another pass over the triangles | `OK` |
 | TEX-25 | Non-power-of-two textures | none | `NO` |
 
 ## 10. Fog, blending and output

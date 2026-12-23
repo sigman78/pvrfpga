@@ -473,4 +473,5 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
 - 2026-12-22: Judge speed-ups of shading with the display's load (`tb_render -load 1`): without it `halls` trilinear gained 22%, with it 12.5%, on the board 14.9%. With one texture a pixel `halls` is now limited by the memory (tiles written out beside the display), at about 590,000 clocks with the load.
 - 2026-12-22: No LOD is worked out for a texture without a mip chain (20): `leaves` 3%, `sprites` 2%, `halls` with light maps 0.7% fewer clocks; others the same. It came with frame format 7, in which one bit says whether mipmapping is enabled.
 - 2026-12-22: Two textures a pixel in one clock, two where either is blended from two MIP levels (22, second part; frame format 8). With the display's load `halls` with light maps: bilinear 823,807 to 623,553 clocks, trilinear 840,756 to 738,385. A bilinear light map costs 5% of the frame.
+  On the board (medians of 15 frames): bilinear 782,118 to 569,843 clocks (106.5 to 146.2 frames a second), trilinear 799,139 to 682,386 (104.3 to 122.1).
   Two passes stay possible, for more than two textures (`hist/2026-12-22-two-textures.md`).

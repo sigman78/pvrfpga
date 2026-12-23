@@ -48,4 +48,15 @@ It took three rounds after the first, which met it with 12 of 16:
 
 Slowest now: `tile_hsr`'s `wstate` in most seeds, and in 3 of 16 the chip's reset, one register for all of it, on its way to the host's bus.
 
-**On the board.** Not yet.
+**On the board** (seed 6, 83.33 MHz): 63 of 63 scenes the model's image at every pixel, and no display line late in any of them. `halls` with light maps, the median of 15 frames after the first, then the mean of 8 views:
+
+| | second pass | one pass | |
+| --- | --- | --- | --- |
+| bilinear | 782,118 clocks, 106.5 frames a second | 569,843, 146.2 | -27.1% (-25.7 to -28.7) |
+| trilinear | 799,139, 104.3 | 682,386, 122.1 | -14.6% (-7.1 to -18.7) |
+
+The simulation with the display's load said -24.3% and -12.2%.
+From frame to frame the same scene varies: by about 2% with the second pass, 6 to 8% (bilinear) and 3 to 5% (trilinear) in one pass, up to 9% in `live`. So a single frame says little, and medians are compared here.
+Scenes with one texture take what they took before (against the design of commit a08cf79, format 6): `street` 1 706,802 clocks against 700,280, `live` 30 486,396 against 486,630, medians of ten runs.
+
+**Deliberate faults of the display's fetch**, after its answers went into registers: 5, 4 stopped by `test_fb_scanout`. The one that passes takes an answer when the unit is not busy, which does not happen: it is busy until the last answer it asked for.
