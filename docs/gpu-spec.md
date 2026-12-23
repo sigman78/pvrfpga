@@ -85,7 +85,7 @@ or stand out of order (FRM-9), and counts them in `PASSED`. No other input is va
 | FMT-5 | 1/w | 24-bit mantissa (top bit set) x 2^-e, e 4 bits | dynamic range 2^15 within a frame | `OK` |
 | FMT-6 | s, t | u/w and v/w as signed 24 bits, u and v in texels, scaled by 1/4096 | about +-2,000 texels at the nearest vertex (derived from the widths; not tested at the limit) | `OK`, limit `?` |
 | FMT-7 | Vertex colour | R, G, B unsigned 8 bits | 0 to 255 | `OK` |
-| FMT-8 | Colour interpolation | linear in window space, 16.16; 10 bits signed taken and clamped to 0..255 | | `OK` |
+| FMT-8 | Colour interpolation | linear in window space, or in perspective (SHD-3); linear: 16.16; 10 bits signed taken and clamped to 0..255 | | `OK` |
 | FMT-9 | Texel | RGB565 | | `OK` |
 | FMT-10 | Texture coordinate at a pixel | u, v in sixteenths of a texel, signed, 18 bits | within +-4,096 texels; what is seen beyond the texture's sides: TEX-16 | `OK` |
 | FMT-11 | Level of detail | signed, sixteenths of a MIP level | | `OK` |
@@ -160,7 +160,7 @@ Mode word:
 | 6 | `NO_DEPTH_TEST` | depth test always passes; with bit 12 set: EQUAL | `OK` |
 | 7 | `NO_DEPTH_WRITE` | depth is not updated | `OK` |
 | 8 | `TEX_LEVELS` | the texture has MIP levels stored | `OK` |
-| 9 | `PERSP_COLOR` | vertex colour and vertex alpha in perspective (SHD-3; else linear on the screen); from frame format 10 on (format 6: with bit 2, a fixed level) | `PLAN` |
+| 9 | `PERSP_COLOR` | vertex colour and vertex alpha in perspective (SHD-3; else linear on the screen); from frame format 10 on (format 6: with bit 2, a fixed level) | `OK` |
 | 11:10 | `CULL` | 0 none, 1 negative, 2 positive | `OK` |
 | 12 | `DEPTH_OR_EQUAL` | with bit 6 the depth function: neither LESS, bit 6 ALWAYS, bit 12 LEQUAL, both EQUAL | `OK` |
 | 15:13 | reserved | | see section 14 for candidates |
@@ -202,7 +202,7 @@ Mode word:
 | --- | --- | --- | --- |
 | SHD-1 | Flat shading | three equal vertex colours; no flat-shade mode bit | `OK` |
 | SHD-2 | Gouraud shading | FMT-8 | `OK` |
-| SHD-3 | Perspective-correct vertex colour and vertex alpha | material word 0 bit 9, with a texture or without: linear on the screen (FMT-8) if 0. If 1, at each vertex C = (c Q + 128) >> 8 for red, green, blue and alpha, with Q as for the texture (from the vertex's q and e, which count without a texture too); C and Q are linear on the screen; at the pixel c = C / Q, by the division of the texture coordinates, to the nearest, clamped to 0..255. As vgafpga's ATT-07 to the bit. Alphas that are all 255 stay 255. Right to 0.53 of a step where 1/w differs up to 16 times within a triangle, 0.9 at 100 times, 2.5 at 1,000 (rounding alone is 0.5) | `PLAN` |
+| SHD-3 | Perspective-correct vertex colour and vertex alpha | material word 0 bit 9, with a texture or without: linear on the screen (FMT-8) if 0. If 1, at each vertex C = (c Q + 128) >> 8 for red, green, blue and alpha, with Q as for the texture (from the vertex's q and e, which count without a texture too); C and Q are linear on the screen; at the pixel c = C / Q, by the division of the texture coordinates, to the nearest, clamped to 0..255. As vgafpga's ATT-07 to the bit. Alphas that are all 255 stay 255. Right to 0.53 of a step where 1/w differs up to 16 times within a triangle, 0.9 at 100 times, 2.5 at 1,000 (rounding alone is 0.5) | `OK` |
 | SHD-4 | Texture environment | MODULATE: texel x (colour + 1) / 256, per channel; others by MAT-6 | `OK` |
 | SHD-5 | Environment REPLACE / DECAL | MAT-6, modes 5 and 4. (Before frame format 9: REPLACE as MODULATE with white vertices) | `OK` |
 | SHD-6 | Environment ADD, BLEND | ADD for the vertex colour by MAT-6, for a second texture by TEX-27. BLEND (by a constant colour): none | `OK`; BLEND `?` |

@@ -46,8 +46,8 @@ SDRAM_READ_DELAY ?= 6
 # reaches varies by several percent with the seed of that randomness. If a
 # build misses the clock frequency by a little, another seed may well meet it:
 #   make bit SEED=1
-# (All of the first 16 meet 83.33 MHz, 87.8 to 93.8; 6 gives 91.4.
-# docs/hist/2026-12-22-vertex-alpha.md.)
+# (All of the first 16 meet 83.33 MHz, 86.0 to 94.5; 6 gives 87.0.
+# docs/hist/2026-12-22-perspective-colour.md.)
 SEED ?= 6
 
 # Delay on the FT232H link's inputs, in steps of about 25 ps, 0 to 127 (boards/ulx3s/ft245_pads.sv).

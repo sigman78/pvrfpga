@@ -42,4 +42,6 @@ count where both are small. Linear colour is up to 239 off on the same triangles
 **Clock.** First placement: 15 of 16 seeds, 81.36 to 94.16 MHz. The miss was no path of this step but the fog's product and sum in one clock, the slowest path in 5 of the 16. With a register between them: 16 of 16 at
 83.33 MHz, 86.01 to 94.49, middle 89.24; seed 6 86.96. Same images and same clocks in all 61 frames. 166 block RAMs as before, 121 multipliers of 156 (10 more), 26,804 LUT4 (about 700 more), 34,825 registers.
 
-**On the board.** Not yet.
+**On the board** (seed 6, 83.33 MHz): 75 of 75 scenes the model's image at every pixel, the 70 of before and 5 of the new ones, and no display line late in any of them. No slower than frame format 9: `halls`, medians of 16
+frames, within 0.2% in 9 of 12 views; the other three were +2.4%, +2.2% and -1.7%. Drawn again, both bitstreams loaded three times more in turn, the medians of one and the same bitstream are up to 3% apart from load to load, and those of
+the two overlap in all three views. So a single median of 16 frames does not show a difference of less than about 3% in these.
