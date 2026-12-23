@@ -21,6 +21,7 @@ block RAM placement in general is in the sibling's `docs/timing-notes.md` and is
 | 9 | Tell the tool which memory is never read while written | worst seed 84.22 to 86.26 MHz | none: 192 LUT4 fewer |
 | 10 | One queue whose words get a late part | no wait registers, one pointer | none in memory |
 | 17 | A write port that is idle while you read is a second read port | a second lookup in every clock, 0 block RAMs | 1,150 LUT4, and fixed places for its RAMs (14 of 16 seeds without, 16 with) |
+| 18 | A far user of the reset gets a reset register of its own | with the bookkeeping of 7: worst seed 79.88 to 87.77 MHz | a register each |
 | 11 | Make the simulation nastier than the chip | hidden dependences show at once | none |
 | 12 | The model says how much work, not only which picture | faults that change no pixel are caught | a counter each |
 

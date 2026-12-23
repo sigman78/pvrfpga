@@ -475,3 +475,4 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
 - 2026-12-22: Two textures a pixel in one clock, two where either is blended from two MIP levels (22, second part; frame format 8). With the display's load `halls` with light maps: bilinear 823,807 to 623,553 clocks, trilinear 840,756 to 738,385. A bilinear light map costs 5% of the frame.
   On the board (medians of 15 frames): bilinear 782,118 to 569,843 clocks (106.5 to 146.2 frames a second), trilinear 799,139 to 682,386 (104.3 to 122.1).
   Two passes stay possible, for more than two textures (`hist/2026-12-22-two-textures.md`).
+- 2026-12-22: Vertex alpha and colour combine modes (frame format 9) cost next to nothing: 0.05% more clocks on average in 53 old frames, 0.22% at most; `halls` on the board within 0.3%. A triangle whose vertices have an alpha takes a clock more to set up for shading, none if a LOD is worked out.

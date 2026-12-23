@@ -33,12 +33,12 @@ moves over large triangles seen at an angle; premultiplied alpha (its BLD-16).
 - New scenes: `combines`, 96 squares with every combination, from seed 5 on with translucent triangles over them; without the order bit the same as a second pass at every pixel. `fades`: what it is for.
 - `test_shade_pipe`: 4,000 pixels by the specification's formulas, each with one texture, with two in one visit and in two.
 - 58 frames the model's images and set-up records. The old ones take 0.05% more clocks, 0.22% at most.
-- 24 deliberate faults, all stopped (the last, new triangles on the way not counted, by `fine` alone). At first 2 were not: no triangle of `combines` with an alpha had the other winding, and none had a second texture without a first. The scene has both now.
+- 26 deliberate faults, all stopped (one, new triangles on the way not counted, by `fine` alone). At first 2 were not: no triangle of `combines` with an alpha had the other winding, and none had a second texture without a first. The scene has both now.
 
 **Clock.** As first written 11 of 16 seeds met 83.33 MHz (79.88 the worst). Two paths, neither of them in what is new:
 
 - `tile_shade`, whether X's triangle is new and, in the same clock, its record's bit among 32 cleared: 10 cells, spread out by a wider record. The bit is cleared from Y's registers now,
-  and `span` counts there: a clock later, which nobody sees, as W does not look at a pixel before the clock after. The bound of 16 new triangles on the way still holds.
+  and `span` counts there: a clock later, which nobody sees, as W does not look at a pixel before the clock after. The bound of 16 new triangles on the way still holds, with nothing to spare (it was 15): counting later still would break it.
 - The chip's reset on its way to the host's bridge, in a corner: 8.7 ns of wire. It was among the slow ones before. The host port has a reset of its own now, two clocks behind.
 
 With both: 16 of 16, 87.77 / 91.47 / 93.80 MHz (worst / middle / best; before this step 84.31 / 88.87 / 92.06), the default seed 6 91.37. 166 block RAMs (164), 111 multipliers (105), 26,106 LUT4 (25,488),
