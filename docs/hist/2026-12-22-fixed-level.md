@@ -32,6 +32,20 @@ the bit already (MAT-1), so the frame's format is as it was: form 6.
 ## Clock
 
 16 of 16 seeds, 85.07 / 92.02 / 95.45 MHz (worst / middle / best; before: 87.14 / 90.65 / 94.82). 5 LUT4 and 6 registers more. The worst is a path in the hidden-surface unit that this does not touch
-(`qd_valid`). Placed from exactly the source that was committed. Not on the board.
+(`qd_valid`). Placed from exactly the source that was committed.
 
 Learned: a model that is right by assumption needs one test that says what the picture *means*, not only that two ways make the same one.
+
+## On the board, the same day
+
+The design with the MIP skip, the fixed level and the new floorplan (b9410a0, seed 6, 91.73 MHz), after the user's go-ahead: 39 frames (`live` 7 and 30, `levels`, 32 of `halls`, `town`, `street`, `demo`, `switches`), every one the model's image in every
+pixel, and the 15 passes of `live` that render its MIP chain wrote the model's texels. One frame's read-back broke off with an error of the serial port ("multiple access on port?"); drawn five times more, it is right.
+
+`halls`, mean of eight views. The first frame after a scene is loaded takes 3 to 6% more clocks than those after it, so here the third:
+
+| | clocks | frames a second | before the MIP skip |
+| --- | --- | --- | --- |
+| trilinear, light maps as a second pass | 946,357 | 88.1 | 75.9 |
+| trilinear, no light maps | 630,961 | 132.1 | |
+| bilinear, light maps | 783,282 | 106.4 | 107.2 |
+| bilinear, no light maps | 532,117 | 156.6 | |
