@@ -157,17 +157,17 @@ Rgba shade_colour(const Record& r, const uint32_t value[Record::PLANES], int dep
         TexCoord p = perspective(value[3], value[4], q);
         bool levels = r.mip() && tex.levels;
         uint32_t far = r.fixed_level() ? 1u << 31 : q;   // Q for the pixel's LOD: with a fixed level 1/w has no say
+        uint32_t needed[8];                              // the texels, for the cache: a level after the other,
+        int needs = 0;
         auto look = [&](int level) {
             if (caches) {
-                // In the order of the addresses' lowest two bits, each once,
-                // as the sibling's cache looks for them.
+                // each in the order of the addresses' lowest two bits, each once, as the cache looks for them.
                 Around a = texels_around(tex, r.filtered(), p.u, p.v, level);
                 for (uint32_t low = 0; low < 4; low++) {
                     for (int i = 0; i < a.count; i++) {
                         bool again = false;
                         for (int j = 0; j < i; j++) again |= a.addr[j] == a.addr[i];
-                        if ((a.addr[i] & 3) == low && !again)
-                            for (TexCache& cache : *caches) cache.use(a.addr[i]);
+                        if ((a.addr[i] & 3) == low && !again) needed[needs++] = a.addr[i];
                     }
                 }
             }
@@ -186,6 +186,8 @@ Rgba shade_colour(const Record& r, const uint32_t value[Record::PLANES], int dep
         } else {
             t = look(levels ? mip_level(far, r.lod_base(), tex.last_level()) : 0);
         }
+        if (caches)
+            for (TexCache& cache : *caches) cache.use(needed, needs);
         c = {(t.r * (c.r + 1)) >> 8, (t.g * (c.g + 1)) >> 8, (t.b * (c.b + 1)) >> 8};
         alpha = (t.a * (alpha + 1)) >> 8;
     }

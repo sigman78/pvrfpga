@@ -39,10 +39,8 @@
 //           and those behind it up to the queue are dropped from the stages
 //           and the queue gives them again
 //   30      the four in order
-//   31, 32  widened to 8 bits a channel;
-//           blended (bilinear) by the fraction of u: an upper and a lower colour
-//   33, 34  those blended by the fraction of v
-//   35, 36  trilinear: blended with the colour from the other level
+//   31..34  ... rast_bilinear, one for each level
+//   35, 36  trilinear: the two levels' colours blended
 //   37      times the pixel's own colour
 //   38      how far it is from the fog's colour; the amount of fog at its depth
 //   39      the two multiplied
@@ -53,11 +51,10 @@
 // not fit into one clock. The registers' names below still carry the
 // sibling's numbers.)
 //
-// Trilinear: a pixel of two levels goes through twice, one clock after the other;
-// `in_ready` is low for its first clock. (Where the second level has no weight the pixel comes as one of
-// a single level: rast_level.sv.) The first time it leaves its own
-// level's colour at stage 33 and ends there; the second time it brings the
-// next level's and is blended.
+// Trilinear: a pixel of two MIP levels looks both up in one clock. There is one division: the next level's u and v are this
+// level's, shifted right by one more. From there to the two bilinear filters each level has its own way ("b" in a name: the next level's), and
+// the cache answers for all eight texels together. (Where the second level has no weight the pixel comes as one of a single level:
+// rast_level.sv.) So a trilinear pixel takes one clock like any other.
 //
 // The pixels come out in the order in which they went in.
 module shade_pipe #(
@@ -111,11 +108,11 @@ module shade_pipe #(
 
     // To the texture cache (rast_cache.sv).
     output logic                      lk_valid,
-    output logic [3:0]                lk_need,
-    output logic [3:0][AW-BLOCK-1:0]  lk_block,
-    output logic [3:0][BLOCK-3:0]     lk_word,
+    output logic [7:0]                lk_need,       // [3:0] the pixel's level, [7:4] the next
+    output logic [7:0][AW-BLOCK-1:0]  lk_block,
+    output logic [7:0][BLOCK-3:0]     lk_word,
     input  logic                      lk_hit,
-    input  logic [3:0][15:0]          lk_data,
+    input  logic [7:0][15:0]          lk_data,
     input  logic                      lk_miss,
     input  logic                      cache_busy
 );
@@ -127,15 +124,8 @@ module shade_pipe #(
     logic          room;              // on_the_way != DEPTH, in a register of its own:
                                       // it goes a long way, to whoever sends the pixels
 
-    logic again;                      // a pixel of two levels has gone in once
-
     wire  emit = in_valid && room;
-    assign in_ready = room && (!in_trilinear || again);
-
-    always_ff @(posedge clk) begin
-        if (rst)       again <= 1'b0;
-        else if (emit) again <= in_trilinear && !again;
-    end
+    assign in_ready = room;
 
     // A colour channel clamped to 0..255.
     function automatic logic [7:0] clamp8(input logic [9:0] ch);
@@ -153,7 +143,7 @@ module shade_pipe #(
         .s          (in_s),
         .t          (in_t),
         .q          (in_q),
-        .level_in   (in_level + 4'(again)),
+        .level_in   (in_level),
         .u          (u_div),
         .v          (v_div),
         .level      (level_div)
@@ -164,37 +154,17 @@ module shade_pipe #(
         return {c[15:11], c[15:13], c[10:5], c[10:9], c[4:0], c[4:2]};
     endfunction
 
-    // A texel's word as alpha, red, green and blue with 8 bits each; without an alpha it is 255.
-    function automatic logic [31:0] expand(input logic [1:0] how, input logic [15:0] c);
-        return how[0] ? {{8{c[15]}}, c[14:10], c[14:12], c[9:5], c[9:7], c[4:0], c[4:2]}
-             : how[1] ? {{2{c[15:12]}}, {2{c[11:8]}}, {2{c[7:4]}}, {2{c[3:0]}}}
-             :          {8'hFF, expand565(c)};
-    endfunction
-
     function automatic logic signed [17:0] times(input logic signed [13:0] d, input logic [3:0] f);
         return (f[0] ? 18'(d)       : 18'sd0) + (f[1] ? 18'(d) <<< 1 : 18'sd0)
              + (f[2] ? 18'(d) <<< 2 : 18'sd0) + (f[3] ? 18'(d) <<< 3 : 18'sd0);
     endfunction
 
     /* verilator lint_off UNUSEDSIGNAL */
-    function automatic logic [11:0] lerp_u(input logic [7:0] from, input logic signed [8:0] gap, input logic [3:0] f);
+    // Two levels' channel: `gap` (the next level's less this one's) times f/16 added to this one's.
+    function automatic logic [7:0] lerp_level(input logic [7:0] from, input logic signed [8:0] gap, input logic [3:0] f);
         logic signed [17:0] sum;
         sum = 18'({from, 4'd0}) + times(14'(gap), f);
-        return sum[11:0];
-    endfunction
-
-    // An 8-bit channel's f/16, in sixteenths (0..3825). The sibling's `rest`
-    // is {ch, 0000} less this, its `with_rest` what was kept plus this.
-    function automatic logic [11:0] share16(input logic [7:0] ch, input logic [3:0] f);
-        logic signed [17:0] share;
-        share = times($signed({6'd0, ch}), f);
-        return share[11:0];
-    endfunction
-
-    function automatic logic [7:0] lerp_v(input logic [11:0] from, input logic signed [13:0] gap, input logic [3:0] f);
-        logic signed [17:0] sum;
-        sum = 18'({from, 4'd0}) + times(gap, f) + 18'sd128;
-        return sum[15:8];
+        return sum[11:4];
     endfunction
 
     // `by1` is the pixel's own colour plus one (1..256), worked out a stage
@@ -236,9 +206,8 @@ module shade_pipe #(
         logic [IW-1:0]  id;
         logic [31:0]    c;        // its own colour: alpha, red, green, blue
         logic [1:0]     fade;
-        logic           h;        // with two levels: it is here for the first time
         logic           trilinear;      // it is of two levels,
-        logic [3:0]     frac;     //   this far from the first to the second
+        logic [3:0]     frac;     //   this far from the first to the second; 0 if it is not
         logic           texture;
         logic           filter;
         logic           fog;
@@ -250,7 +219,7 @@ module shade_pipe #(
 
     along_t along_in, along_21;
     assign along_in = '{z: in_depth, id: in_id, c: {in_alpha, clamp8(in_rgb[2]), clamp8(in_rgb[1]), clamp8(in_rgb[0])},
-                        fade: in_fade, h: in_trilinear && !again, trilinear: in_trilinear, frac: in_frac,
+                        fade: in_fade, trilinear: in_trilinear, frac: in_trilinear ? in_frac : 4'd0,
                         texture: in_texture, filter: in_filter, fog: in_fog, how: in_tex_format, base: in_tex_base[AW-1:BLOCK],
                         nu: in_tex_nu, nv: in_tex_nv};
 
@@ -271,6 +240,9 @@ module shade_pipe #(
     logic signed [18:0] uq_20, vq_20;
     logic [3:0]     ku_20, kv_20;
     logic [TB:0]    wide_20, high_20;  // the level's size, 1 << ku and 1 << kv
+    logic signed [18:0] uq_20b, vq_20b;     // the same for the next level
+    logic [3:0]     ku_20b, kv_20b;
+    logic [TB:0]    wide_20b, high_20b;
 
     // Which of a level's texels is seen in column (or row) `at` of the endless plane, and the way
     // from it to its neighbour in column `at` + 1 for the filter: one up, `less`: one down (in a
@@ -300,17 +272,25 @@ module shade_pipe #(
     logic [3:0]     ku_21, kv_21;
     logic [3:0]     turns_21;
     logic [3:0]     fu_21, fv_21;
+    place_t         pu_21b, pv_21b, pu_24b, pv_24b;
+    logic [3:0]     ku_21b, kv_21b, turns_21b, fu_21b, fv_21b;
 
     wire [3:0]      ku_div = (nu_19 > level_div) ? nu_19 - level_div : 4'd0;
     wire [3:0]      kv_div = (nv_19 > level_div) ? nv_19 - level_div : 4'd0;
 
+    // The next level's size: half, but one texel at least.
+    wire [3:0]      ku_divb = (nu_19 > level_div) ? nu_19 + ~level_div : 4'd0;
+    wire [3:0]      kv_divb = (nv_19 > level_div) ? nv_19 + ~level_div : 4'd0;
+
     // The queue, and what comes out of it.
-    localparam int unsigned QW = $bits(along_t) + 12 + 2 * $bits(place_t) + 8;
+    localparam int unsigned LW = 12 + 2 * $bits(place_t) + 8;       // of each level
+    localparam int unsigned QW = $bits(along_t) + 2 * LW;
 
     logic           v_24;
     along_t         along_24;
     logic [3:0]     ku_24, kv_24, turns_24;
     logic [3:0]     fu_24, fv_24;
+    logic [3:0]     ku_24b, kv_24b, turns_24b, fu_24b, fv_24b;
 
     // After the queue.
     logic           sv [QO+1:OUT];     // there is a pixel in the stage
@@ -320,24 +300,22 @@ module shade_pipe #(
     /* verilator lint_on UNUSEDSIGNAL */
     logic [3:0]     fu [QO+1:HIT+2];
     logic [3:0]     fv [QO+1:HIT+4];
+    logic [3:0]     fub [QO+1:HIT+2];
+    logic [3:0]     fvb [QO+1:HIT+4];
 
     logic [2*TB-1:0] su0_25, su1_25;
     logic [2*TB-1:0] sv0_25, sv1_25;
     logic [2*TB+1:0] start_25;
-    logic [7:0]      from [QO+2:HIT];
-    logic [15:0]    t00_30, t01_30, t10_30, t11_30;
-    logic signed [8:0] gapu_30 [4], gapl_30 [4];   // the right texel's channel less the left's
-    logic [7:0]     leftu_30 [4], leftl_30 [4];
-    logic [11:0]    upper_31 [4];
-    logic [11:0]    lower_31 [4];
-    logic signed [13:0] gap_32 [4];    // the lower less the upper
-    logic [11:0]    up_32 [4];
-    logic [7:0]     tex_32 [4];
-    logic [11:0]    share_33 [4];      // the colour's f/16, in sixteenths
-    logic [7:0]     t_33 [4];          // the colour itself, a stage on
-    logic [11:0]    own_33 [4];
-    logic           merged;
-    logic [7:0]     tex_33 [4];
+    logic [2*TB-1:0] su0_25b, su1_25b;
+    logic [2*TB-1:0] sv0_25b, sv1_25b;
+    logic [2*TB+1:0] start_25b;
+    logic [7:0]      from [QO+2:HIT];      // which quarter each of the four texels comes from
+    logic [7:0]      fromb [QO+2:HIT];
+    logic [3:0][15:0] texel_30, texel_30b;
+    logic [3:0][7:0] tex_32, tex_32b;      // the colour of each level
+    logic [7:0]      t_33 [4];             // the first a stage on,
+    logic signed [8:0] gap_33 [4];         //   and the second less the first
+    logic [7:0]      tex_33 [4];
     logic [31:0]       c_34, c_35;
     logic [8:0]        by1 [4];         // the colour's channels plus one, for stage TEX
     logic signed [8:0] step_35 [3];
@@ -366,11 +344,11 @@ module shade_pipe #(
         .clk      (clk),
         .rst      (rst),
         .in_valid (pv[QIN]),
-        .in_data  ({along_21, ku_21, kv_21, turns_21, pu_21, pv_21, fu_21, fv_21}),
+        .in_data  ({along_21, ku_21, kv_21, turns_21, pu_21, pv_21, fu_21, fv_21, ku_21b, kv_21b, turns_21b, pu_21b, pv_21b, fu_21b, fv_21b}),
         .hold     (cache_busy),
         .back     (lk_miss),
         .out_valid(v_24),
-        .out_data ({along_24, ku_24, kv_24, turns_24, pu_24, pv_24, fu_24, fv_24}),
+        .out_data ({along_24, ku_24, kv_24, turns_24, pu_24, pv_24, fu_24, fv_24, ku_24b, kv_24b, turns_24b, pu_24b, pv_24b, fu_24b, fv_24b}),
         .done     (sv[HIT] && lk_hit)
     );
 
@@ -408,28 +386,44 @@ module shade_pipe #(
     wire [TB-1:0] v0_24     = pv_24.texel;
     wire [TB-1:0] u1_24     = (u0_24 + {{(TB-1){pu_24.less}}, !pu_24.still}) & across_24;   // -1, 0 or 1
     wire [TB-1:0] v1_24     = (v0_24 + {{(TB-1){pv_24.less}}, !pv_24.still}) & down_24;
+    wire [TB-1:0] across_24b = TB'((9'd1 << ku_24b) - 9'd1);
+    wire [TB-1:0] down_24b   = TB'((9'd1 << kv_24b) - 9'd1);
+    wire [TB-1:0] u0_24b     = pu_24b.texel;
+    wire [TB-1:0] v0_24b     = pv_24b.texel;
+    wire [TB-1:0] u1_24b     = (u0_24b + {{(TB-1){pu_24b.less}}, !pu_24b.still}) & across_24b;
+    wire [TB-1:0] v1_24b     = (v0_24b + {{(TB-1){pv_24b.less}}, !pv_24b.still}) & down_24b;
 
-    logic [3:0]               need_25;
-    logic [3:0][2*TB+1:0]     addr_25;
+    logic [3:0]               need_25, need_25b;
+    logic [3:0][2*TB+1:0]     addr_25, addr_25b;
     wire  [1:0]               q00_25 = su0_25[1:0] | sv0_25[1:0] | start_25[1:0];
     wire  [1:0]               q01_25 = su1_25[1:0] | sv0_25[1:0] | start_25[1:0];
     wire  [1:0]               q10_25 = su0_25[1:0] | sv1_25[1:0] | start_25[1:0];
     wire  [1:0]               q11_25 = su1_25[1:0] | sv1_25[1:0] | start_25[1:0];
+    wire  [1:0]               q00_25b = su0_25b[1:0] | sv0_25b[1:0] | start_25b[1:0];
+    wire  [1:0]               q01_25b = su1_25b[1:0] | sv0_25b[1:0] | start_25b[1:0];
+    wire  [1:0]               q10_25b = su0_25b[1:0] | sv1_25b[1:0] | start_25b[1:0];
+    wire  [1:0]               q11_25b = su1_25b[1:0] | sv1_25b[1:0] | start_25b[1:0];
 
     always_comb begin
         for (int qt = 0; qt < 4; qt++) begin
             addr_25[qt] = start_25 | (2*TB+2)'(((su0_25[0] == qt[0]) ? su0_25 : su1_25)
                                               | ((sv0_25[1] == qt[1]) ? sv0_25 : sv1_25));
         end
+        for (int qt = 0; qt < 4; qt++) begin
+            addr_25b[qt] = start_25b | (2*TB+2)'(((su0_25b[0] == qt[0]) ? su0_25b : su1_25b)
+                                                | ((sv0_25b[1] == qt[1]) ? sv0_25b : sv1_25b));
+        end
         if (!sa[QO+1].texture)     need_25 = 4'b0000;
         else if (!sa[QO+1].filter) need_25 = 4'b0001 << q00_25;
         else                       need_25 = 4'b1111;
+        if (!sa[QO+1].trilinear)   need_25b = 4'b0000;          // (it has a texture then)
+        else if (!sa[QO+1].filter) need_25b = 4'b0001 << q00_25b;
+        else                       need_25b = 4'b1111;
     end
 
-    wire [31:0]     t00 = expand(sa[HIT+1].how, t00_30);
-    wire [31:0]     t01 = expand(sa[HIT+1].how, t01_30);
-    wire [31:0]     t10 = expand(sa[HIT+1].how, t10_30);
-    wire [31:0]     t11 = expand(sa[HIT+1].how, t11_30);
+    // 31 to 34
+    rast_bilinear u_filter  (.clk, .texel(texel_30),  .how(sa[HIT+1].how), .fu(fu[HIT+2]),  .fv(fv[HIT+4]),  .color(tex_32));
+    rast_bilinear u_filterb (.clk, .texel(texel_30b), .how(sa[HIT+1].how), .fu(fub[HIT+2]), .fv(fvb[HIT+4]), .color(tex_32b));
 
     always_ff @(posedge clk) begin
         pv[0] <= emit && !rst;
@@ -444,6 +438,12 @@ module shade_pipe #(
         kv_20     <= kv_div;
         wide_20   <= (TB + 1)'(1) << ku_div;
         high_20   <= (TB + 1)'(1) << kv_div;
+        uq_20b    <= filter_19 ? 19'(u_div >>> 1) - 19'sd8 : 19'(u_div >>> 1);
+        vq_20b    <= filter_19 ? 19'(v_div >>> 1) - 19'sd8 : 19'(v_div >>> 1);
+        ku_20b    <= ku_divb;
+        kv_20b    <= kv_divb;
+        wide_20b  <= (TB + 1)'(1) << ku_divb;
+        high_20b  <= (TB + 1)'(1) << kv_divb;
 
         // 21
         ku_21    <= ku_20;
@@ -453,6 +453,13 @@ module shade_pipe #(
         pv_21    <= place(vq_20[18:4], high_20, wrap_20[3:2]);
         fu_21    <= filter_20 ? uq_20[3:0] : 4'd0;
         fv_21    <= filter_20 ? vq_20[3:0] : 4'd0;
+        ku_21b    <= ku_20b;
+        kv_21b    <= kv_20b;
+        turns_21b <= (ku_20b < kv_20b) ? ku_20b : kv_20b;
+        pu_21b    <= place(uq_20b[18:4], wide_20b, wrap_20[1:0]);
+        pv_21b    <= place(vq_20b[18:4], high_20b, wrap_20[3:2]);
+        fu_21b    <= filter_20 ? uq_20b[3:0] : 4'd0;
+        fv_21b    <= filter_20 ? vq_20b[3:0] : 4'd0;
 
         // After the queue. A miss empties stages 25 to 29: the queue gives
         // those pixels again.
@@ -460,15 +467,22 @@ module shade_pipe #(
         sa[QO+1] <= along_24;
         fu[QO+1] <= fu_24;
         fv[QO+1] <= fv_24;
+        fub[QO+1] <= fu_24b;
+        fvb[QO+1] <= fv_24b;
         for (int i = QO + 2; i <= OUT; i++) begin
             if (i <= HIT)          sv[i] <= sv[i-1] && !lk_miss && !rst;
             else if (i == HIT + 1) sv[i] <= sv[i-1] && lk_hit && !rst;
-            else if (i == TEX)     sv[i] <= sv[i-1] && !sa[TEX-1].h && !rst;   // the first time ends here
             else                   sv[i] <= sv[i-1] && !rst;
             sa[i] <= sa[i-1];
         end
-        for (int i = QO + 2; i <= HIT + 2; i++) fu[i] <= fu[i-1];
-        for (int i = QO + 2; i <= HIT + 4; i++) fv[i] <= fv[i-1];
+        for (int i = QO + 2; i <= HIT + 2; i++) begin
+            fu[i]  <= fu[i-1];
+            fub[i] <= fub[i-1];
+        end
+        for (int i = QO + 2; i <= HIT + 4; i++) begin
+            fv[i]  <= fv[i-1];
+            fvb[i] <= fvb[i-1];
+        end
 
         // 25
         su0_25   <= interleave(u0_24, turns_24, 1'b0);
@@ -476,47 +490,40 @@ module shade_pipe #(
         sv0_25   <= interleave(v0_24, turns_24, 1'b1);
         sv1_25   <= interleave(v1_24, turns_24, 1'b1);
         start_25 <= starts(along_24.nu, along_24.nv) & above(5'(ku_24) + 5'(kv_24));
+        su0_25b   <= interleave(u0_24b, turns_24b, 1'b0);
+        su1_25b   <= interleave(u1_24b, turns_24b, 1'b0);
+        sv0_25b   <= interleave(v0_24b, turns_24b, 1'b1);
+        sv1_25b   <= interleave(v1_24b, turns_24b, 1'b1);
+        start_25b <= starts(along_24.nu, along_24.nv) & above(5'(ku_24b) + 5'(kv_24b));
 
         // 26: the cache is asked.
         lk_valid <= sv[QO+1] && !lk_miss && !rst;
-        lk_need  <= need_25;
+        lk_need  <= {need_25b, need_25};
         for (int qt = 0; qt < 4; qt++) begin
             lk_block[qt] <= sa[QO+1].base + BKW'(addr_25[qt][2*TB+1:BLOCK]);
             lk_word[qt]  <= addr_25[qt][BLOCK-1:2];
+            lk_block[qt+4] <= sa[QO+1].base + BKW'(addr_25b[qt][2*TB+1:BLOCK]);
+            lk_word[qt+4]  <= addr_25b[qt][BLOCK-1:2];
         end
-        from[QO+2] <= {q11_25, q10_25, q01_25, q00_25};
-        for (int i = QO + 3; i <= HIT; i++) from[i] <= from[i-1];
+        from[QO+2]  <= {q11_25, q10_25, q01_25, q00_25};
+        fromb[QO+2] <= {q11_25b, q10_25b, q01_25b, q00_25b};
+        for (int i = QO + 3; i <= HIT; i++) begin
+            from[i]  <= from[i-1];
+            fromb[i] <= fromb[i-1];
+        end
 
         // 30
-        t00_30 <= lk_data[from[HIT][1:0]];
-        t01_30 <= lk_data[from[HIT][3:2]];
-        t10_30 <= lk_data[from[HIT][5:4]];
-        t11_30 <= lk_data[from[HIT][7:6]];
-
-        // 31, 32, 33, 34 (channel 3 is the alpha)
-        for (int ch = 0; ch < 4; ch++) begin
-            gapu_30[ch]  <= $signed({1'b0, t01[8*ch +: 8]}) - $signed({1'b0, t00[8*ch +: 8]});
-            gapl_30[ch]  <= $signed({1'b0, t11[8*ch +: 8]}) - $signed({1'b0, t10[8*ch +: 8]});
-            leftu_30[ch] <= t00[8*ch +: 8];
-            leftl_30[ch] <= t10[8*ch +: 8];
-            upper_31[ch] <= lerp_u(leftu_30[ch], gapu_30[ch], fu[HIT+2]);
-            lower_31[ch] <= lerp_u(leftl_30[ch], gapl_30[ch], fu[HIT+2]);
-            gap_32[ch]   <= $signed({2'd0, lower_31[ch]}) - $signed({2'd0, upper_31[ch]});
-            up_32[ch]    <= upper_31[ch];
-            tex_32[ch]   <= lerp_v(up_32[ch], gap_32[ch], fv[HIT+4]);
+        for (int k = 0; k < 4; k++) begin
+            texel_30[k]  <= lk_data[{1'b0, from[HIT][2*k +: 2]}];
+            texel_30b[k] <= lk_data[{1'b1, fromb[HIT][2*k +: 2]}];
         end
 
-        // 33, 34: the two levels. First the colour's f/16 (four shifted copies
-        // added up), then what is done with it: the first visit keeps the
-        // colour less that share, the second adds its own share to what was
-        // kept. (One stage in the sibling; at 100 MHz it is two.)
+        // 35, 36: the two levels. Without a second one the fraction is 0, and what the second filter gives is of no weight.
         for (int ch = 0; ch < 4; ch++) begin
-            share_33[ch] <= share16(tex_32[ch], sa[MIX].frac);
-            t_33[ch]     <= tex_32[ch];
-            if (sv[TEX-1] && sa[TEX-1].h) own_33[ch] <= {t_33[ch], 4'd0} - share_33[ch];
-            tex_33[ch] <= sa[TEX-1].trilinear ? 8'((own_33[ch] + share_33[ch]) >> 4) : t_33[ch];
+            t_33[ch]   <= tex_32[ch];
+            gap_33[ch] <= $signed({1'b0, tex_32b[ch]}) - $signed({1'b0, tex_32[ch]});
+            tex_33[ch] <= lerp_level(t_33[ch], gap_33[ch], sa[TEX-1].frac);
         end
-        merged <= sv[TEX-1] && sa[TEX-1].h && !rst;
 
         // 34
         c_34 <= sa[TEX].texture ? {modulate(tex_33[3], by1[3]), modulate(tex_33[2], by1[2]),
@@ -545,8 +552,8 @@ module shade_pipe #(
             on_the_way <= '0;
             room       <= 1'b1;
         end else begin
-            on_the_way <= on_the_way + CW'(emit) - CW'(merged) - CW'(out_valid);
-            room       <= (on_the_way + CW'(emit) - CW'(merged) - CW'(out_valid)) != CW'(DEPTH);
+            on_the_way <= on_the_way + CW'(emit) - CW'(out_valid);
+            room       <= (on_the_way + CW'(emit) - CW'(out_valid)) != CW'(DEPTH);
         end
     end
 
@@ -554,13 +561,8 @@ module shade_pipe #(
 
     // ---- the pipeline's own claims, checked in simulation -------------------------
 `ifndef SYNTHESIS
-    logic [3:0] f_first;
-    always_ff @(posedge clk) if (sv[MIX] && sa[MIX].h) f_first <= sa[MIX].frac;
-
     always_ff @(posedge clk) begin
         if (!rst) begin
-            assert (!(sv[MIX] && sa[MIX].trilinear && !sa[MIX].h && sa[MIX].frac != f_first))
-                else $error("with trilinear levels, a pixel's second visit has another fraction than its first");
             assert (!(emit && in_trilinear && !(in_texture && in_frac != 4'd0)))
                 else $error("shade_pipe: a pixel of two levels without a texture, or whose second level has no weight");
         end

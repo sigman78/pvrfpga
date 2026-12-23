@@ -235,7 +235,7 @@ seeds: $(BUILD)/$(TOP).json $(LPF) $(FLOORPLAN)
 	@python scripts/seed_table.py $(patsubst %,$(BUILD)/seeds/%.log,$(SEEDS))
 
 $(BUILD)/$(TOP).config: $(BUILD)/$(TOP).json $(LPF) $(FLOORPLAN)
-	nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $(SEED) --pre-place $(FLOORPLAN) \
+	timeout $(SEED_LIMIT) nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $(SEED) --pre-place $(FLOORPLAN) \
 	    --textcfg $@ --report $(BUILD)/$(TOP).report.json -q -l $(BUILD)/nextpnr.log
 	@grep -E "TRELLIS_(FF|COMB|IO):|DP16KD:|MULT18X18D:|EHXPLLL:" $(BUILD)/nextpnr.log | tail -n 6
 	@grep -E "Max frequency" $(BUILD)/nextpnr.log | tail -n 4

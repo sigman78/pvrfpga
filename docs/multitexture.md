@@ -224,6 +224,9 @@ registers, but no pixel uses it yet: the placement carries the cache and the add
 - Checks: 46 frames and 8 of `halls` the model's images and blocks (with the second lookup idle); proof; the unit test with eight words, also at the design's size; 11 of 11 deliberate faults stopped, one only after the test ran at that size.
 - **Not shown:** a second filter (Fable's estimate for all of the first step was 3,500 LUT4, of which 1,150 are here), and any gain in clocks.
 
+**Built for the two MIP levels** (branch `dual-texturing`, `hist/2026-12-22-two-levels-a-clock.md`): a trilinear pixel takes one clock. In simulation `halls` without light maps takes 458,015 clocks, as estimated; with light maps as a second pass 775,808
+(-15.3%). On the board 15% less in both. Below is what was expected before it was built. The second bilinear filter that this added is what the second texture would use as well.
+
 What there would be to gain, `halls`, clocks. "Now" is measured on 338bfa1, the rest is Fable's estimate, made before the cache had two lookups:
 
 | | now | both MIP levels in one clock | both textures in one clock as well |

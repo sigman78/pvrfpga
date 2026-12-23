@@ -117,6 +117,7 @@ def give(dut, n, case):
     # The level is worked out before the pipeline (rtl/shade/rast_level.sv, test_rast_level.py).
     last = max(case["nu"], case["nv"]) if mode >> 7 & 1 and case["levels"] else 0
     level, _, frac = rm.mip_levels(case["q"], case["base"], last)
+    level, frac = case.get("level", (level, frac))
     dut.in_level.value, dut.in_frac.value = level, frac
     dut.in_dither.value = mode >> 3 & 1
     dut.in_texture.value = mode >> 4 & 1
@@ -347,6 +348,40 @@ async def beyond_a_textures_sides(dut):
     assert len({colour for _, colour in got}) > 1000
 
 
+@cocotb.test()
+async def two_levels_are_each_of_them_weighted(dut):
+    """A trilinear pixel is its level's colour and the next level's, weighted, whatever the wrap modes, the filter, the
+    texel format and the shape of the texture. Pixels go in by threes: of both levels,
+    of the one, of the next. Both first, so that it is that pixel which has to ask for the blocks."""
+    await start(dut, 8, 0.1)
+    rng = random.Random(12)
+    group, seen = [], set()
+    for _ in range(2000):
+        nu, nv = rng.choice([(rng.randint(1, 8), rng.randint(1, 8)), (rng.randint(1, 8), 0), (0, rng.randint(1, 8))])
+        level = rng.choice([0, max(nu, nv) - 1, rng.randrange(max(nu, nv))])
+        frac, bilinear, wrap, form = rng.randint(1, 15), rng.random() < 0.7, rng.randrange(3) | rng.randrange(3) << 2, rng.randrange(3)
+        q = rng.choice([1 << 28, 1 << 31, rng.randrange(1 << 27, 1 << 31)])
+        # At most 1.5 textures beyond either side, and close to a side often.
+        s, t = (int(rng.choice([rng.uniform(-1.5, 2.5), rng.choice([-1, 0, 1, 2]) + rng.uniform(-0.1, 0.1)]) * (1 << n) * q / 4096) for n in (nu, nv))
+        same = dict(nu=nu, nv=nv, levels=1, base=0, x=0, y=0, depth=0, r=255, g=255, b=255, alpha=255, q=q, s=s & 0xFFFFFFFF, t=t & 0xFFFFFFFF,
+                    address=64 * rng.randrange(400), wrap=wrap, format=form)
+        mode = 1 << 4 | bilinear << 5 | 1 << 7
+        group += [dict(same, mode=mode | 1 << 10, level=(level, frac)), dict(same, mode=mode, level=(level, 0)), dict(same, mode=mode, level=(level + 1, 0))]
+        seen.add((wrap, bilinear))
+    assert len(seen) == 18
+    before = []
+    got = await run_group(dut, 0, group, rng, 0.0, before=before)
+    assert [n for n, _ in got] == [n & 0xFFF for n in range(len(group))]
+    wrong = []
+    for n in range(0, len(group), 3):
+        both, one, two = ([rgb >> 16, rgb >> 8 & 255, rgb & 255, alpha] for rgb, alpha in before[n:n + 3])
+        if both != [a + ((b - a) * group[n]["level"][1] >> 4) for a, b in zip(one, two)]:
+            wrong.append((n, one, two, both))
+    for n, one, two, both in wrong[:5]:
+        cocotb.log.error(f"{one} and {two} make {both}: {group[n]}")
+    assert not wrong, f"{len(wrong)} of {len(group) // 3} pixels of two levels differ"
+
+
 def wraps_word(wrap):
     return wrap[0] | wrap[1] << 2
 
@@ -358,7 +393,7 @@ def test_shade_pipe():
     runner.build(
         sources=[ROOT / "sim" / "cocotb" / "tb_shade.sv", rtl / "shade" / "shade_pipe.sv", rtl / "shade" / "dither.sv", rtl / "shade" / "rast_persp.sv",
                  rtl / "shade" / "rast_recip.sv", rtl / "common" / "leading_zeros.sv", rtl / "shade" / "rast_fog.sv", rtl / "shade" / "rast_queue.sv",
-                 rtl / "shade" / "rast_cache.sv", rtl / "shade" / "rast_texram.sv", rtl / "common" / "delay_line.sv",
+                 rtl / "shade" / "rast_cache.sv", rtl / "shade" / "rast_texram.sv", rtl / "shade" / "rast_bilinear.sv", rtl / "common" / "ram_write_or_read.sv", rtl / "common" / "delay_line.sv",
                  rtl / "common" / "ram_dual_clock.sv", rtl / "common" / "promise.sv"],
         hdl_toplevel="tb_shade",
         build_args=["-Wall", "-Wno-fatal", "--assert"],

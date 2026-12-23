@@ -43,33 +43,57 @@ struct World {
 };
 
 // The texture cache, counted only: sets of one or two blocks of `block` words, a block's set is its number's
-// lowest bits. With two, a block that is fetched takes the place of the one not used last. An address's lowest two bits
-// are its quarter; each quarter notes for itself which of a set's two it used last, the quarter that misses decides, and
-// then all four note the new one. This is the rule of rtl/shade/rast_cache.sv, and the bench holds the RTL's fetches to it.
+// lowest bits. With two, a block that is fetched takes the place of the one that was not filled last. This is the rule of
+// rtl/shade/rast_cache.sv, and the bench holds the RTL's fetches to it.
+//
+// A lookup is of all the texels a pixel needs, up to four from each of two MIP levels. They must be there together, so it fetches the first
+// that is missing and looks again, until none is: a block of the one level can push out one of the other, which is then fetched again
+// (`twice`). At most two of a lookup's blocks are of one set, one of each level, so that ends. With one block in a set it need not, so there each
+// address is looked up for itself.
 struct TexCache {
     int block, sets, ways;
     std::vector<uint32_t> kept;                    // block number + 1, or 0; a set's blocks side by side
-    std::array<std::vector<uint8_t>, 4> last;      // for each quarter and set: the way used last
-    uint64_t looked = 0, fetched = 0;
+    std::vector<uint8_t> filled;                   // for each set: the way filled last
+    uint64_t looked = 0, fetched = 0, twice = 0;
+    uint64_t asked = 0;                            // a sum over the lookups and each one's different blocks, whatever their order;
+                                                   // clear() leaves it. Two that asked for the same blocks have the same
     TexCache(int block_words, int n, int in_a_set = 1) : block(block_words), sets(n), ways(in_a_set) { clear(); }
     void clear() {
         kept.assign(size_t(sets * ways), 0);
-        for (auto& notes : last) notes.assign(size_t(sets), 1);      // the first way is filled first
-        looked = fetched = 0;
+        filled.assign(size_t(sets), 1);            // the first way is filled first
+        looked = fetched = twice = 0;
     }
-    void use(uint32_t addr) {
-        uint32_t b = addr / uint32_t(block), set = b % uint32_t(sets), quarter = addr & 3;
-        looked++;
-        for (int w = 0; w < ways; w++) {
-            if (kept[set * uint32_t(ways) + uint32_t(w)] == b + 1) {
-                last[quarter][set] = uint8_t(w);
-                return;
-            }
-        }
-        uint32_t way = ways == 2 ? !last[quarter][set] : 0;
+    bool has(uint32_t addr) const {
+        uint32_t b = addr / uint32_t(block), at = b % uint32_t(sets) * uint32_t(ways);
+        return kept[at] == b + 1 || kept[at + uint32_t(ways) - 1] == b + 1;
+    }
+    void fetch(uint32_t addr) {
+        uint32_t b = addr / uint32_t(block), set = b % uint32_t(sets), way = ways == 2 ? !filled[set] : 0;
         kept[set * uint32_t(ways) + way] = b + 1;
+        filled[set] = uint8_t(way);
         fetched++;
-        for (auto& notes : last) notes[set] = uint8_t(way);
+    }
+    void use(uint32_t addr) { use(&addr, 1); }
+    void use(const uint32_t* addr, int count) {
+        looked += uint64_t(count);
+        for (int i = 0; i < count; i++) {
+            bool before = false;
+            for (int j = 0; j < i; j++) before |= addr[j] / uint32_t(block) == addr[i] / uint32_t(block);
+            uint64_t x = (addr[i] / uint32_t(block) + 1) * 0x9E3779B97F4A7C15u;
+            if (!before) asked += x ^ x >> 32;
+        }
+        if (ways == 1) {
+            for (int i = 0; i < count; i++)
+                if (!has(addr[i])) fetch(addr[i]);
+            return;
+        }
+        for (int i = 0, most = 0; i < count; i++)
+            if (!has(addr[i])) {
+                twice += i < most;
+                fetch(addr[i]);
+                most = i > most ? i : most;
+                i = -1;
+            }
     }
 };
 

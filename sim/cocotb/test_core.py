@@ -454,6 +454,7 @@ def test_core():
             rtl / "common" / "sync_ff.sv",
             rtl / "common" / "cdc_event.sv",
             rtl / "common" / "ram_dual_clock.sv",
+            rtl / "common" / "ram_write_or_read.sv",
             rtl / "mem" / "mem_regs.sv",
             rtl / "mem" / "mem_bist.sv",
             rtl / "mem" / "mem_arbiter.sv",

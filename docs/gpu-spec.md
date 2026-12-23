@@ -220,7 +220,7 @@ Mode word:
 | TEX-7 | Affine mapping | equal 1/w at the three vertices | `OK` |
 | TEX-8 | Magnification and minification filter | NEAREST or LINEAR (4 fraction bits each way), one bit for both | `OK` |
 | TEX-9 | Separate min and mag filters | none | `?` |
-| TEX-10 | MIP filter | none, NEAREST level, or LINEAR between two levels. LINEAR takes a pixel a second clock, but only where the second level has a weight | `OK` |
+| TEX-10 | MIP filter | none, NEAREST level, or LINEAR between two levels. LINEAR takes no clock more: both levels are looked up and filtered in one (`hist/2026-12-22-two-levels-a-clock.md`) | `OK` |
 | TEX-11 | Mipmapping | per material. **Enabled**, for a texture that has a mip chain: the level or levels are selected automatically, from the LOD plus the LOD bias (TEX-12). **Disabled**: a fixed level (TEX-13). A texture without a mip chain is sampled from level 0. The LOD: once a triangle from the planes' steps, then per pixel by 1/w | `OK` |
 | TEX-12 | LOD bias | per material, with mipmapping enabled: offsets the automatic LOD | `OK` |
 | TEX-13 | Fixed level | per material, with mipmapping disabled: every pixel is sampled from that level, by default the topmost, 0 (`hist/2026-12-22-fixed-level.md`) | `OK` |

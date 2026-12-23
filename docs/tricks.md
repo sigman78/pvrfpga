@@ -83,7 +83,8 @@ With one queue none of its registers is among the slow ones (`hist/2026-12-22-se
 *Applies* where a few late bits belong to a wide word and there is a queue behind anyway. The queue is then also the delay line.
 
 **17. A write port that is idle while you read is a second read port.** The texture cache is never read while it is filled, so the port that fills it can look up as well: twice the
-lookups from the same block RAMs, 1,150 LUT4 (Fable's idea; prototype, `multitexture.md`). It is not free: twice the words come out of the same RAMs, and the routing got slow (14 of 16 seeds, one never routed). With trick 5 it is 16 of 16. The first thought was a second cache at 16 to 22 block RAMs.
+lookups from the same block RAMs, 1,150 LUT4 (Fable's idea; prototype, `multitexture.md`). It is not free: twice the words come out of the same RAMs, and the routing got slow (14 of 16 seeds, one never routed). With trick 5 it is 16 of 16. In the design since, for the two MIP levels of a trilinear pixel: `halls` 22% fewer clocks in simulation, 15% on the board.
+The next level's coordinates cost nothing but a shift, since rounding down twice is rounding down once. The first thought was a second cache at 16 to 22 block RAMs.
 With it: **a simpler rule may be nearly as good.** "Not filled last" for "not used last" costs 2 to 3% more fetches in the worst scenes and takes the notes from four memories with a write for every hit to one
 bit a set. Count it in the model first; it took minutes.
 *Applies* to every memory that is filled in one phase and read in another: tables, the frame's copy, the tile's colours. The ECP5's block RAM has two full ports up to 18 bits wide.
@@ -119,6 +120,9 @@ stayed the same to the clock after a repair for perspective only, and did not (`
 - **Judging by one seed, or by the count that pass.** Edits that change no logic move the slow path. 16 seeds, and the row of the register that was changed.
 - **A trial netlist that was not looked into.** What nobody uses, synthesis removes: a prototype's second read path was gone, and its 16 good placements said nothing about it. Count the registers that should be there.
 - **A placement without a time limit.** One seed that does not route holds up everything behind it, and slow routing is a result to read, not to wait for.
+- **A region whose side has no site on it.** nextpnr's refinement can push a cell out of its region and then looks for a new site at the region's nearest point for ever: 3 of 57 placements hung.
+  Sides on rows and columns that have a site for the cell cannot (`scripts/ram_floorplan.py`). Found by reading the placer's source, in minutes, after two rounds of calling it bad luck.
+- **A checker that follows what it checks.** The bench replayed the blocks the hardware asked for, so asking for too many was right by definition. It now also adds up what each pixel should ask for, from the model.
 - **Committing a timing change before its placements are read** (af7f763). And place exactly the source that is committed.
 - **Both textures at one visit**, for the clocks: with one lookup a clock it is only 1 to 3% faster than a second pass over the triangles, since the lookups are the work
   (`multitexture.md`). Look for what the bottleneck does, not for how often the pipeline is entered.

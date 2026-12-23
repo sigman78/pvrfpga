@@ -21,11 +21,11 @@ cover: depth 16
 smtbmc yices
 
 [script]
-read_slang --top rast_cache -D FORMAL -G AW=7 -G BLOCK=3 -G SETS=2 rast_cache.sv rast_texram.sv ram_dual_clock.sv promise.sv
+read_slang --top rast_cache -D FORMAL -G AW=7 -G BLOCK=3 -G SETS=2 rast_cache.sv rast_texram.sv ram_write_or_read.sv promise.sv
 prep -top rast_cache
 
 [files]
 rtl/shade/rast_cache.sv
 rtl/shade/rast_texram.sv
-rtl/common/ram_dual_clock.sv
+rtl/common/ram_write_or_read.sv
 rtl/common/promise.sv

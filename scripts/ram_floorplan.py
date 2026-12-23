@@ -52,7 +52,10 @@ CACHE_PITCH = 6
 CACHE_WORDS = r"u_cache\.g_quarter\[(\d+)\]\.g_way\[(\d+)\]\.u_words\.g_block\[(\d+)\]\.(?:g_ram\.)?u_ram\.mem\.0\.0$"
 CACHE_TAGS = r"u_cache\.g_quarter\[(\d+)\]\.g_way\[(\d+)\]\.u_tags\.mem\.0\.0$"
 
-# The multipliers whose names match stay within x0, y0 to x1, y1.
+# The multipliers whose names match stay within x0, y0 to x1, y1. The sides are moved in to the outermost rows and columns of
+# multipliers there: with a side between two rows nextpnr can hang. Its refinement lets a swap push a cell out of its region, then
+# looks for a new site around the nearest point of the region, a few tiles each way, for as long as it takes; so at that point there has to be one
+# (docs/hist/2026-12-22-two-levels-a-clock.md).
 KEEP = [("attr", r"u_shade\.u_attr\.", (0, 24, 60, 60)),
         ("span", r"u_shade\.s_[xy][lh]\[", (0, 0, 72, 60)),
         ("texel", r"u_pipe\.(?:c_34|share_36)", (36, 24, 84, 60))]
@@ -92,7 +95,11 @@ if CACHE_AT >= 0:
             cell.setAttr("BEL", rows[ys[2 + int(m.group(2))]][-1 - column])      # rows are from the right
             placed += 1
 kept = 0
-for region, pattern, box in KEEP:
+mults = [ctx.getBelLocation(bel) for bel in ctx.getBels() if ctx.getBelType(bel) == "MULT18X18D"]
+for region, pattern, (x0, y0, x1, y1) in KEEP:
+    across = [at.x for at in mults if x0 <= at.x <= x1]
+    down = [at.y for at in mults if y0 <= at.y <= y1]
+    box = (min(across), min(down), max(across), max(down))
     found = [name for name, cell in ctx.cells if cell.type == "MULT18X18D" and re.search(pattern, name)]
     if not found:
         missing.append(pattern)

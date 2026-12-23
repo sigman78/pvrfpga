@@ -33,6 +33,14 @@ def short(name):
     return name.replace("u_core.", "")
 
 
+def other_clocks(text):
+    """The other clocks that miss their target: [(name, MHz, target)]."""
+    last = {}
+    for clock, mhz, verdict, target in re.findall(r"Max frequency for clock\s+'([^']+)': ([\d.]+) MHz \((PASS|FAIL) at ([\d.]+) MHz\)", text):
+        last[clock] = (float(mhz), verdict, float(target))
+    return [(clock, mhz, target) for clock, (mhz, verdict, target) in last.items() if verdict == "FAIL" and clock != CLOCK]
+
+
 def worst_path(text):
     speeds = re.findall(r"Max frequency for clock\s+'" + re.escape(CLOCK) + r"': ([\d.]+) MHz \((PASS|FAIL) at ([\d.]+) MHz\)", text)
     if not speeds:
@@ -130,6 +138,11 @@ def main(paths):
     met = sum(r["met"] for _seed, r in rows)
     print(f"{met} of {len(rows)} seeds meet {rows[0][1]['target']:.2f} MHz; {min(speeds):.2f} to {max(speeds):.2f} MHz, "
           f"middle {statistics.median(speeds):.2f}, mean {statistics.mean(speeds):.2f}")
+    for seed in [Path(p).stem for p in paths if Path(p).stem not in {seed for seed, _r in rows}]:
+        print(f"seed {seed}: no result; it was stopped, or did not route")
+    for p in paths:
+        for clock, mhz, target in other_clocks(Path(p).read_text()):
+            print(f"seed {Path(p).stem}: ANOTHER CLOCK FAILS: {clock} {mhz:.2f} MHz, {target:.2f} needed")
     reports = [Path(p).with_suffix(".json") for p in paths]
     ends_table([path for path in reports if path.exists()], rows[0][1]["target"])
 

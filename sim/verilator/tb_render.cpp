@@ -90,19 +90,23 @@ struct Bench {
     }
     // The texture cache: every lookup that finds all it needs is done by the model's cache too (TexCache, two ways of 256 sets), and by then both
     // must have fetched as many blocks. An image does not show a block that is pushed out too soon.
+    // That follows what the RTL asks for. That it asks for the blocks its pixels need and for no others is `asked`, against the model's frame.
     TexCache cache{64, 256, 2};
     long lookups = 0, wrong_fetches = 0;
     template <class R> void see_cache(R* r) {
         if (r->tb_render__DOT__u_render__DOT__u_cache__DOT__state == 0) cache.clear();      // C_FORGET
-        if (!r->tb_render__DOT__u_render__DOT__u_cache__DOT__v3 || r->tb_render__DOT__u_render__DOT__u_cache__DOT__ok3 != 15) return;
+        if (!r->tb_render__DOT__u_render__DOT__u_cache__DOT__v3 || r->tb_render__DOT__u_render__DOT__u_cache__DOT__ok3 != 255) return;
         lookups++;
-        for (unsigned quarter = 0; quarter < 4; quarter++) {
+        uint32_t addr[8];
+        int count = 0;
+        for (unsigned quarter = 0; quarter < 8; quarter++) {        // four of the pixel's level, four of the next
             if (!(r->tb_render__DOT__u_render__DOT__u_cache__DOT__need3 >> quarter & 1)) continue;
             uint32_t block = 0;
             for (unsigned i = 0; i < 18; i++)
                 block |= (r->tb_render__DOT__u_render__DOT__u_cache__DOT__block3[(18 * quarter + i) / 32] >> (18 * quarter + i) % 32 & 1) << i;
-            cache.use(block << 6 | quarter);
+            addr[count++] = block << 6 | (quarter & 3);
         }
+        cache.use(addr, count);
         if (cache.fetched != r->tb_render__DOT__u_render__DOT__u_cache__DOT__fetches && wrong_fetches++ < 3)
             std::printf("    texture lookup %ld: %u blocks fetched, the model %llu\n", lookups, unsigned(r->tb_render__DOT__u_render__DOT__u_cache__DOT__fetches),
                         (unsigned long long)cache.fetched);
@@ -280,6 +284,7 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
         b.write(0x44, 0x100 | uint32_t(pass.target.nv) << 4 | uint32_t(pass.target.nu));
         uint32_t q0 = b.read(0x34), r0 = b.read(0x38), p0 = b.read(0x30);
         b.write(0x00, 3);
+        const uint64_t asked0 = b.cache.asked;
         b.draw(b.clock + 2'000'000, pass_records);
         if (b.dut->busy) {
             std::printf("%s: pass %zu did not finish\n", name.c_str(), k);
@@ -294,6 +299,10 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
             if (wrong++ < 4) std::printf("    word %zu: %04x, the model %04x\n", a, unsigned(mem[pass.target.base + a]), unsigned(drawn.mem[pass.target.base + a]));
         }
         uint32_t q = b.read(0x34) - q0, r = b.read(0x38) - r0;
+        if (b.cache.asked - asked0 != ps.shade.caches[0].asked) {
+            std::printf("%s: pass %zu asked for other texture blocks than the model\n", name.c_str(), k);
+            passes_ok = false;
+        }
         if (wrong || q != ps.hsr.quads || r != ps.shade.hw_fetches || b.read(0x30) != p0) {
             std::printf("%s: pass %zu into the texture at %06x, %d x %d: %ld of %zu words differ; quads %u (the model %llu), "
                         "shading records %u (the model %llu)\n", name.c_str(), k, pass.target.base, 1 << pass.target.nu,
@@ -320,6 +329,7 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     long hsr0 = b.hsr_clocks, shading0 = b.shade_clocks, waiting0 = b.waiting_clocks;
     long a_idle0 = b.a_idle_clocks, b_idle0 = b.b_idle_clocks;
     const long wrong_fetches0 = b.wrong_fetches;
+    const uint64_t asked0 = b.cache.asked;
     b.draw(b.clock + 8'000'000, pb);
     if (b.dut->busy) {
         std::printf("%s: the frame did not finish\n", name.c_str());
@@ -417,7 +427,9 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     if (!world.before.empty())
         std::printf("  before it %zu passes into textures: %llu clocks; %s\n", world.before.size(), (unsigned long long)pass_clocks,
                     passes_ok ? "the textures are the model's" : "NOT the model's");
-    bool ok = !differ && passes_ok && quads == stats.hsr.quads && fetched == stats.shade.hw_fetches && dropped == passed_over && b.wrong_setups == wrong0 && b.wrong_fetches == wrong_fetches0 && blocks == b.cache.fetched &&
+    const bool asked_ok = b.cache.asked - asked0 == stats.shade.caches[0].asked;
+    if (!asked_ok) std::printf("  the pixels asked for other texture blocks than the model's\n");
+    bool ok = asked_ok && !differ && passes_ok && quads == stats.hsr.quads && fetched == stats.shade.hw_fetches && dropped == passed_over && b.wrong_setups == wrong0 && b.wrong_fetches == wrong_fetches0 && blocks == b.cache.fetched &&
               look_ok && shaded == long(stats.shade.fragments) && not_drawn == clear;
     if (b.dut->model_errors) {
         std::printf("  the SDRAM model counted %u broken rules\n", b.dut->model_errors);

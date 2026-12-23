@@ -370,10 +370,10 @@ module tile_render #(
     logic                     blend_room, pipe_ready;
     assign px_ready = pipe_ready && blend_room;
     logic                     lk_valid, lk_hit, lk_miss, cache_busy;
-    logic [3:0]               lk_need;
-    logic [3:0][AW-BLOCK-1:0] lk_block;
-    logic [3:0][BLOCK-3:0]    lk_word;
-    logic [3:0][15:0]         lk_data;
+    logic [7:0]               lk_need;
+    logic [7:0][AW-BLOCK-1:0] lk_block;
+    logic [7:0][BLOCK-3:0]    lk_word;
+    logic [7:0][15:0]         lk_data;
 
     shade_pipe #(.AW(AW), .IW($bits(number_t)), .BLOCK(BLOCK)) u_pipe (
         .clk, .rst,
