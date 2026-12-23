@@ -33,7 +33,17 @@ On the board (39 frames, all the model's image), the third frame after loading:
 | bilinear, light maps | 780,512 | 788,052 (+1.0%) | 106.8 to 105.7 |
 | bilinear, no light maps | 527,243 | 532,919 (+1.1%) | 158.1 to 156.4 |
 
-The board gains less than the simulation without light maps, and takes 3 to 18% more clocks in all. Why was not looked into. A single frame there varies by about 5% from one run to the next.
+**Why the board gains less without light maps: the display.** It reads a line of 640 words every 2,667 clocks from the memory that the finished tiles are written to. The table above is without it. With `-load 1`, which is a reader like it:
+
+| | before | now |
+| --- | --- | --- |
+| trilinear, no light maps | 689,678 | 603,299 (-12.5%) |
+| trilinear, light maps | 986,214 | 840,756 (-14.7%) |
+| bilinear, light maps | 820,924 | 823,807 (+0.4%) |
+| bilinear, no light maps | 591,287 | 592,531 (+0.2%) |
+
+The board takes 4 to 11% less than that (the bench's reader has no pause between the pictures, the display has). Without light maps trilinear is now within 2% of bilinear: what is left is the memory, not the texture pipe. **What is to be faster is judged with `-load 1`
+from here on.** A single frame on the board varies by about 5% from one run to the next.
 
 ## Cost and clock
 
