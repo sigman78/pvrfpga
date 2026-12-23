@@ -321,7 +321,7 @@ module tile_shade #(
     logic [15:0] p_lod;
     logic [3:0]  p_last;                    // the texture's last level, or 0
     logic        p_trilinear;
-    logic        p_named;                   // p_lod is the level itself
+    logic        p_fixed;                   // fixed MIP level: p_lod is it
     logic [3:0]  l_valid;                   // P's pixel, one to four clocks later
     logic [3:0]  l_level, l_frac;
     logic        l_two;
@@ -330,7 +330,7 @@ module tile_shade #(
         .clk,
         .q         (p.q),
         .lod_base  (p_lod),
-        .named     (p_named),
+        .fixed     (p_fixed),
         .last_level(p_last),
         .trilinear (p_trilinear),
         .level     (l_level),
@@ -521,7 +521,7 @@ module tile_shade #(
             p.t          <= value[4];
             p.q          <= value[5];
             p_lod        <= v_modes[15:0];
-            p_named      <= v_modes[29];
+            p_fixed      <= v_modes[29];
             p.filter     <= v_modes[17];
             p_last       <= !(v_modes[18] && v_modes[22]) ? 4'd0 : (v_modes[56 +: 4] > v_modes[60 +: 4]) ? v_modes[56 +: 4] : v_modes[60 +: 4];
             p_trilinear  <= v_modes[19] && v_modes[16] && !v_none;     // (with p_last 0 there is no second level)

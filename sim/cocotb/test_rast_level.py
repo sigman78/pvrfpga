@@ -46,8 +46,8 @@ async def levels(dut):
     for q in qs + [0] * LATENCY:
         await FallingEdge(dut.clk)
         if len(on_the_way) == LATENCY:
-            q_was, base, last, trilinear, named = on_the_way.popleft()
-            q_was = 1 << 31 if named else q_was        # the level is `base` alone
+            q_was, base, last, trilinear, fixed = on_the_way.popleft()
+            q_was = 1 << 31 if fixed else q_was        # a fixed MIP level: `base` alone
             own, after, frac = rm.mip_levels(q_was, base, last)
             got = int(dut.level.value), int(dut.frac.value), int(dut.two.value)
             assert own == rm.mip_level(q_was, base, last)
@@ -60,8 +60,8 @@ async def levels(dut):
         base, last = near_a_border(q)
         dut.q.value, dut.lod_base.value, dut.last_level.value = q, base, last
         dut.trilinear.value = trilinear = rng.getrandbits(1)
-        dut.named.value = named = int(rng.random() < 0.2)
-        on_the_way.append((q, base, last, trilinear, named))
+        dut.fixed.value = fixed = int(rng.random() < 0.2)
+        on_the_way.append((q, base, last, trilinear, fixed))
     assert seen >= set(range(11)) | {15} and fractions == set(range(16)) and twos > 3000 and on_a_level > 1000
 
 

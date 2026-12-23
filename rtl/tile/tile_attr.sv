@@ -29,7 +29,7 @@
 // line of stages (13 clocks, 18 multipliers), the first when the reciprocal
 // is nearly there; the eight products of the MIP word go through one
 // multiplier of 34 x 34 bits. From `start` to `done`: 44 clocks without a
-// texture, 47 with a named level, 70 with the MIP word.
+// texture, 47 with a fixed level, 70 with the MIP word.
 module tile_attr (
     input  logic          clk,
     input  logic          rst,        // synchronous, active high
@@ -63,7 +63,7 @@ module tile_attr (
     /* verilator lint_on UNUSEDSIGNAL */
 
     wire textured = look[0];
-    wire named    = look[9];
+    wire fixed    = look[9];
 
     // Q, S, T on the triangle's scale.
     logic [3:0]         emin, by [3];
@@ -405,7 +405,7 @@ module tile_attr (
             end
             7'd46: begin
                 most <= '0;
-                if (named) begin
+                if (fixed) begin
                     done <= 1'b1;
                     step <= 7'd0;
                 end
@@ -468,7 +468,7 @@ module tile_attr (
     // The record as Pass 2B reads it (sim/ref_model/format.hpp, fields 0 to 20).
     always_comb begin
         for (int i = 0; i < 6; i++) record[96 * i +: 96] = plane[i];
-        record[32 * 18 +: 32] = textured ? {2'd0, named, look[69:64], look[8], look[5], look[4], look[3], look[2], look[1], 1'b1, lod}
+        record[32 * 18 +: 32] = textured ? {2'd0, fixed, look[69:64], look[8], look[5], look[4], look[3], look[2], look[1], 1'b1, lod}
                                          : {10'd0, look[5], look[4], 20'd0};
         record[32 * 19 +: 32] = textured ? look[63:32] : 32'd0;
         record[32 * 20 +: 24] = {look[87:72], 2'd0, look[88], look[7], look[12], look[6], look[71:70]};
