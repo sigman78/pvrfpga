@@ -221,12 +221,14 @@ $(BUILD)/$(TOP).json: $(BOARD_RTL) $(RTL)
 # all the seeds (scripts/seed_table.py): how much of the timing is the design
 # and how much the luck of one placement.
 #   make seeds            make seeds SEEDS="1 2 3"
+# A placement that takes longer than SEED_LIMIT is stopped and left out: the placer has been seen to hang.
 SEEDS ?= 1 2 3 4 5 6 7 8
+SEED_LIMIT ?= 15m
 
 seeds: $(BUILD)/$(TOP).json $(LPF) $(FLOORPLAN)
 	@mkdir -p $(BUILD)/seeds
 	@for n in $(SEEDS); do \
-	    nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $$n --pre-place $(FLOORPLAN) \
+	    timeout $(SEED_LIMIT) nextpnr-ecp5 $(NEXTPNR_DEVICE) --json $< --lpf $(LPF) --seed $$n --pre-place $(FLOORPLAN) \
 	        --textcfg $(BUILD)/seeds/$$n.config --report $(BUILD)/seeds/$$n.json --detailed-timing-report \
 	        -q -l $(BUILD)/seeds/$$n.log > /dev/null 2>&1 & \
 	done; wait

@@ -20,7 +20,7 @@ block RAM placement in general is in the sibling's `docs/timing-notes.md` and is
 | 8 | A tree in place of a loop that overrules itself | the worst path gone, no clock more | 30 LUT4 |
 | 9 | Tell the tool which memory is never read while written | worst seed 84.22 to 86.26 MHz | none: 192 LUT4 fewer |
 | 10 | One queue whose words get a late part | no wait registers, one pointer | none in memory |
-| 17 | A write port that is idle while you read is a second read port | a second lookup in every clock, 0 block RAMs | 1,150 LUT4, and wire: 14 of 16 seeds as tried |
+| 17 | A write port that is idle while you read is a second read port | a second lookup in every clock, 0 block RAMs | 1,150 LUT4, and fixed places for its RAMs (14 of 16 seeds without, 16 with) |
 | 11 | Make the simulation nastier than the chip | hidden dependences show at once | none |
 | 12 | The model says how much work, not only which picture | faults that change no pixel are caught | a counter each |
 
@@ -53,7 +53,8 @@ The real test stays at the end. So the early look needs no interlock and may mis
 
 **5. Block RAMs placed by a script** before the placer runs (`scripts/ram_floorplan.py`; the sibling's idea). Worst / middle seed 73.84 / 80.84 to 88.10 / 90.21 MHz
 (`hist/2026-12-21-block-rams-placed.md`). *Next:* any new memory of more than a few block RAMs, before touching its RTL. Multipliers too: keeping `tile_attr`'s
-in one half took 6 of 8 seeds to 16 of 16.
+in one half took 6 of 8 seeds to 16 of 16. **Do both together:** places for the texture cache's RAMs alone took the two-lookup cache from 14 of 16 seeds to 4,
+since other multipliers were pushed away; those held too, 16 of 16 (`hist/2026-12-22-cache-floorplan.md`). Try positions by placement alone and total wire, 4 minutes for 12.
 
 **6. Count, do not wait.** "Wait" from the end of a pipeline back to its start was the first slow path of the design. Now who sends counts what is on its way
 and stops when the queue at the end could not take it; between the two nothing ever waits, and the flag is a register
@@ -82,7 +83,7 @@ With one queue none of its registers is among the slow ones (`hist/2026-12-22-se
 *Applies* where a few late bits belong to a wide word and there is a queue behind anyway. The queue is then also the delay line.
 
 **17. A write port that is idle while you read is a second read port.** The texture cache is never read while it is filled, so the port that fills it can look up as well: twice the
-lookups from the same block RAMs, 1,150 LUT4 (Fable's idea; prototype, `multitexture.md`). It is not free: twice the words come out of the same RAMs, and the routing got slow (14 of 16 seeds, one never routed). Trick 5 goes with it. The first thought was a second cache at 16 to 22 block RAMs.
+lookups from the same block RAMs, 1,150 LUT4 (Fable's idea; prototype, `multitexture.md`). It is not free: twice the words come out of the same RAMs, and the routing got slow (14 of 16 seeds, one never routed). With trick 5 it is 16 of 16. The first thought was a second cache at 16 to 22 block RAMs.
 With it: **a simpler rule may be nearly as good.** "Not filled last" for "not used last" costs 2 to 3% more fetches in the worst scenes and takes the notes from four memories with a write for every hit to one
 bit a set. Count it in the model first; it took minutes.
 *Applies* to every memory that is filled in one phase and read in another: tables, the frame's copy, the tile's colours. The ECP5's block RAM has two full ports up to 18 bits wide.

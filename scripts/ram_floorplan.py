@@ -15,6 +15,14 @@
 # bits; KEEP_FREE sites at the right end of the row are left out. Every RAM
 # not named is left to the placer.
 #
+# The texture cache (rtl/shade/rast_cache.sv) is 32 block RAMs of texels and 8 of tags. Left alone they stood in
+# three rows, 24 and 48 tiles apart, and the tags anywhere. CACHE gives them the two rows near each other, y = 70 and 82:
+# a quarter's texels of the first way in the one, of the second way in the other, at the same columns, and its
+# two tag memories beside them. After each quarter a column is left free in both rows, for the small RAMs that the placer places.
+# The texture pipe then stands by them, low on the chip, and without more the placer moved other multipliers out of its way, up to
+# 70 tiles from their registers (4 of 16 seeds with the two-lookup cache). So KEEP holds two more groups: the span
+# multipliers of the shading, and those of the texture pipe's colours (docs/hist/2026-12-22-cache-floorplan.md).
+#
 # The multipliers of the shading's set-up (rtl/tile/tile_attr.sv) are kept in
 # the left half of two rows. That is where the placer has them anyway, but the
 # upper of the two rows is nearly full, and in one placement of four it put one of them at
@@ -38,8 +46,16 @@ PLAN = {
     1: [r"u_load\.u_tri2\.mem\.0\.(\d+)$", r"u_load\.u_att\.mem\.0\.(\d+)$", r"u_load\.u_pos2\.mem\.0\.(\d+)$"],
 }
 
+# The texture cache's first column, counted from the left, and the columns of a quarter: four of texels, one of tags, one free.
+CACHE_AT = int(os.environ.get("CACHE_AT", "14"))
+CACHE_PITCH = 6
+CACHE_WORDS = r"u_cache\.g_quarter\[(\d+)\]\.g_way\[(\d+)\]\.u_words\.g_block\[(\d+)\]\.(?:g_ram\.)?u_ram\.mem\.0\.0$"
+CACHE_TAGS = r"u_cache\.g_quarter\[(\d+)\]\.g_way\[(\d+)\]\.u_tags\.mem\.0\.0$"
+
 # The multipliers whose names match stay within x0, y0 to x1, y1.
-KEEP = [("attr", r"u_shade\.u_attr\.", (0, 24, 60, 60))]
+KEEP = [("attr", r"u_shade\.u_attr\.", (0, 24, 60, 60)),
+        ("span", r"u_shade\.s_[xy][lh]\[", (0, 0, 72, 60)),
+        ("texel", r"u_pipe\.(?:c_34|share_36)", (36, 24, 84, 60))]
 
 rows = {}
 for bel in ctx.getBels():
@@ -65,6 +81,15 @@ for row, patterns in PLAN.items():
         for _number, cell in sorted(found, key=lambda e: e[0]):
             cell.setAttr("BEL", rows[ys[row]][at])
             at += 1
+            placed += 1
+if CACHE_AT >= 0:
+    for pattern, last in ((CACHE_WORDS, None), (CACHE_TAGS, 4)):
+        found = [(m, cell) for name, cell in rams for m in [re.search(pattern, name)] if m]
+        if not found:
+            missing.append(pattern)
+        for m, cell in found:
+            column = CACHE_AT + CACHE_PITCH * int(m.group(1)) + (int(m.group(3)) if last is None else last)
+            cell.setAttr("BEL", rows[ys[2 + int(m.group(2))]][-1 - column])      # rows are from the right
             placed += 1
 kept = 0
 for region, pattern, box in KEEP:

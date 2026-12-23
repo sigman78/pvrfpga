@@ -215,9 +215,9 @@ registers, but no pixel uses it yet: the placement carries the cache and the add
 | worst / middle / best in MHz, of those routed | 85.07 / 92.02 / 95.45 | 83.15 / 91.39 / 94.65 |
 | routing time of a seed | 4 to 10 minutes | 10 to 37 minutes, and the one that was stopped |
 
-- **It takes no block RAM, but it does not meet the clock safely yet.** The tag comparison is not the trouble. The routing is: 32 block RAMs give twice the words, and the placer spreads them. The slow registers are the block RAMs'
+- **It takes no block RAM, and meets the clock once its RAMs have fixed places**: 16 of 16 seeds, 84.88 / 91.46 / 94.45 MHz, routing 1 to 5 minutes (`hist/2026-12-22-cache-floorplan.md`; one more seed hung in the placer). The table is from before that. The tag comparison is not the trouble. The routing is: 32 block RAMs give twice the words, and the placer spreads them. The slow registers are the block RAMs'
   output registers (`block_q`, slow in 15 of 15, 84.4 MHz the worst) and the second address path (`sv1_25b`, 83.2). The sibling had the same signs (slow and uneven routing) and cured them by giving its texture RAMs
-  fixed places (`../vgafpga/docs/timing-notes.md`). That is not tried here.
+  fixed places (`../vgafpga/docs/timing-notes.md`). It took that here too, and the multipliers beside them held.
 - **A first round of 16 placements was wrong.** It met the clock with every seed (85.95 the worst), but synthesis had removed the second word path, since nobody used the words. It showed only that the doubled tags are no trouble.
 - **The replacement rule is simpler.** Of a set's two blocks the one goes that was not *filled* last, one bit a set, in place of the one not *used* last. 2 to 3% more blocks in `halls` and `street`,
   none in the other scenes; 0.24% more clocks in `halls`. The old rule with two lookups was not placed.
