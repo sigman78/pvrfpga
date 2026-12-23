@@ -205,20 +205,24 @@ With the first two in both, dual beats the best second pass tried by 1.1% (trili
 was the slow one until b8d6586. Neither is placed. To be tried first by the tags and notes alone, placed, before any of the rest.
 
 **Tried first, as agreed: the cache with two lookups in every clock, alone** (2026-12-22; a prototype outside the repository, on 0107e4e). The second lookup has its own address path and its words end in
-registers, but nobody needs it yet: the placement carries the cache and the addresses, not the second filter.
+registers, but no pixel uses it yet: the placement carries the cache and the addresses, not the second filter.
 
 | | now | with two lookups |
 | --- | --- | --- |
 | block RAMs, multipliers | 151, 91 | **151, 91** |
-| LUT4, registers | 19,416, 26,000 | 19,881, 26,476 |
-| 16 seeds, worst / middle / best in MHz | 85.07 / 92.02 / 95.45 | 85.95 / 89.66 / 95.03, 16 of 16 |
-| the tag comparison (`tag_q`), worst | - | 92.0 |
+| LUT4, registers | 19,416, 26,000 | 20,566, 27,192 |
+| 16 seeds: meet 83.33 MHz | 16 | **14** (one at 83.15, one not routed after 55 minutes) |
+| worst / middle / best in MHz, of those routed | 85.07 / 92.02 / 95.45 | 83.15 / 91.39 / 94.65 |
+| routing time of a seed | 4 to 10 minutes | 10 to 37 minutes, and the one that was stopped |
 
-- **It meets the clock and takes no block RAM.** About 2 MHz of the middle go. What was in doubt, twice the comparisons and a miss over eight words, is not what limits it: that is still the hidden-surface unit.
-- **The notes are simpler, not doubled.** Of a set's two blocks the one goes that was not *filled* last, one bit a set, in place of the one not *used* last. 2 to 3% more blocks in `halls` and `street`,
-  none in the other scenes; 0.24% more clocks in `halls`.
+- **It takes no block RAM, but it does not meet the clock safely yet.** The tag comparison is not the trouble. The routing is: 32 block RAMs give twice the words, and the placer spreads them. The slow registers are the block RAMs'
+  output registers (`block_q`, slow in 15 of 15, 84.4 MHz the worst) and the second address path (`sv1_25b`, 83.2). The sibling had the same signs (slow and uneven routing) and cured them by giving its texture RAMs
+  fixed places (`../vgafpga/docs/timing-notes.md`). That is not tried here.
+- **A first round of 16 placements was wrong.** It met the clock with every seed (85.95 the worst), but synthesis had removed the second word path, since nobody used the words. It showed only that the doubled tags are no trouble.
+- **The replacement rule is simpler.** Of a set's two blocks the one goes that was not *filled* last, one bit a set, in place of the one not *used* last. 2 to 3% more blocks in `halls` and `street`,
+  none in the other scenes; 0.24% more clocks in `halls`. The old rule with two lookups was not placed.
 - Checks: 46 frames and 8 of `halls` the model's images and blocks (with the second lookup idle); proof; the unit test with eight words, also at the design's size; 11 of 11 deliberate faults stopped, one only after the test ran at that size.
-- **Not shown:** a second filter (Fable's estimate for all of the first step was 3,500 LUT4, of which 465 are here), and any gain in clocks.
+- **Not shown:** a second filter (Fable's estimate for all of the first step was 3,500 LUT4, of which 1,150 are here), and any gain in clocks.
 
 What there would be to gain, `halls`, clocks. "Now" is measured on 338bfa1, the rest is Fable's estimate, made before the cache had two lookups:
 
