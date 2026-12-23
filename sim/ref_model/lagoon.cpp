@@ -443,18 +443,25 @@ struct Painter {
         cut([&](P3 e) { return e.z * tall - e.y; }), cut([&](P3 e) { return e.z * tall + e.y; });
         if (s.size() < 3) return;
         if (without == 1 || (mirrored && m.second && m.second->blend == BLEND_SIGNED)) m.second = nullptr;     // no fine detail through water
+        // Before a texture may take the other's place: both of a pair are filtered alike.
+        auto filtered = [&](Material& t) {
+            if (mirrored) t.mip_bias = 1;       // it is seen through moving water
+            if (mirrored || kind == LEAF || without == 5) t.trilinear = false;
+        };
+        filtered(m);
+        if (m.second) {
+            Material two = *m.second;
+            filtered(two), m.second = std::make_shared<const Material>(two);
+        }
         // Two textures mixed by the vertex alpha: where only one of them is seen, it alone is drawn. The same picture, for one's time.
-        if (m.second && m.second->no_tex_alpha && m.second->blend == BLEND_ALPHA) {
+        if (m.second && m.second->no_tex_alpha && m.second->blend == BLEND_ALPHA && m.second->scale == 0) {
             if (std::all_of(s.begin(), s.end(), [](const V& v) { return v.a <= 0; })) m.second = nullptr;
             else if (std::all_of(s.begin(), s.end(), [](const V& v) { return v.a >= 255; })) {
                 m.tex = m.second->tex, m.second = nullptr;
                 for (V& v : s) v.u = v.u2, v.v = v.v2;
             }
         }
-        if (mirrored) m.trilinear = false, m.mip_bias = 1;       // it is seen through moving water
-        if (kind == LEAF) m.trilinear = false;
         if (without == 4) m.fog = false;
-        if (without == 5) m.trilinear = false;
         m.persp_color = without != 3;
         std::vector<Vertex> f;
         for (const V& v : s) {
@@ -495,7 +502,7 @@ struct Key {
 };
 const Key KEYS[8] = {{1.2, {10.5, 1.2, -22}, {-1, 3.6, 0}},   {1.2, {5.2, 2.5, -14.2}, {-0.2, 3.7, 0}}, {1.35, {1.5, 3.7, -7}, {-0.6, 3.7, 0.4}},
                      {1.35, {1.75, 3.7, -0.8}, {-2.4, 3.6, 1.2}}, {1.25, {-0.3, 3.9, 6.3}, {-7.5, 3.4, 5.6}}, {1.15, {-8, 4.6, 13}, {-2.5, 3, 3}},
-                     {1.2, {-15.5, 3.4, 3}, {-1, 3.2, -1}},   {1.3, {-8.5, 1.5, -18.5}, {0, 3.2, -2}}};
+                     {1.2, {-15.5, 3.4, 3}, {-1, 3.2, -1}},   {1.3, {-8.5, 1.6, -18.5}, {0, 3.7, -2}}};
 // Through all keys in turn and back to the first, without a corner in the path or in its speed.
 std::array<P3, 2> camera(double t) {
     t = std::fmod(t + SECONDS, SECONDS);
@@ -857,7 +864,7 @@ struct Lagoon {
             at.shape({{h.at, c, 255, 0, 0}, {h.at + h.along * h.wide, c, 255, 64, 0}, {end + h.along * h.wide, c * 0.8, 255, 64, 127}, {end, c * 0.8, 255, 0, 127}}, fringe, Painter::LEAF);
         }
     }
-    // The jungle behind the water: tall trees that always look at the eye.
+    // The jungle behind the water: tall trees that always look at the eye. The water does not mirror them: that took 0.4 ms.
     void jungle() {
         Material leaf = of(tex.tree);
         leaf.alpha_ref = 110, leaf.combine = COMBINE_MODULATE2, leaf.wrap_u = leaf.wrap_v = WRAP_CLAMP;
@@ -871,8 +878,7 @@ struct Lagoon {
                 auto corner = [&](double u, double v) { return V{foot + d * (2 * u - 1) + P3{0, tall * (1 - v), 0}, c * mix(1.12, 0.75, v), 255, 128 * u, 128 * v}; };
                 at.shape({corner(left, top), corner(right, top), corner(right, bottom), corner(left, bottom)}, leaf, Painter::LEAF);
             };
-            part(0.02, 0.98, 0.02, 0.52);
-            if (!at.mirrored) part(0.39, 0.61, 0.52, 1);
+            part(0.02, 0.98, 0.02, 0.52), part(0.39, 0.61, 0.52, 1);
         }
     }
 
@@ -1033,7 +1039,8 @@ std::vector<Record> scene_lagoon(unsigned seed, World& world) {
         if (mirrored && paint.without == 6) continue;
         paint.mirrored = mirrored;
         scene.sky(), scene.land(hills, 22, false), scene.land(island, 24, true);
-        scene.temple(), scene.palms(), scene.village(), scene.jungle();
+        scene.temple(), scene.palms(), scene.village();
+        if (!mirrored) scene.jungle();
         if (!mirrored) scene.ring(), scene.banners(), scene.ferns();
         // Translucent ones, in the order they are drawn: what is mirrored, the water over it, what is above the water.
         scene.sun();

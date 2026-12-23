@@ -34,6 +34,8 @@ than level 0, at the last level, exactly on one. Leaving it out changes no pixel
 (simulation; `hist/2026-12-22-second-level.md`).
 *Applies* where a unit that is the bottleneck is asked for something a multiplication by 0 then removes. The weight has to be known *before* the unit is asked,
 which is mostly a matter of moving a small sum forward.
+The PC can do the same for whole polygons: where two textures are mixed by the vertex alpha and it is 0, or 255, at every corner, only one is seen, and it alone is
+drawn (`lagoon`'s ground; same pixels in 15 frames compared). Both textures must be filtered alike, or the one that is left looks different: that was wrong at first.
 *Next:* the sibling's `rast_engine` makes the second visit whenever trilinear is on (`levels2`); the same holds there for the second texture's levels. Ideas here: a bilinear
 pixel exactly on a texel needs one word, not four (fewer misses, no clock); fog of weight 0.
 
