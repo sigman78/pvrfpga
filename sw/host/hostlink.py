@@ -759,30 +759,33 @@ class FramesFile:
             raise HostLinkError(f"{path}: {len(data) - at} bytes too many")
 
 
-PLAY_PAGES = (0x080000, 0x100000)      # two framebuffers: front (shown) and back (drawn into)
-PLAY_RECORDS = 0x180000
+PLAY_PAGE = 0x78000                    # a framebuffer: 480 lines of 1,024 words
+DISPLAY_HZ = 59.5
 
 
 def cmd_play(link, args):
     """A moving scene from the board's own memory: every frame's words are
-    put there once, then each frame is a handful of register writes. Double
-    buffered: drawn into the back buffer, shown from the next display frame on."""
+    put there once, then each frame is a handful of register writes.
+
+    Three framebuffers: one is shown, one waits for the display's next frame, one is drawn into. With two the renderer would
+    have to wait for the display as well, and what the link takes to say so (about 3 ms a frame) would come on top of the drawing."""
     movie = FramesFile(args.file)
-    if len(movie.textures) > PLAY_PAGES[0]:
-        raise HostLinkError("the textures do not fit below the framebuffers")
+    first_page = (len(movie.textures) + 0x7FFF) & ~0x7FFF
+    pages = [first_page + i * PLAY_PAGE for i in range(3)]
+    records = first_page + 3 * PLAY_PAGE
     started = time.perf_counter()
     memory, frame_addrs = [], []
     for _triangles, _quads, _records, frame_words in movie.frames:
-        frame_addrs.append(PLAY_RECORDS + len(memory))
+        frame_addrs.append(records + len(memory))
         memory += frame_words
-    if PLAY_RECORDS + len(memory) > MEM_WORDS:
+    if records + len(memory) > MEM_WORDS:
         raise HostLinkError("the frames do not fit into the memory")
     if movie.textures:
         link.mem_write(0, movie.textures)
-    link.mem_write(PLAY_RECORDS, memory)
-    link.write_many([(PVR_FRAME_BASE, PLAY_RECORDS), (PVR_BACKGROUND, movie.background), (PVR_FOG_COLOR, movie.fog_colour)]
+    link.mem_write(records, memory)
+    link.write_many([(PVR_FRAME_BASE, records), (PVR_BACKGROUND, movie.background), (PVR_FOG_COLOR, movie.fog_colour)]
                     + [(PVR_FOG_TABLE, i << 8 | v) for i, v in enumerate(movie.fog)])
-    if link.read(PVR_FRAME_BASE) != PLAY_RECORDS:
+    if link.read(PVR_FRAME_BASE) != records:
         print("this bitstream has no tile renderer")
         return 1
     if not frame_format(link):
@@ -791,57 +794,69 @@ def cmd_play(link, args):
     print(f"{args.file}: {len(movie.frames)} frames, {sum(f[0] for f in movie.frames) / len(movie.frames):.1f} triangles a frame, "
           f"{len(memory) + len(movie.textures)} words loaded in {seconds:.1f} s")
 
-    def draw(n, page, forget=False):
-        """Frame n into the framebuffer at `page`; returns (clocks, quads counted, entries passed over since reset)."""
-        link.write_many([(PVR_FRAME_BASE, frame_addrs[n]), (PVR_FB_BASE, page), (PVR_CTRL, 3 if forget else 1)])
+    def start(n, page, forget=False):
+        return [(PVR_FRAME_BASE, frame_addrs[n]), (PVR_FB_BASE, page), (PVR_CTRL, 3 if forget else 1)]
+
+    def finish():
+        """Waits for the frame. Everything in one question, as an answer takes about a millisecond: (the display's frame, clocks,
+        quads counted since reset, entries passed over since reset)."""
         deadline = time.monotonic() + 5.0
-        while link.read(PVR_CTRL) & 1:
+        while True:
+            busy, *said = link.read_many([PVR_CTRL, FRAMES, PVR_CLOCKS, PVR_QUADS, PVR_PASSED])
+            if not busy & 1:
+                return said
             if time.monotonic() > deadline:
                 raise HostLinkError("a frame did not finish in 5 s")
-        return link.read_many([PVR_CLOCKS, PVR_QUADS, PVR_PASSED])
 
     # There and back, so that the last frame shown is next to the first; or forward only, for a scene that ends where it begins.
     order = list(range(len(movie.frames)))
     order = (order if args.forward else order + order[::-1]) * args.loops
     link.write(FB_STATUS, 1)
-    link.fb_show(PLAY_PAGES[0])
-    back, wrong, clocks_sum, clocks_most = 1, 0, 0, 0
-    _c, quads_before, passed_before = draw(order[0], PLAY_PAGES[back], forget=True)
-    shown_first = link.read(FRAMES)
+    link.fb_show(pages[0])
+    wrong, times = 0, []
+    link.write_many(start(order[0], pages[1], forget=True))
+    shown_first, _clocks, quads_before, passed_before = finish()
+    queued = shown_first - 1           # the display's frame in which the last picture was given to it: in the next one it is shown
     started = time.perf_counter()
-    for n in order:
-        clocks, quads, dropped = draw(n, PLAY_PAGES[back])
+    link.write_many(start(order[0], pages[1]))
+    for k, n in enumerate(order):
+        frame, clocks, quads, dropped = finish()
         if (quads - quads_before) & 0xFFFFFFFF != movie.frames[n][1] or dropped != passed_before:
             wrong += 1
         quads_before, passed_before = quads, dropped
-        clocks_sum += clocks
-        clocks_most = max(clocks_most, clocks)
-        # Shown from the display's next frame on; the other buffer is free then.
-        link.write(FB_BASE, PLAY_PAGES[back])
-        frame = link.read(FRAMES)
-        while link.read(FRAMES) == frame:
-            pass
-        back ^= 1
+        times.append(clocks)
+        while frame == queued:         # the picture before this one has to be shown first; then the one before that is free
+            frame = link.read(FRAMES)
+        link.write_many([(FB_BASE, pages[(k + 1) % 3])] + (start(order[k + 1], pages[(k + 2) % 3]) if k + 1 < len(order) else []))
+        queued = link.read(FRAMES)
     seconds = time.perf_counter() - started
     shown = (link.read(FRAMES) - shown_first) & 0xFFFFFFFF
     hz = args.clock * 1e6
     print(f"{len(order)} frames drawn in {seconds:.1f} s: {len(order) / seconds:.1f} a second; the display showed {shown} meanwhile")
-    print(f"a frame's drawing: {clocks_sum / len(order):.0f} clocks on average ({1000 * clocks_sum / len(order) / hz:.1f} ms), "
-          f"{clocks_most} the longest ({1000 * clocks_most / hz:.1f} ms)")
+    ranked, budget = sorted(times), hz / DISPLAY_HZ
+    print("a frame's drawing: " + ", ".join(f"{name} {clocks:.0f} clocks ({1000 * clocks / hz:.1f} ms)" for name, clocks in (
+        ("average", sum(times) / len(times)), ("median", ranked[len(ranked) // 2]), ("99%", ranked[len(ranked) * 99 // 100]), ("longest", ranked[-1])))
+        + f"; {sum(c > budget for c in times)} of {len(times)} longer than the display's {1000 / DISPLAY_HZ:.1f} ms")
+    if args.csv:
+        with open(args.csv, "w") as out:
+            out.write("frame,clocks,ms,triangles\n")
+            out.writelines(f"{n},{c},{1000 * c / hz:.3f},{movie.frames[n][0]}\n" for n, c in zip(order, times))
     print(f"frames whose count of quads was not the model's, or with list entries passed over: {wrong}")
 
     # The first and the last frame once more, read back and compared.
     stride = link.fb_stride()
     failed = wrong != 0
     for n, right in ((0, movie.first_image), (len(movie.frames) - 1, movie.last_image)):
-        draw(n, PLAY_PAGES[back])
+        spare = pages[(len(order) + 1) % 3]
+        link.write_many(start(n, spare))
+        finish()
         got = []
         for line in range(SCREEN_H):
-            got += link.mem_read(PLAY_PAGES[back] + line * stride, SCREEN_W)
+            got += link.mem_read(spare + line * stride, SCREEN_W)
         differ = sum(1 for a, b in zip(got, right) if a != b)
         print(f"frame {n} read back: " + ("the model's image, every pixel" if not differ else f"{differ} pixels DIFFER"))
         failed |= bool(differ)
-    link.write(FB_BASE, PLAY_PAGES[back])
+    link.write(FB_BASE, spare)
     late = link.read(FB_STATUS) & 1
     lost = link.read(STATUS) & 1
     if late:
@@ -976,7 +991,8 @@ def main():
     p = sub.add_parser("play", help="frames of a moving scene (build/ref/pvr_ref frames), drawn from the board's memory")
     p.add_argument("file")
     p.add_argument("--loops", type=int, default=1, help="times through the frames, there and back")
-    p.add_argument("--forward", action="store_true", help="not back: for a scene that ends where it begins (stroll)")
+    p.add_argument("--forward", action="store_true", help="not back: for a scene that ends where it begins (lagoon, stroll)")
+    p.add_argument("--csv", help="write each frame's clocks to this file")
     p.add_argument("--clock", type=float, default=500 / 6, help="the system clock in MHz")
     p.set_defaults(func=cmd_play)
 
