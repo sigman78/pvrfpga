@@ -412,7 +412,7 @@ int main(int argc, char** argv) {
         }
         int failed = 0;
         for (const auto& s : scenes())
-            if (s.name == argv[2] || std::string(argv[2]) == "all") failed |= cmd == "run" ? run(s, seed, out) : run_indexed(s, seed, out);
+            if (s.name == argv[2] || (std::string(argv[2]) == "all" && !s.demo_only)) failed |= cmd == "run" ? run(s, seed, out) : run_indexed(s, seed, out);
         if (std::string(argv[2]) != "all" && !find_scene(argv[2])) {
             std::fprintf(stderr, "no scene '%s' (pvr_ref list)\n", argv[2]);
             return 2;

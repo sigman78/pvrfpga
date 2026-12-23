@@ -537,7 +537,10 @@ void test_texture() {
 }
 
 void test_passes() {
+    size_t tested = 0;
     for (const Scene& scene : scenes()) {
+        if (scene.demo_only) continue;
+        tested++;
         for (unsigned seed = 1; seed <= 3; seed++) {
             World world;
             world.background = 0x0841;
@@ -552,7 +555,7 @@ void test_passes() {
             CHECK(s.hsr.pixels_inside >= uint64_t(SCREEN_W * SCREEN_H) - s.pixels_background, "%s: counters", scene.name.c_str());
         }
     }
-    std::printf("passes: %zu scenes, 3 seeds each, the same image as immediate mode\n", scenes().size());
+    std::printf("passes: %zu scenes, 3 seeds each, the same image as immediate mode\n", tested);
 }
 
 // The frame of vertices, triangles and lists (indexed.hpp), set up as the board is to.
@@ -560,8 +563,11 @@ void test_indexed() {
     // 1. Every scene: the PC's lists by the edge functions leave no pixel out (the same image as with
     //    bounding boxes and as immediate mode from the same set-up), the order of the vertices changes
     //    nothing, the words say all there is, and the planes are near the vertices' values.
+    size_t tested = 0;
     long packed = 0, drift_most = 0, drift_more = 0;
     for (const Scene& scene : scenes()) {
+        if (scene.demo_only) continue;
+        tested++;
         for (unsigned seed = 1; seed <= 2; seed++) {
             World world;
             SourceLog log;
@@ -776,7 +782,7 @@ void test_indexed() {
     std::printf("indexed frames: %zu scenes, 2 seeds each, lists by the edge functions leave nothing out; %ld frames to words and back; "
                 "%ld triangles set up the same a tile away; %ld depths, furthest %.2f from the plane; culling; "
                 "against the records' images at most %ld pixels differ, %ld by more than a step\n",
-                scenes().size(), packed, moved, depths, worst_depth, drift_most, drift_more);
+                tested, packed, moved, depths, worst_depth, drift_most, drift_more);
 }
 
 // What a material's words 4 and 5 and the depth functions do, against plain statements of it. (The scenes

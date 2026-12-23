@@ -1459,7 +1459,7 @@ const std::vector<Scene>& scenes() {
         {"town", "the same with textures in perspective, filtered, from their MIP levels; fog; dithering", scene_town},
         {"street", "the town with twelve wall textures, more than the texture cache holds: 64 x 64, with an even seed 128 x 128", scene_street},
         {"halls", "a level of corridors with a light map on every surface, packed as GLQuake does; the seed says from where (1 to 8), +10 without light maps, +20 bilinear", scene_halls},
-        {"stroll", "a walk through the level of halls with a head that bobs and looks around, in a closed loop; the seed is the frame, in 60ths of a second", scene_stroll},
+        {"stroll", "a walk through the level of halls with a head that bobs and looks around, in a closed loop; the seed is the frame, in 60ths of a second", scene_stroll, true},
         {"random", "1,500 triangles up to 120 pixels across, anywhere", scene_random},
         {"small", "4,000 triangles up to 24 pixels across", scene_small},
         {"mesh", "4,050 triangles of one surface that share 2,116 vertices, a colour at each", scene_mesh},

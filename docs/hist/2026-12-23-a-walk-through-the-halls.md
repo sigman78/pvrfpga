@@ -29,6 +29,9 @@ round are an error. A glance to the left went to the wrong side as well: `side *
 files are the same byte for byte (`demo`, 40 frames; `stroll`, 30). `play --forward` leaves out the way back.
 The 23 frames of `halls` that were kept from before are the same too.
 
+**Not a test.** The scene is a demo (`demo_only` in the list of scenes): `make ref` and `pvr_ref run all` leave it out, and it
+is drawn when it is asked for by name.
+
 **On the board** (83.33 MHz, the bitstream that was loaded): three rounds, 6,876 frames at 59.5 a second, the display's own
 rate; 8.6 ms a frame on average, 11.3 the longest; no frame with a wrong count of quads, the first and the last the model's
 image at every pixel. Loading takes 62 s.
