@@ -1,5 +1,6 @@
 """sw/host/bsp.py, the reader of Quake 2's levels, on a level of two rooms that is made here. (No data of the game: it does not
-belong in this repository.) The level and all tests but the last are the sibling's, as the reader is: vgafpga aa073e3, sim/cocotb/test_walk.py."""
+belong in this repository.) The level and all tests but the last are the sibling's, as the reader is: vgafpga aa073e3, sim/cocotb/test_walk.py;
+but a plane is in the level only once here."""
 
 import io
 import random
@@ -29,9 +30,11 @@ def small_level():
     planes, points, edges, surf_edges, faces, lighting = [], [], [(0, 0)], [], [], bytearray()
     texinfo = [("wall", 0), ("sky", bsp.SURF_SKY | bsp.SURF_NODRAW), ("glass", bsp.SURF_TRANS33), ("hidden", bsp.SURF_NODRAW)]
 
-    def plane(normal, dist):
-        planes.append(struct.pack("<4fi", *normal, dist, 0))
-        return len(planes) - 1
+    def plane(normal, dist):                                           # (each once, as in the game's files: for test_joined.py)
+        packed = struct.pack("<4fi", *normal, dist, 0)
+        if packed not in planes:
+            planes.append(packed)
+        return planes.index(packed)
 
     def face(axis, at, facing, low, high, texture=0, styles=(0,), light=(128,)):
         """A rectangle across `axis` at `at`; `low` and `high` are its corners in the other two."""

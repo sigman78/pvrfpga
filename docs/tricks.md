@@ -27,6 +27,7 @@ block RAM placement in general is in the sibling's `docs/timing-notes.md` and is
 | 11 | Make the simulation nastier than the chip | hidden dependences show at once | none |
 | 21 | A register stage on the request, and the bus answers a clock later | with a second master on the bus: 5 of 8 placements to 7 of 7, no RTL of the targets changed | two clocks an access, where the link takes 20 and more for one |
 | 22 | A stand-in is only as right as what it assumes: read the moments in the RTL | a picture could be lost, and every test passed | none |
+| 24 | Look for equal vertices in the finished words | sharing that cannot change a pixel, for all that is drawn: 16 to 27% fewer with light maps that lie together | none on the PC that could be measured |
 | 12 | The model says how much work, not only which picture | faults that change no pixel are caught | a counter each |
 
 ## Less work
@@ -143,8 +144,13 @@ test passed. Read such moments in the RTL, both of them, before writing the stan
 **23. A clock from a counter.** When something slow to ask only counts, the PC still gets its time: an answer `n` says that count `n` lies before the answer and count `n + 1` after the question. The narrowest of
 all these, let out by the crystals' drift, is within half a round trip. Ask just around the count: other answers say nothing new (`DisplayClock` in `sw/host/liveboard.py`).
 
+**24. Look for equal vertices in the finished words.** Not by place, and not by what the program knows about its corners: when a frame's vertices are ready to be sent, those with the same words are one. It cannot change a pixel, it needs no
+word from who draws, and it takes no time that shows (one 64-bit number for each row, sorted, then compared in full). What is left to do is to have neighbours come out the same: the same shift of the texture, light maps that
+lie together (`same_rows` in `sw/host/gl.py`, `sw/host/joined.py`). *Applies* to any mesh that comes as separate polygons.
+
 ## What looked good and was not
 
+- **A saving counted by a part of what has to be equal.** Corners at the same place: 24 to 26%. Corners with the same light too: 16 to 17%. Count with the whole condition, or call it the most there can be.
 - **Judging by one seed, or by the count that pass.** Edits that change no logic move the slow path. 16 seeds, and the row of the register that was changed.
 - **A trial netlist that was not looked into.** What nobody uses, synthesis removes: a prototype's second read path was gone, and its 16 good placements said nothing about it. Count the registers that should be there.
 - **A placement without a time limit.** One seed that does not route holds up everything behind it, and slow routing is a result to read, not to wait for.

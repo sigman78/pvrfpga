@@ -431,9 +431,10 @@ def test_a_flyer_close_to_a_wall_or_outside_is_not_stuck():
 class SmallLevel:
     entities = [{"classname": "monster_x", "origin": "0 0 0"}, {"classname": "item_y", "origin": "10 0 0"}]
     counts = kind = np.zeros(1, int)
+    made = []
 
-    def __init__(self, _pak, _name):
-        pass
+    def __init__(self, _pak, _name, *tolerance):
+        self.made.append(tolerance)
 
     def start(self):
         return np.zeros(3), 0.0
@@ -467,6 +468,7 @@ def started(monkeypatch):
     monkeypatch.setattr(hostlink, "QUIET_S", 0)
     monkeypatch.setattr(hostlink, "ask_for_the_board", lambda port: None)
     monkeypatch.setattr(quake, "Level", SmallLevel)
+    monkeypatch.setattr(quake, "JoinedLevel", SmallLevel)
     monkeypatch.setattr(quake, "View", SmallView)
     monkeypatch.setattr(quake, "Pak", lambda path: ["maps/demo1.bsp"])
 
@@ -485,6 +487,12 @@ def test_compare_finds_the_model_s_picture_and_a_wrong_pixel(started, capsys, tm
     board.wrong_pixel = True
     assert start("--compare", "--yaw", "200") == 1
     assert "1 of 307200 pixels DIFFER" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("args, want", [((), (4,)), (("--join", "0"), (0,)), (("--join", "255"), (255,)), (("--join", "-1"), ())])
+def test_which_faces_are_joined(started, args, want):
+    _board, start = started
+    assert start("--survey", *args) == 0 and SmallLevel.made[-1] == want
 
 
 @pytest.mark.parametrize("name", quake.FILTERS)

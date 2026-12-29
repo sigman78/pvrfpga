@@ -30,6 +30,7 @@ TILES_X, TILES_Y = WIDTH // TILE, HEIGHT // TILE
 MAX = {"vertices": 4096, "triangles": 4095, "materials": 256, "entries": 16384}
 MEMORY = 1 << 24                   # words
 TEXTURES = 0x400000                # where they begin: behind the framebuffers and frames
+TEXELS = 2047                      # how far from 0 a texture coordinate can be, in texels
 E_MAX = 15                         # how often 1/w can be halved from the nearest vertex on before its last bits go
 
 DEPTH_FUNCS = {"less": 0, "always": 1, "lequal": 2, "equal": 3}
@@ -177,6 +178,25 @@ def words_of(*fields):
         at += bits
     assert at == 48
     return np.stack([whole & 0xFFFF, whole >> 16 & 0xFFFF, whole >> 32], axis=1).astype("<u2")
+
+
+def same_rows(rows):
+    """Which rows of 16-bit words are the same: the numbers of those that are the first of their kind, in their order, and for each row
+    which of these it is like."""
+    wide = np.zeros((len(rows), (rows.shape[1] + 3) // 4 * 4), "<u2")
+    wide[:, :rows.shape[1]] = rows
+    wide = wide.view("<u8")
+    mixed = np.zeros(len(rows), np.uint64)
+    for column in wide.T:                                              # one number for each row, by which to sort
+        mixed = (mixed ^ column) * np.uint64(0x9E3779B97F4A7C15)
+        mixed ^= mixed >> np.uint64(29)
+    first, like = np.unique(mixed, return_index=True, return_inverse=True)[1:]
+    if not np.array_equal(wide[first[like]], wide):                    # two that differ got the same number
+        first, like = np.unique(wide, axis=0, return_index=True, return_inverse=True)[1:]
+    order = np.argsort(first)
+    place = np.empty(len(first), int)
+    place[order] = np.arange(len(first))
+    return first[order], place[like.ravel()]
 
 
 def tile_lists(xy, triangles, translucent):
@@ -370,11 +390,14 @@ class GL:
         used = np.zeros(len(corners), bool)
         used[triangles] = True
         triangles = (np.cumsum(used) - 1)[triangles]
+        # Those that are the same in every word are one.
+        positions, attributes, longer = self._vertices(calls, corners, counts, call_of, xy, used)
+        first, like = same_rows(np.concatenate([positions, attributes], axis=1))
+        positions, attributes, triangles = positions[first], attributes[first], like[triangles]
 
-        have = {"vertices": int(used.sum()), "triangles": len(triangles), "materials": len(materials.words), "entries": len(entries)}
+        have = {"vertices": len(first), "triangles": len(triangles), "materials": len(materials.words), "entries": len(entries)}
         if any(have[name] > most for name, most in MAX.items()):
             raise FrameTooLarge(have)
-        positions, attributes, longer = self._vertices(calls, corners, counts, call_of, xy, used)
         words = np.concatenate([
             np.array([have["vertices"] | longer << 15, have["triangles"], have["materials"], have["entries"]]),
             positions.ravel(), attributes.ravel(),
@@ -389,9 +412,12 @@ class GL:
         sizes = np.array([[side for image in pair for side in ((image.width, image.height) if image else (1, 1))] for pair in textures], float).reshape(-1, 4)
         clamps = np.array([[clamped for image in pair for clamped in (image.clamp if image else True,) * 2] for pair in textures], bool).reshape(-1, 4)
         texels = corners[:, 4:8] * np.repeat(sizes[call_of], counts, axis=0)
-        if len(counts):      # coordinates of a repeating texture moved by whole textures, so that the polygon's middle is near 0
-            middle = (np.minimum.reduceat(texels, starts) + np.maximum.reduceat(texels, starts)) / 2
-            shift = np.where(clamps[call_of], 0, sizes[call_of] * np.floor(middle / sizes[call_of] + 0.5))
+        if len(counts):
+            # Coordinates of a repeating texture that are out of range: moved by whole textures, so that the polygon's middle is near 0. The others stay as they
+            # are given, so that a corner has the same ones in all polygons that meet there, and can be one vertex.
+            low, high = np.minimum.reduceat(texels, starts), np.maximum.reduceat(texels, starts)
+            far = np.maximum(-low, high) >= TEXELS
+            shift = np.where(far & ~clamps[call_of], sizes[call_of] * np.floor((low + high) / 2 / sizes[call_of] + 0.5), 0)
             texels -= np.repeat(shift, counts, axis=0)
         corners, texels, xy = corners[used], texels[used], xy[used]
         z = np.clip(np.rint(1 + (corners[:, 2] / corners[:, 3] + 1) / 2 * 65533), 1, 65534)

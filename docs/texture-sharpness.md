@@ -22,14 +22,14 @@ when the picture moves by half a pixel (of 255). Edges of surfaces left out, no 
 
 | | Blocks | Level 0 to 1: kept | false | shimmers | Beyond 1: kept | false | shimmers |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `trilinear`, as now | 1 | **0.42** | 0.54 | 1.63 | 0.21 | 0.43 | 1.42 |
+| `trilinear`, as it was | 1 | **0.42** | 0.54 | 1.63 | 0.21 | 0.43 | 1.42 |
 | `sharper`: trilinear, bias -7/16 | 1.27 | **0.74** | 0.50 | 1.55 | 0.43 | 0.49 | 1.54 |
 | `game`: bilinear, nearest level | 0.88 | 0.73 | 0.66 | 1.89 | 0.42 | 0.59 | 1.75 |
 | no mipmapping | 1.31 | 1.30 | 0.51 | 1.82 | 1.34 | 0.76 | 2.68 |
 | `squares`: nearest texel and level | 0.76 | 0.94 | 1.24 | 3.94 | 0.54 | 1.00 | 3.20 |
 
 - **`sharper` keeps nearly twice the detail and shimmers no more.** It costs a quarter more texture blocks.
-- **`game`** is as sharp for fewer blocks than now, and has a third more false detail: lines on floors where the level changes. It is what the game does by default (`gl_texturemode`, `GL_LINEAR_MIPMAP_NEAREST`), and there the half is right.
+- **`game`** is as sharp for fewer blocks than `trilinear`, and has a third more false detail: lines on floors where the level changes. It is what the game does by default (`gl_texturemode`, `GL_LINEAR_MIPMAP_NEAREST`), and there the half is right.
 - Enlarged texels are the same in all of these but `squares`, which is another look and not a repair: the texels are to be seen, and their edges crawl.
 - On a floor of noise made for it the method finds what it should: without mipmapping, 2.7 times as much false detail as true.
 

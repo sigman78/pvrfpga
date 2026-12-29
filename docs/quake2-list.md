@@ -1,24 +1,24 @@
 # What Quake 2 needs: slow, and missing
 
-Step 3 of the demo to walk through (steps 1 and 2: `hist/2026-12-29-quake-level-on-the-model.md`, `hist/2026-12-29-quake-level-by-keyboard.md`). It is for deciding what comes next. Nothing of it is built.
+Step 3 of the demo to walk through (steps 1 and 2: `hist/2026-12-29-quake-level-on-the-model.md`, `hist/2026-12-29-quake-level-by-keyboard.md`). It is for deciding what comes next. Built since: shared corners (`hist/2026-12-29-shared-corners.md`).
 *Board*: measured there. *Counted*: from the game's files, on the PC or the model. *Estimate*: arithmetic. 2026-12-29.
 
 ## In short
 
-- **The board is fast enough** for the levels: 9 ms of drawing in the middle, 15.2 at most, of 16.8.
+- **The board is fast enough** for the levels: 6.9 ms of drawing in the middle and 9.4 at most with the game's own filter (`--bench`), of 16.8. (With trilinear filtering 8.1 and 11.7, and 15.2 at most in a flight.)
 - **No drawing function of the game is missing in the gateware.** What is missing is in `gl.py`, or is a limit.
-- **The first wall is the number of vertices**, 4,096 a frame. One level goes beyond it by itself in one place, and with monsters all three do.
+- **The first wall is the number of vertices**, 4,096 a frame. One level went beyond it by itself in one place, until faces shared their corners: 3,508 at most now. With monsters all three do.
 
 ## Limits
 
 | | The level alone, most found | With monsters, things and the gun: 95% | most | Limit |
 | --- | --- | --- | --- | --- |
-| **vertices** | **4,371** | 3,390 to 4,150 | 7,079 | 4,096 |
+| **vertices** | **4,371**; with shared corners 3,508 | 3,390 to 4,150 | 7,079 | 4,096 |
 | triangles | 2,527 | 2,490 to 3,120 | 5,315 | 4,095 |
 | materials | 202 | 138 to 168 | 213 | 256 |
 | list entries | 6,789 | not counted | | 16,384 |
 
-*Counted.* The level: 190,000 views, the best of them followed uphill, so there may be a little more still. The place is in `demo1` at about 110 515 13, looking to 130 degrees: **the picture stands still there today**. Before this I had written that no view is beyond a limit;
+*Counted.* The level: 190,000 views, the best of them followed uphill, so there may be a little more still. The place is in `demo1` at about 110 515 13, looking to 130 degrees: **the picture stood still there**, and is drawn since faces share corners. Before this I had written that no view is beyond a limit;
 the 55,000 random views of that had missed it.
 
 The other columns are an *estimate*: every thing where the level's file puts it, in its first pose, if the level's table says that its place can be seen; triangles turned away left out by the PC. In play the monsters move and
@@ -29,7 +29,7 @@ What helps:
 
 | | Vertices | Where | Bitstream |
 | --- | --- | --- | --- |
-| **Faces of one flat surface share their corners.** The level's compiler cut large surfaces up. Their light maps would have to lie together | the level's down by 24 to 26% (*counted*; that all these light maps fit together: not checked). The worst place about 3,200. With monsters 0.5 to 2.6% of the views are still beyond | PC | no |
+| **Faces of one flat surface share their corners: done.** Their light maps lie together where they agree (`hist/2026-12-29-shared-corners.md`) | the level's down by 16 to 17%, and by 24 to 27% if they are joined where they do not agree too (*counted*, whole frames). With monsters 0.5 to 2.6% of the views were still beyond with the second (*estimate*), so somewhat more with the first | PC | no |
 | Triangles turned away left out (counted in the table above already) | a model's down by about 40%, its triangles by half | PC | no |
 | A vertex index of 13 bits | 8,192 | frame format, block RAM | yes |
 | Two frames for one picture | any | the depths would have to outlast a frame: they are in the tile only (OUT-12) | no way today |
@@ -38,9 +38,9 @@ What helps:
 
 | | Now | Why | What closes it | Bitstream |
 | --- | --- | --- | --- | --- |
-| Frames a second, one at a time | 50 to 51, *board* | PC, link and board take turns: 0.8 + 1.9 + 2.5 + 9.1 ms of a middle frame of 19. The rest, 4 to 5 ms, is asking whether it is done (about 1 ms an answer, two or more) and waiting for the screen | the device swaps by itself (CTL-5): about 2 ms, *estimate* | yes |
+| Frames a second, one at a time | 55 with the game's filter, 50 to 52 with trilinear, *board* | PC, link and board take turns: with trilinear 0.8 + 1.9 + 2.5 + 9.1 ms of a middle frame of 19. The rest, 4 to 5 ms, is asking whether it is done (about 1 ms an answer, two or more) and waiting for the screen | the device swaps by itself (CTL-5): about 2 ms, *estimate* | yes |
 | Lag, overlapped | 49 ms at 59.6 a second, *board* | the next frame is begun as early as possible, and then waits | begin it later, by what the last ones took: about 25 to 30 ms at 60 a second, *estimate* | no |
-| Data | 37 kB in the middle, 108.5 at most, *board*. With monsters about 100 to 125 at 95%, *estimate* | three quarters are vertices of 24 bytes | shared corners; no colour and alpha where a light map does it (4 of the 24 bytes) | the second one |
+| Data | 37 kB in the middle, 108.5 at most, *board*. With monsters about 100 to 125 at 95%, *estimate* | three quarters are vertices of 24 bytes | shared corners, done: 11 to 14% less at 95%, *counted*; no colour and alpha where a light map does it (4 of the 24 bytes) | the second one |
 | A texture changed in every frame | the whole cache is forgotten (TEX-21) | | nothing needed: the cache has 512 blocks, so at most about half a millisecond, *estimate* | no |
 
 ## Missing from the picture
@@ -67,5 +67,5 @@ Needed for nothing by default: `GL_GEQUAL` (only with `gl_ztrick`, which is off)
 
 ## What I would do next
 
-**Shared corners first.** It is small, on the PC only, takes away the one place that stands still, and a quarter of the largest part of the data. Then **monsters and the gun**: they are what makes a walk a game's frame, and whether
+Shared corners are done. Next **monsters and the gun**: they are what makes a walk a game's frame, and whether
 4,096 vertices are enough should be known before the gateware is touched. The pace (begin later) after that or in between; it changes nothing else.

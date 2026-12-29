@@ -12,7 +12,7 @@ or not (liveboard.py); F: the next of FILTERS; P: print the place; Esc.
 PAK is the game's pak0.pak: the free demo's will do. It is not in this
 repository, and neither may be a picture made of it: its licence does not allow that.
 
-The level's reader (bsp.py) and View here are the sibling's: vgafpga, sw/host/bsp.py (aa073e3) and walk.py (f4b7eb2).
+The level's reader (bsp.py) and View here are the sibling's: vgafpga, sw/host/bsp.py (aa073e3) and walk.py (f4b7eb2). joined.py is not.
 """
 
 import argparse
@@ -25,6 +25,7 @@ import numpy as np
 
 import gl
 from bsp import CLEAR, PLAIN, SKY, Level, Pak
+from joined import JoinedLevel
 from hostlink import FB_STATUS, STATUS, BytesTaken, HostLinkError, add_link_options, frame_format, open_link
 from liveboard import REFRESH, LiveBoard
 from refmodel import ModelBoard
@@ -435,6 +436,8 @@ def main():
     parser.add_argument("--pitch", type=float, default=0.0, help="degrees up")
     parser.add_argument("--gamma", type=float, default=GAMMA, help=f"brighter dark parts (default {GAMMA}; 1: as the level's files have it)")
     parser.add_argument("--filter", choices=FILTERS, default="game", help="how the textures are looked up, to begin with (default game)")
+    parser.add_argument("--join", type=int, default=4, metavar="LIGHT", help="faces of one flat surface share corners, and so are fewer vertices, where their light maps "
+                        "differ by no more than this, of 255 and before --gamma (default 4; 0: only where they are the same; 255: all; -1: none)")
     parser.add_argument("--overlap", action="store_true", help="begin with the next frame made while this one is drawn")
     parser.add_argument("--minutes", type=float, default=5.0, help="flying ends by itself after so many, as others may wait for the board (default 5)")
     parser.add_argument("--compare", action="store_true", help="one picture, on the board and on the model")
@@ -447,7 +450,7 @@ def main():
     pak = Pak(args.pak)
     if f"maps/{args.map}.bsp" not in pak:
         parser.error("levels there: " + " ".join(name[5:-4] for name in pak.names(r"maps/.*\.bsp")))
-    level = Level(pak, args.map)
+    level = Level(pak, args.map) if args.join < 0 else JoinedLevel(pak, args.map, args.join)
     eye, yaw = level.start()
     eye, yaw = args.at or eye, yaw if args.yaw is None else args.yaw
 

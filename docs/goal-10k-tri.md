@@ -490,3 +490,6 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
   light map needs no vertex colour and no alpha, 4 bytes of 24).
 - 2026-12-29: On the board such levels are drawn in 9 ms in the middle and 15.2 at most (`hist/2026-12-29-quake-level-by-keyboard.md`). The vertices come before everything else: 4,371 found in one place without monsters, up to about 7,000 with them. Faces of one flat
   surface could share corners, 24 to 26% fewer, on the PC alone (`quake2-list.md`). Then an index of 13 bits.
+- 2026-12-29: One MIP level for a pixel in place of two (bilinear, nearest level: what the game does) takes 1.2 ms off a frame of such a level in the middle and 2.3 off the longest, on the board (8.1 to 6.9 and 11.7 to 9.4; `texture-sharpness.md`), and is
+  sharper than trilinear filtering as we have it.
+- 2026-12-29: Shared corners are done, on the PC alone: 16 to 17% fewer vertices, 24 to 27% if light maps that do not agree are joined as well. The most found in a level is 3,508, from 4,371 (`hist/2026-12-29-shared-corners.md`). Not on the board yet.

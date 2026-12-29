@@ -179,14 +179,89 @@ def test_textures_do_not_lie_on_each_other(gl):
         assert np.array_equal(got[:texels.shape[0], at:at + texels.shape[1]], texels)
 
 
-def test_a_texture_far_from_0_is_the_same(gl):
+def words_drawn(gl, *what):
+    draw(gl, *what)
+    words = gl.frame(gl.calls)[0]
+    gl.calls = []
+    return words
+
+
+def test_a_texture_out_of_range_is_moved_by_whole_ones(gl):
     gl.bind_texture(0, gl.tex_image_2d(noise(np.random.default_rng(3), 64, 32)))
-    frames = []
-    for shift in ((0, 0), (1000, -3000)):
-        draw(gl, flat(0), SQUARE_ST * 4 + shift)
-        frames.append(gl.frame(gl.calls)[0])
-        gl.calls = []
-    assert np.array_equal(*frames)
+    near, far, farther = (words_drawn(gl, flat(0), SQUARE_ST * 4 + shift) for shift in ((-2, -2), (1000, -3000), (-70, 71)))
+    assert np.array_equal(near, far) and np.array_equal(near, farther)
+
+
+@pytest.mark.parametrize("texels", [512, 1792])
+def test_a_texture_in_range_stays_where_it_is_and_is_the_same(gl, texels):
+    """A corner has to have the same coordinates in all polygons that meet there. What it costs is the rounding of a coordinate: a sixteenth of a texel."""
+    ramp = np.zeros((64, 64, 3))
+    ramp[..., 1] = (32 - np.abs(np.arange(64) - 31.5)) / 32
+    gl.bind_texture(0, gl.tex_image_2d(ramp, mipmap=False))
+    shift = np.array([texels / 64, -texels / 64])
+    assert not np.array_equal(words_drawn(gl, flat(0), SQUARE_ST * 2 - 1), words_drawn(gl, flat(0), SQUARE_ST * 2 - 1 + shift))
+    pictures = []
+    for moved in (0, shift):
+        draw(gl, flat(0), SQUARE_ST * 2 - 1 + moved)
+        pictures.append(picture(gl))
+    assert np.abs(pictures[0] - pictures[1]).max() <= 5                 # (one step of green)
+
+
+# ---- vertices that are one ----------------------------------------------------------
+def fan(gl, squares, st=0.0, colors=None):
+    """A row of squares that meet, each a polygon with corners of its own."""
+    x = np.linspace(-0.9, 0.9, squares + 1)
+    points = np.concatenate([flat(0, left, right, 0.5, -0.5) for left, right in zip(x, x[1:])])
+    gl.multi_draw_arrays([4] * squares, points, points[:, :2] + st, None, colors)
+    return gl.frame(gl.calls)
+
+
+def test_polygons_that_meet_share_vertices(gl):
+    gl.bind_texture(0, gl.tex_image_2d(noise(np.random.default_rng(3), 64, 64)))
+    _words, stats = fan(gl, 7)
+    assert (stats.vertices, stats.triangles) == (16, 14)
+
+
+@pytest.mark.parametrize("what", ["coordinates", "colours"])
+def test_vertices_that_differ_in_anything_stay_apart(gl, what):
+    gl.bind_texture(0, gl.tex_image_2d(noise(np.random.default_rng(3), 64, 64)))
+    own = np.repeat(np.arange(7), 4)[:, None]
+    _words, stats = fan(gl, 7, own * 0.01) if what == "coordinates" else fan(gl, 7, colors=np.hstack([own / 7, own * 0, own * 0, own * 0 + 1]))
+    assert stats.vertices == 28
+
+
+def test_sharing_changes_no_pixel(gl, monkeypatch):
+    rng = np.random.default_rng(4)
+    gl.bind_texture(0, gl.tex_image_2d(noise(rng, 64, 64)))
+    gl.load_matrix("projection", perspective(90, WIDTH / HEIGHT, 4))
+    corners = np.stack(np.meshgrid(np.linspace(-60, 60, 13), np.linspace(-45, 45, 10)), axis=-1)
+    corners = np.dstack([corners, -40 + 25 * rng.random(corners.shape[:2])])
+    squares = np.stack([corners[:-1, :-1], corners[:-1, 1:], corners[1:, 1:], corners[1:, :-1]], axis=2).reshape(-1, 3)
+    pictures, vertices = [], []
+    for shared in (True, False):
+        if not shared:
+            monkeypatch.setattr(opengl, "same_rows", lambda rows: (np.arange(len(rows)), np.arange(len(rows))))
+        gl.multi_draw_arrays([3] * (len(squares) // 2), squares.reshape(-1, 4, 3)[:, [0, 1, 2, 0, 2, 3]].reshape(-1, 3), squares.reshape(-1, 4, 3)[:, [0, 1, 2, 0, 2, 3]].reshape(-1, 3)[:, :2] / 9)
+        vertices.append(gl.flush().vertices)
+        pictures.append(gl.board.image.copy())
+    assert np.array_equal(*pictures) and vertices[0] < vertices[1] / 3
+
+
+@pytest.mark.parametrize("columns", [9, 12])
+@pytest.mark.parametrize("mixed", [True, False])
+def test_the_same_rows_are_found(monkeypatch, columns, mixed):
+    """Also when the number that they are sorted by is the same for rows that differ."""
+    rng = np.random.default_rng(5)
+    kinds = rng.integers(0, 1 << 16, (40, columns)).astype("<u2")
+    kinds[1::2] = kinds[::2]                                            # every second differs from the one before it in one bit
+    kinds[np.arange(1, 40, 2), rng.integers(0, columns, 20)] ^= 1 << rng.integers(0, 16, 20).astype("<u2")
+    of = rng.integers(0, 40, 300)
+    if not mixed:
+        unique = np.unique
+        monkeypatch.setattr(np, "unique", lambda values, *more, **others: unique(values if others.get("axis") == 0 else values * np.uint64(0), *more, **others))
+    first, like = opengl.same_rows(kinds[of])
+    assert np.array_equal(kinds[of][first][like], kinds[of]) and len(first) == len(set(of.tolist()))
+    assert (np.diff(first) > 0).all() and all(of[n] not in of[:n] for n in first.tolist())
 
 
 # ---- a room, and rays through it -----------------------------------------------------
