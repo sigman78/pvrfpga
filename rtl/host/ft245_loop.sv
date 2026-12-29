@@ -21,6 +21,7 @@ module ft245_loop #(
     parameter int unsigned CLK_HZ       = 83_333_333,
     parameter int unsigned UART_BAUD    = 3_000_000,
     parameter int unsigned FIFO_DEPTH   = 2048,
+    parameter int unsigned READ_CLOCKS  = 4,             // see ft245_bus.sv
     parameter int unsigned GATE_CLOCKS  = CLK_HZ / 100  // how long ft_clk is counted
 ) (
     input  logic       clk,
@@ -102,7 +103,7 @@ module ft245_loop #(
     logic [7:0] rx_data;
     logic       rx_valid, rx_ready, tx_ready;
 
-    ft245_sync #(.FIFO_DEPTH(FIFO_DEPTH)) u_link (
+    ft245_sync #(.FIFO_DEPTH(FIFO_DEPTH), .READ_CLOCKS(READ_CLOCKS)) u_link (
         .clk, .arst(link_arst),
         .rx_data, .rx_valid, .rx_ready,
         .tx_data(rx_data), .tx_valid(rx_valid && !drop), .tx_ready,

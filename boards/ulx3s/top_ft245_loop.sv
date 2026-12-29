@@ -7,7 +7,8 @@
 module top_ft245_loop #(
     parameter int unsigned SYS_DIV   = 6,          // system clock = 500 MHz / SYS_DIV
     parameter int unsigned UART_BAUD = 3_000_000,
-    parameter int unsigned FT_DELAY  = 127         // see ft245_pads.sv
+    parameter int unsigned FT_DELAY  = 32,         // see ft245_pads.sv
+    parameter int unsigned FT_READ_CLOCKS = 4      // see rtl/host/ft245_bus.sv
 ) (
     input  logic       clk_25mhz,
     input  logic [6:0] btn,
@@ -44,7 +45,7 @@ module top_ft245_loop #(
         .data_in, .data_out, .data_oe, .rxf_n, .txe_n
     );
 
-    ft245_loop #(.CLK_HZ(500_000_000 / SYS_DIV), .UART_BAUD(UART_BAUD)) u_loop (
+    ft245_loop #(.CLK_HZ(500_000_000 / SYS_DIV), .UART_BAUD(UART_BAUD), .READ_CLOCKS(FT_READ_CLOCKS)) u_loop (
         .clk(clk_sys), .rst(rst),
         .uart_rxd(ftdi_txd), .uart_txd(ftdi_rxd), .led(led),
         .ft_clk(ft_clk),

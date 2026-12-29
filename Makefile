@@ -51,7 +51,12 @@ SDRAM_READ_DELAY ?= 6
 SEED ?= 6
 
 # Delay on the FT232H link's inputs, in steps of about 25 ps, 0 to 127 (boards/ulx3s/ft245_pads.sv).
-FT_DELAY ?= 127
+# On the board 0 to 96 work and 127 does not.
+FT_DELAY ?= 32
+
+# The FPGA takes a byte from the FT232H every so many clocks of 60 MHz (rtl/host/ft245_bus.sv; a power of two).
+# 4: 14.8 MB/s. With 2 bytes are lost, with 1 the FT232H hangs, on this breakout and these wires.
+FT_READ_CLOCKS ?= 4
 
 # How many lint runs, test files and formal jobs to run side by side.
 JOBS ?= $(shell nproc)
@@ -266,7 +271,7 @@ loop: $(BUILD)/$(LOOP_TOP).bit
 $(BUILD)/$(LOOP_TOP).json: $(LOOP_RTL) $(RTL)
 	@mkdir -p $(BUILD)
 	yosys -m slang -q -l $(BUILD)/loop_yosys.log \
-	    -p "read_slang --top $(LOOP_TOP) -G SYS_DIV=$(SYS_DIV) -G UART_BAUD=$(UART_BAUD) -G FT_DELAY=$(FT_DELAY) $^ $(ECP5_CELLS); \
+	    -p "read_slang --top $(LOOP_TOP) -G SYS_DIV=$(SYS_DIV) -G UART_BAUD=$(UART_BAUD) -G FT_DELAY=$(FT_DELAY) -G FT_READ_CLOCKS=$(FT_READ_CLOCKS) $^ $(ECP5_CELLS); \
 	        synth_ecp5 -top $(LOOP_TOP) -json $@"
 
 $(BUILD)/$(LOOP_TOP).config: $(BUILD)/$(LOOP_TOP).json $(LPF) $(LOOP_LPF) scripts/ft245_pins.py

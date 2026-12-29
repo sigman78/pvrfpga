@@ -18,6 +18,9 @@ after it would say nothing new:
     slow_read  the PC reads slowly: the FT232H fills, TXE# holds the FPGA, RXF# and RD# the PC
     slow_write the PC writes slowly: RXF# is high most of the time
     one_way    PC -> FPGA only, checked by the FPGA's CRC: the rate a frame would get
+    patterns   the loop again with the bytes that are hardest on the wires: most of the data lines
+               changing at once, over and over. Random bytes hide both faults this found (false
+               clock edges, and an FT232H that drops off the USB)
 
 A wrong byte: the report says where, which bits, and whether it was wrong
 already in the FPGA (its CRC of what arrived differs) or went wrong on the way
@@ -44,6 +47,7 @@ CTRL_DROP, CTRL_CLEAR = 1, 2
 
 MB = 1_000_000
 NEEDED_MB_S = 6.0          # 60 frames of 4,050 triangles a second (docs/ft232h-link.md)
+PATTERNS = ["00ff", "55aa", "007f", "00fe", "003f", "ff000f", "0000ffff", "000f"]   # hex, repeated
 CHUNK = 65536
 SILENCE_S = 2.0            # no byte for this long: the rest is not coming
 
@@ -53,15 +57,26 @@ def ticks_to_mhz(ticks):
     return ticks * 8 * 100 / 1e6
 
 
+class Hung(Exception):
+    """The FT232H does not answer on the USB any more. Only a USB reset helps."""
+
+
 class Ft232h:
     """The FT232H in synchronous FIFO mode, through pyftdi: write(data) and
     read(). One thread may write while another reads."""
 
     def __init__(self, url):
         from pyftdi.ftdi import Ftdi
+        self.url = url
         self.ftdi = ftdi = Ftdi()
-        ftdi.open_from_url(url)
-        ftdi.set_bitmode(0xFF, Ftdi.BitMode.RESET)
+        try:
+            ftdi.open_from_url(url)
+            ftdi.set_bitmode(0xFF, Ftdi.BitMode.RESET)
+        except Exception:  # noqa: BLE001 (hung since an earlier program: it says so in many ways)
+            self.reset_usb()
+            self.ftdi = ftdi = Ftdi()
+            ftdi.open_from_url(url)
+            ftdi.set_bitmode(0xFF, Ftdi.BitMode.RESET)
         time.sleep(0.01)
         ftdi.set_bitmode(0xFF, Ftdi.BitMode.SYNCFF)     # the clock runs from here on
         # AN_130's settings.
@@ -71,16 +86,37 @@ class Ft232h:
         ftdi.set_flowctrl("hw")
         self.purge()
 
+    def reset_usb(self):
+        """Bring a hung FT232H back: a USB reset, which is as good as pulling
+        its plug. This object is of no use afterwards; make a new one."""
+        import usb.core
+        try:
+            self.ftdi.close()
+        except Exception:  # noqa: BLE001 (it is hung)
+            pass
+        device = usb.core.find(idVendor=0x0403, idProduct=0x6014)
+        if device is None:
+            raise RuntimeError("no FT232H on the USB: pull its plug and put it back")
+        device.reset()
+        time.sleep(1.5)
+
+    @staticmethod
+    def _usb(call, *args):
+        try:
+            return call(*args)
+        except OSError as error:       # pyftdi's and pyusb's errors are both of this kind
+            raise Hung(f"{type(error).__name__}: {error}") from error
+
     def purge(self):
-        self.ftdi.purge_buffers()
+        self._usb(self.ftdi.purge_buffers)
 
     def write(self, data):
-        self.ftdi.write_data(data)
+        self._usb(self.ftdi.write_data, data)
 
     def read(self):
         """What has arrived, maybe nothing; does not wait longer than the
         latency timer."""
-        return bytes(self.ftdi.read_data(CHUNK))
+        return bytes(self._usb(self.ftdi.read_data, CHUNK))
 
     def close(self):
         from pyftdi.ftdi import Ftdi
@@ -116,16 +152,29 @@ def blocks(total, seed):
         total -= count
 
 
-def loop(port, total, seed=1, read_pause=0.0, write_size=CHUNK, write_pause=0.0):
+def pattern_blocks(total, pattern):
+    """`pattern` over and over, with 8 random bytes in every 64: a byte lost or
+    doubled then shows as such."""
+    rng = random.Random(1)
+    data = bytearray((pattern * (CHUNK * 4 // len(pattern) + 1))[:CHUNK * 4])
+    for at in range(0, len(data), 64):
+        data[at:at + 8] = rng.randbytes(8)
+    for at in range(0, total, CHUNK):
+        start = at % len(data)
+        yield bytes(data[start:start + min(CHUNK, total - at)])
+
+
+def loop(port, total, seed=1, read_pause=0.0, write_size=CHUNK, write_pause=0.0, source=blocks):
     """Send `total` bytes and compare what comes back. The writing is in a
     thread of its own: with one thread that writes first and reads after, the
-    bytes on their way back fill every buffer and the write never ends."""
+    bytes on their way back fill every buffer and the write never ends.
+    `source` makes the bytes from `total` and `seed`."""
     result = Result()
     stop = threading.Event()
 
     def send():
         try:
-            for block in blocks(total, seed):
+            for block in source(total, seed):
                 for at in range(0, len(block), write_size):
                     if stop.is_set():
                         return
@@ -138,7 +187,7 @@ def loop(port, total, seed=1, read_pause=0.0, write_size=CHUNK, write_pause=0.0)
         except Exception as error:  # noqa: BLE001 (USB errors of every kind: reported by the caller)
             result.error = error
 
-    expected = blocks(total, seed)
+    expected = source(total, seed)
     want = b""
     writer = threading.Thread(target=send, daemon=True)
     started = last = time.perf_counter()
@@ -170,6 +219,8 @@ def loop(port, total, seed=1, read_pause=0.0, write_size=CHUNK, write_pause=0.0)
     result.seconds = last - started
     stop.set()
     writer.join(timeout=10.0)
+    if isinstance(result.error, Hung):      # it showed in the writing first
+        raise result.error
     # Anything that comes after the last byte is one too many.
     if result.received == total and port.read():
         result.error = result.error or ValueError("more bytes came back than were sent")
@@ -260,6 +311,8 @@ class Test:
                 self.port.write(block)
                 crc = zlib.crc32(block, crc)
                 sent += len(block)
+        except Hung:
+            raise
         except Exception as problem:  # noqa: BLE001
             error = problem
         seconds = time.perf_counter() - started
@@ -273,7 +326,16 @@ class Test:
             print(f"            slower than the {NEEDED_MB_S:.0f} MB/s that are needed")
         return ok
 
-    ORDER = ["clock", "short", "loop", "slow_read", "slow_write", "one_way"]
+    def run_patterns(self):
+        for name in PATTERNS:
+            self.clear()
+            result = loop(self.port, int(self.mb * MB / 5), seed=bytes.fromhex(name), source=pattern_blocks)
+            if not result.ok:
+                return self._report(f"pattern {name}", result)
+        print(f"patterns    ok   {len(PATTERNS)} of them, {self.mb / 5:.1f} MB each there and back, no wrong byte")
+        return True
+
+    ORDER = ["clock", "short", "loop", "slow_read", "slow_write", "one_way", "patterns"]
 
     def run(self, only=None):
         for name in [only] if only else self.ORDER:
@@ -298,8 +360,15 @@ def main(argv=None):
         port = Ft232h(args.url)
         try:
             return 0 if Test(port, regs, args.mb).run(args.only) else 1
+        except Hung as error:
+            print(f"FAIL   the FT232H hung: {error}")
+            port.reset_usb()
+            print("       a USB reset has brought it back")
+            port = None
+            return 1
         finally:
-            port.close()
+            if port:
+                port.close()
 
 
 if __name__ == "__main__":

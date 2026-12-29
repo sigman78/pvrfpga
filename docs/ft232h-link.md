@@ -1,9 +1,10 @@
 # A fast link: the Adafruit FT232H breakout in synchronous FIFO mode
 
-2026-12-21. Instructions and plan. The EEPROM is written and the mode switches on (steps
-1 to 3). The link's gateware, its proofs, its simulation, the loopback test design's
-bitstream and the PC's test program exist (order of work, 3); nothing is wired, so none
-of it has run on the board. Every step below that has not been run here is marked "not
+2026-12-21. Instructions and plan. **The link runs on the board since 2026-12-28** (steps 1 to 4), tried there by the sibling project
+vgafpga, which shares the board and the breakout: every byte right in both directions, also with the worst patterns; 14.8 MB/s to the
+FPGA. For that the FPGA reads a byte in one clock of four: faster, the breakout loses bytes or hangs
+(`hist/2026-12-28-ft245-link-on-the-board.md`). The files here are the same. The renderer does not use the link yet (order of work, 5).
+What has not been run is marked "not
 tried". Facts come from the FT232H datasheet
 (DS_FT232H v2.0), FTDI's AN_130, Adafruit's guide and Eagle schematic, and this
 repository's `boards/ulx3s/ulx3s_v20.lpf`, `docs/board/ulx3s-manual.md` and
@@ -97,9 +98,12 @@ GN0 (pin 5), beside the clock, stays empty.
 
 Rules for the wires:
 
-- Short: 10 cm or less, all about the same length. At 60 MHz the margins are a few
-  nanoseconds (see "Timing").
-- Two ground wires if the breakout has two ground pins. On the micro-USB revision, one.
+- **CLKOUT's wire on its own way**, a few centimetres from the data wires, with a ground wire twisted round it. Beside them it picks up
+  their edges, and the FPGA counts clocks that were none (up to 73 bytes too many a MB).
+- Short: 10 cm or less. At 60 MHz the margins are a few
+  nanoseconds (see "Timing"). The same length matters less.
+- Several ground wires, to J1 pins 3, 4, 21 and 22, all from the breakout's ground pins or pin.
+- Better still, not done: 100 nF and 10 uF between the breakout's 3V and GND.
 - Wire with both boards unplugged. Then plug in the ULX3S first, the breakout second.
 - Until the FPGA holds a design that knows these pins, they are inputs with weak pull-ups
   (the constraint file's default), which is safe: RD#, WR# and OE# are then high, which
@@ -139,7 +143,7 @@ Nothing wired. Switch OFF.
 lsusb | grep 0403:6014            # the FT232H is there
 ```
 
-## Step 2: write the EEPROM (once; done 2026-12-21)
+## Step 2: write the EEPROM (once; done 2026-12-21, data pins changed 2026-12-28)
 
 This changes the breakout until the EEPROM is erased: it no longer starts as a UART.
 Whether Adafruit's Blinka/MPSSE use still works afterwards I have not checked.
@@ -155,7 +159,7 @@ What happened here on a blank breakout:
   "Invalid CRC or EEPROM content", with or without `-M 93c56`, so it cannot be used for the
   first write. The script makes the whole image itself: zeros, pyftdi's defaults (vendor
   0403, product 6014, 150 mA), port A's type "FIFO", driver "D2XX", 8 mA drive without slow
-  slew or Schmitt inputs, the EEPROM's type 0x56, and bit 7 of the USB attributes byte
+  slew or Schmitt inputs (the data pins at 4 mA with slow slew since 2026-12-28: byte 0x0c is 04), the EEPROM's type 0x56, and bit 7 of the USB attributes byte
   (pyftdi leaves those two at zero).
 - First 16 bytes written: `01 00 03 04 14 60 00 09 80 4b 08 00 01 01 a0 12`.
 - The script ends with a traceback, "Entity not found": that is the USB reset it asks for
@@ -197,8 +201,8 @@ looked at.
 
 ## Step 4: loopback through the FPGA
 
-Not tried on the board; both ends pass in simulation. The board is needed for this: ask
-first, as for every use of it.
+Done 2026-12-28, in vgafpga. The board is needed for this: ask
+first, and take the lease (`fpga-lease`), as for every use of it.
 
 ```sh
 make loop-prog                              # the test design into the FPGA (SRAM only)
@@ -214,15 +218,17 @@ about once a second while the clock runs, the others count megabytes.
 
 The program runs, in this order, and stops at the first that fails: the clock; 1 to 5,000
 bytes at a time; the main run, every byte compared; the PC reading slowly (TXE# waits);
-the PC writing slowly (RXF# waits); and PC to FPGA only, which is the rate a frame would
-get. When bytes are wrong it says where, which bits, and by the CRC whether they were
+the PC writing slowly (RXF# waits); PC to FPGA only, which is the rate a frame would
+get; and eight patterns that change most data lines at once, over and over. If the FT232H hangs, the program says so and resets it over the USB. When bytes are wrong it says where, which bits, and by the CRC whether they were
 wrong on the way there or on the way back.
 
 Pass: no wrong byte in 1 GB, and a rate above 6 MB/s. If bytes are wrong:
 
-- on the way there: the inputs. Try another delay, `make -B loop-prog FT_DELAY=100` (0 to
-  127). Worth a run at 0 in any case: if 0 and 127 behave the same over many bytes, the
-  delay cell may not be in the path at all, which nothing here can show without the board;
+- on the way there, too many or too few: CLKOUT's wire (see "Wiring"). To see how much margin it has, build once with
+  `HYSTERESIS=OFF` on `ft_clk` in the `.lpf`: a good wire has no errors even then;
+- on the way there, the right number but wrong: the inputs. Try another delay, `make -B loop-prog FT_DELAY=64` (0 to
+  127; 0 to 96 are right and 127 is not, so the delay cell is in the path);
+- the FT232H hangs: read more slowly, `make -B loop-prog FT_READ_CLOCKS=8`;
 - on the way back: the outputs. Shorter wires, then the PLL (see "Timing");
 - the clock test off 60 MHz: ringing on the clock's wire. Shorter, and the second ground.
 
@@ -236,9 +242,8 @@ f.set_flowctrl("hw")
 f.purge_buffers()
 ```
 
-pyftdi is Python over libusb; whether it reaches 6 MB/s is not known. If not, the C
-library does the reading (`ftdi_readstream` in libftdi, example `stream_test.c`), called
-from `hostlink.py` or as a small helper program.
+pyftdi is Python over libusb. Measured: about 43 MB/s to the FT232H when the FPGA takes every byte at once, so at 14.8 the FPGA's
+reading is the limit and pyftdi is fast enough.
 
 ## Step 5: the host port over it
 
@@ -275,7 +280,8 @@ Writing (FPGA to PC):
 3. TXE# high: stop. The byte on the pins at that clock was not taken and must be given
    again.
 
-What the gateware does with that: `rtl/host/ft245_bus.sv`. Reads go at a byte a clock.
+What the gateware does with that: `rtl/host/ft245_bus.sv`. Reads can go at a byte a clock; on this breakout they go at a byte in **four**,
+15 MB/s (`READ_CLOCKS`). At a byte a clock the FT232H drops off the USB when most of its data outputs change at once while it sends to the PC.
 Writes go at a byte in **two** clocks, 30 MB/s: with registers at the pins the FPGA learns
 that a byte was refused only when the next one is on the pins already, and if TXE# is low
 again by then the second overtakes the first. The direction that needs the speed is the
@@ -302,14 +308,16 @@ What that leaves the FPGA (my arithmetic, not measured):
   table 3.22, speed grade 6, register in the pin cell, no PLL). The clock's wire here and
   the signal's wire there add: about 0.6 ns each for 10 cm (estimate). **1.2 ns are
   left**, and two things come out of them that the datasheet gives no number for: our
-  outputs are 8 mA at 3.3 V where its figure is for 12 mA at 2.5 V, and it is for no load.
+  outputs are 4 mA with slow edges at 3.3 V where its figure is for a fast 12 mA at 2.5 V, and it is for no load. (Planned as
+  8 mA and fast; on the board that lost bytes and this does not. So this margin is measured, not calculated.)
   It fits, without much to spare. That is the worst case of both chips at once.
 - Into the FPGA, set-up: 16.67 - 9 - 1.46 = 6.2 ns to spare with Lattice's own delay; ours may be
   longer, by less than 3.2 ns. Wire length mostly cancels.
 - Into the FPGA, **hold**: this had been missed. The FT232H promises only that its outputs
   do not change before CLKOUT (0 ns). The ECP5 wants them held for 3.3 ns after it, since
   its clock takes that long to reach the registers. Without a delay in the data's way the
-  FPGA could read the next byte. The pin cells have one, set to its most (127 steps of
+  FPGA could read the next byte. The pin cells have one, planned at its most and now at 32 steps, which the board chose (0 to 96 work; the bench's
+  `ft_wires.sv` still has the planned delay, so it says nothing about the hold at 32; 127 steps of
   about 25 ps). With Lattice's own setting the datasheet gives a hold of 0, and that
   setting cannot be more than 127.
 - Launching on the **falling** edge, an earlier version of this page's way out, does not
@@ -394,8 +402,7 @@ Open on the gateware side, to be measured before promising a rate:
 2. EEPROM (step 2), clock (step 3).
 3. `fifo_async`, `ft245_sync`, the bus model, the loopback design; simulation. (Done
    2026-12-21.)
-4. Wire, loopback on the board (step 4): the rate and the error count are the first
-   real numbers.
+4. Wire, loopback on the board (step 4). (Done 2026-12-28 in vgafpga: 14.8 MB/s to the FPGA, no wrong byte.)
 5. `host_ft245`, the second port in `pvr_core`, `hostlink.py --link ft245`; the bench and
    cocotb; eight seeds with the third clock.
 6. Step 5 on the board; `play` with frames sent live.
@@ -407,12 +414,12 @@ on J1 between runs, where they do not disturb a design that leaves those pins al
 ## Not verified
 
 - Which corner of J1 is pin 1 on the board (go by the silkscreen names).
-- pyftdi's rate in this mode; a working Python example on Linux was not found.
 - The breakout's pull-ups, switch wiring and the divider on C7 are read from Adafruit's
   schematic, not from their text.
 - All rates and timing margins above are from datasheets and arithmetic.
 - The FT232H's set-up time of 7.5 ns is the datasheet's (table 4.1) as read for this page.
   FTDI's older documents on the FT2232H have other figures, up to 8 ns, which would leave
   0.7 ns.
-- That the input delay is really in the path on the chip: the configuration says so.
-- That the FT232H keeps to a WR# that is low every other clock at 30 MB/s.
+- Why the FT232H hangs when it reads out fast while sending, and why bytes are lost when it is read in one clock of two or three. Its supply is
+  the suspect; nothing was measured with an oscilloscope.
+- How much margin one clock in four has: one in three already fails with `00 ff`.

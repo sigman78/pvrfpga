@@ -7,6 +7,9 @@ Two builds of sim/cocotb/tb_ft245.sv: the link alone (rtl/host/ft245_sync.sv),
 its two streams free to go at any pace (in four runs side by side), and the loopback test design whole
 (rtl/host/ft245_loop.sv), driven as sw/host/ft245_test.py drives it on the
 board: its registers over the UART, the bytes over the FT232H.
+
+All of it twice: with a byte from the PC in every clock, and in one clock of
+four, as on the board (READ_CLOCKS).
 """
 
 import os
@@ -19,6 +22,7 @@ import cocotb
 import pytest
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, RisingEdge, Timer
+from cocotb.utils import get_sim_time
 from cocotb_tools.runner import get_runner
 
 from serial_pc import SerialPc
@@ -28,6 +32,7 @@ sys.path.insert(0, str(ROOT / "sw" / "host"))
 import ft245_test  # noqa: E402
 
 GROUP = os.environ.get("FT245_GROUP", "link")    # which of the runs side by side this is
+READ_CLOCKS = int(os.environ.get("FT245_READ_CLOCKS", "4"))
 LOOP = GROUP == "loop"
 FIFO_DEPTH = 64
 CLK_PS = 12_000
@@ -119,12 +124,14 @@ loop_test = cocotb.test(skip=not LOOP)
 
 @link_test
 async def from_the_pc_at_full_speed(dut):
-    """One byte a clock while it lasts."""
+    """One byte in READ_CLOCKS clocks while it lasts, and not one sooner."""
     bench = Bench(dut)
     await bench.start()
     data = bench.bytes(6000)
     bench.pc_out += data
-    await bench.until(lambda: len(bench.received) == len(data), 150, "6000 bytes from the PC")
+    started = get_sim_time("us")
+    await bench.until(lambda: len(bench.received) == len(data), 50 + 100 * READ_CLOCKS, "6000 bytes from the PC")
+    assert get_sim_time("us") - started > 6000 * READ_CLOCKS / 60 - 2, "faster than READ_CLOCKS allows"
     assert bench.received == data
     assert not bench.pc_in
     bench.check_model()
@@ -160,7 +167,7 @@ async def both_ways_at_any_pace(dut, case):
     down, up = bench.bytes(4000), bench.bytes(4000)
     bench.pc_out += down
     bench.to_send += up
-    await bench.until(lambda: len(bench.received) == len(down) and len(bench.pc_in) == len(up), 2500, "4000 bytes each way")
+    await bench.until(lambda: len(bench.received) == len(down) and len(bench.pc_in) == len(up), 2200 + 300 * READ_CLOCKS, "4000 bytes each way")
     await Timer(3, unit="us")
     assert bench.received == down, "PC to FPGA"
     assert bench.pc_in == up, "FPGA to PC"
@@ -178,12 +185,12 @@ async def neither_direction_starves(dut):
     await bench.start()
     bench.pc_out += bench.bytes(60000)
     bench.to_send += bench.bytes(60000)
-    await Timer(20, unit="us")
-    for _ in range(12):
+    await Timer(20 * READ_CLOCKS, unit="us")
+    for _ in range(12 // READ_CLOCKS):
         down, up = len(bench.received), len(bench.pc_in)
-        await Timer(20, unit="us")
+        await Timer(20 * READ_CLOCKS, unit="us")      # a burst lasts READ_CLOCKS times as long
         assert len(bench.received) - down > 100 and len(bench.pc_in) - up > 100, \
-            f"in 20 us {len(bench.received) - down} bytes from the PC, {len(bench.pc_in) - up} to it"
+            f"in {20 * READ_CLOCKS} us {len(bench.received) - down} bytes from the PC, {len(bench.pc_in) - up} to it"
     bench.check_model()
 
 
@@ -196,14 +203,14 @@ async def a_stop_holds_everything(dut):
     bench.rx_rate = 0.0
     data = bench.bytes(3000)
     bench.pc_out += data
-    await Timer(60, unit="us")
+    await Timer(60, unit="us")      # 64 bytes take 1 to 4
     taken = bench.count("reads")
     assert FIFO_DEPTH - 4 <= taken <= FIFO_DEPTH + 2, f"{taken} bytes taken with nobody to take them"
     await Timer(20, unit="us")
     assert bench.count("reads") == taken
     assert bench.pc_out, "the PC was not held up"
     bench.rx_rate = 1.0
-    await bench.until(lambda: len(bench.received) == len(data), 200, "the rest")
+    await bench.until(lambda: len(bench.received) == len(data), 200 * READ_CLOCKS, "the rest")
     assert bench.received == data
     bench.check_model()
 
@@ -223,7 +230,7 @@ async def the_clock_stops_and_starts(dut):
         bench.received.clear()
         bench.pc_in.clear()
         bench.pc_out[:], bench.to_send[:] = down, up
-        await bench.until(lambda: len(bench.received) == 500 and len(bench.pc_in) == 500, 100, f"round {round_}")
+        await bench.until(lambda: len(bench.received) == 500 and len(bench.pc_in) == 500, 100 * READ_CLOCKS, f"round {round_}")
         assert bench.received == down and bench.pc_in == up, f"round {round_}"
 
         bench.pc_out += bench.bytes(3000)
@@ -296,8 +303,8 @@ async def one_way_and_clear(dut):
     await Timer(5, unit="us")
     data = bench.bytes(5000)
     bench.pc_out += data
-    await bench.until(lambda: not bench.pc_out, 200, "5000 bytes")
-    await Timer(30, unit="us")
+    await bench.until(lambda: not bench.pc_out, 200 * READ_CLOCKS, "5000 bytes")
+    await Timer(30 * READ_CLOCKS, unit="us")     # the FT232H's 1024 are still to come
     assert not bench.pc_in
     assert await pc.read(ft245_test.FT_CTRL) == ft245_test.CTRL_DROP
     assert await pc.read(ft245_test.FT_TAKEN) == len(data)
@@ -309,7 +316,7 @@ async def one_way_and_clear(dut):
     bench.pc_in_rate = 0.0
     # 1024 bytes in the FT232H, 64 and a few in the link: all of these get in.
     bench.pc_out += bench.bytes(1080)
-    await Timer(100, unit="us")
+    await Timer(100 * READ_CLOCKS, unit="us")
     assert await pc.read(ft245_test.FT_TAKEN) == 1080
     await pc.write(ft245_test.FT_CTRL, ft245_test.CTRL_CLEAR)
     await Timer(5, unit="us")
@@ -325,9 +332,10 @@ async def one_way_and_clear(dut):
     bench.check_model()
 
 
+@pytest.mark.parametrize("read_clocks", [1, 4])
 @pytest.mark.parametrize("group", ["link", *PACES, "loop"])
-def test_ft245(group):
-    build_dir = ROOT / "build" / "cocotb" / f"ft245_{group}"
+def test_ft245(group, read_clocks):
+    build_dir = ROOT / "build" / "cocotb" / f"ft245_{group}_{read_clocks}"
     rtl = ROOT / "rtl"
     runner = get_runner("verilator")
     runner.build(
@@ -351,11 +359,11 @@ def test_ft245(group):
             ROOT / "sim" / "cocotb" / "tb_ft245.sv",
         ],
         hdl_toplevel="tb_ft245",
-        parameters={"LOOP": int(group == "loop"), "FIFO_DEPTH": FIFO_DEPTH},
+        parameters={"LOOP": int(group == "loop"), "FIFO_DEPTH": FIFO_DEPTH, "READ_CLOCKS": read_clocks},
         build_args=["-Wall", "--timing", "--assert"],
         build_dir=build_dir,
         timescale=("1ns", "1ps"),
         always=True,
     )
     runner.test(hdl_toplevel="tb_ft245", test_module="test_ft245", build_dir=build_dir, test_dir=build_dir,
-                extra_env={"FT245_GROUP": group})
+                extra_env={"FT245_GROUP": group, "FT245_READ_CLOCKS": str(read_clocks)})

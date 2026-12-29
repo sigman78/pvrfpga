@@ -20,7 +20,11 @@
 //   the state machine wants: take_valid is "RD# was low at that edge, and so
 //   was RXF#". After it has seen a reason to stop, bytes keep coming for a
 //   few clocks, and they have to go somewhere: hence `room` and ROOM_STOP.
-//   One byte a clock while it lasts.
+//   One byte in READ_CLOCKS clocks while it lasts: RD# is low in one clock of
+//   that many. At 1 the FT232H's outputs change in every clock, and that is
+//   too much for the breakout on this board: while it also sends to the PC,
+//   the FT232H drops off the USB within a second if most of the data lines
+//   change at once (docs/hist/2026-12-28-ft245-link-on-the-board.md).
 //
 //   Writing. Whether a byte was taken is known only in the clock after the
 //   edge. If WR# stayed low, the next byte would be on the pins by then, and
@@ -42,7 +46,8 @@
 module ft245_bus #(
     parameter int unsigned ROOM_BITS    = 12,   // width of `room`
     parameter int unsigned ROOM_START   = 512,  // free places for a read to begin
-    parameter int unsigned BURST_CLOCKS = 256   // power of two
+    parameter int unsigned BURST_CLOCKS = 256,  // power of two
+    parameter int unsigned READ_CLOCKS  = 1     // clocks to a byte from the PC; power of two
 ) (
     input  logic       ft_clk,
     input  logic       ft_rst,      // synchronous, active high
@@ -74,15 +79,16 @@ module ft245_bus #(
     localparam int unsigned ROOM_STOP = 4;
 
     localparam int unsigned BW = $clog2(BURST_CLOCKS);
+    localparam int unsigned SW = (READ_CLOCKS > 1) ? $clog2(READ_CLOCKS) : 1;
 
-    if (ROOM_START < ROOM_STOP || BURST_CLOCKS != (1 << BW)) begin : g_check
-        $error("ft245_bus: ROOM_START must be at least 4, BURST_CLOCKS a power of two");
+    if (ROOM_START < ROOM_STOP || BURST_CLOCKS != (1 << BW) || READ_CLOCKS != (1 << $clog2(READ_CLOCKS))) begin : g_check
+        $error("ft245_bus: ROOM_START must be at least 4, BURST_CLOCKS and READ_CLOCKS powers of two");
     end
 
     typedef enum logic [2:0] {
         S_IDLE,      // nobody drives the data pins
         S_TURN,      // OE# low, RD# still high
-        S_READ,      // OE# and RD# low
+        S_READ,      // OE# low, RD# low in one clock of READ_CLOCKS, the first one too
         S_READ_END,  // RD# high, OE# still low
         S_GAP,       // everything high, nobody drives: the last driver lets go
         S_DRIVE,     // our byte on the data pins, WR# still high
@@ -97,6 +103,7 @@ module ft245_bus #(
     logic          was_reading;  // RD# was low at the last edge
     logic          room_start, room_stop;
     logic [BW:0]   burst;        // clocks in this burst; the top bit stays set
+    logic [SW-1:0] slot;         // of the next clock, if it is a reading one: RD# is low in slot 0
 
     // ---- registers in the pin cells ------------------------------------------
     // They start high (idle), also before the clock runs.
@@ -115,7 +122,7 @@ module ft245_bus #(
         rxf_n_q  <= ft_rxf_n;
         txe_n_q  <= ft_txe_n;
         data_q   <= ft_data_in;
-        rd_n_pad <= !(state_next == S_READ);
+        rd_n_pad <= !(state_next == S_READ && slot == '0);
         wr_n_pad <= !(state_next == S_STROBE);
         oe_n_pad <= !(state_next == S_TURN || state_next == S_READ || state_next == S_READ_END);
         data_oe  <= (state_next == S_DRIVE || state_next == S_STROBE || state_next == S_RESULT);
@@ -139,6 +146,9 @@ module ft245_bus #(
     wire long      = burst[BW];
 
     assign give_ready = load;
+
+    // RD# as it is now, for the logic: rd_n_pad's only way out is its pin.
+    wire rd_low = (state == S_READ) && (slot == SW'(1 % READ_CLOCKS));
 
     always_comb begin
         state_next = state;
@@ -173,7 +183,8 @@ module ft245_bus #(
 
     always_ff @(posedge ft_clk) begin
         state       <= state_next;
-        was_reading <= (state == S_READ);
+        was_reading <= rd_low;
+        slot        <= (state_next == S_READ && slot != SW'(READ_CLOCKS - 1)) ? slot + 1'b1 : '0;
         room_start  <= (room >= ROOM_BITS'(ROOM_START));
         room_stop   <= (room <  ROOM_BITS'(ROOM_STOP));
 
@@ -225,6 +236,17 @@ module ft245_bus #(
         f_rxf_n <= ft_rxf_n;  f_txe_n <= ft_txe_n;
     end
 
+    // How long ago RD# was last low, in clocks, by the pins alone: READ_CLOCKS
+    // at most, and that too if it has not been since OE# went low.
+    int unsigned f_since;
+    logic        f_first;    // it has not been
+    always_ff @(posedge ft_clk) begin
+        if (ft_oe_n)                    f_since <= READ_CLOCKS;
+        else if (!ft_rd_n)              f_since <= 1;
+        else if (f_since < READ_CLOCKS) f_since <= f_since + 1;
+        f_first <= ft_oe_n || (f_first && ft_rd_n);
+    end
+
     // Bytes accepted from the give side but not yet taken by the FT232H, by
     // the pins alone: at most one, and it is f_byte.
     logic       f_owed;
@@ -262,7 +284,8 @@ module ft245_bus #(
             if (give_valid && give_ready) assert (!f_owed || (state == S_RESULT && !f_txe_n));
 
             // Ties the state machine to the pins (for the induction).
-            assert (ft_rd_n == !(state == S_READ));
+            assert (ft_rd_n == !rd_low);
+            if (state != S_READ || READ_CLOCKS == 1) assert (slot == '0);
             assert (ft_wr_n == !(state == S_STROBE));
             assert (ft_oe_n == !(state == S_TURN || state == S_READ || state == S_READ_END));
             assert (ft_data_oe == (state == S_DRIVE || state == S_STROBE || state == S_RESULT));
@@ -272,7 +295,10 @@ module ft245_bus #(
             if (state == S_DRIVE || state == S_STROBE || state == S_RESULT) assert (pending);
             if (pending) assert (ft_data_out == f_byte);
             if (state == S_RESULT) assert (!f_wr_n);
-            if (state == S_READ_END) assert (!f_rd_n);
+            // Within a read RD# is low every READ_CLOCKS clocks and no oftener.
+            if (!ft_rd_n) assert (f_since == READ_CLOCKS);
+            if (state == S_READ && ft_rd_n && !f_first) assert (f_since == ((slot == '0) ? READ_CLOCKS - 1 : 32'(slot) - 1));
+            if (state == S_READ) assert (!f_first || !ft_rd_n);
             if (was_reading) assert (state == S_READ || state == S_READ_END);
 
             // A burst in one direction ends if the other has work.
@@ -280,7 +306,8 @@ module ft245_bus #(
         end
         // Read, write, a refused byte given again after a read.
         cover (f_past_valid && !ft_rst && state == S_DRIVE && pending && last_read && $past(state) == S_IDLE && f_used != '0);
-        cover (f_past_valid && !ft_rst && state == S_READ_END && $past(room_stop) && take_valid);
+        // (At one clock a byte another one still arrives then; slower, none can.)
+        cover (f_past_valid && !ft_rst && state == S_READ_END && $past(room_stop) && (take_valid || READ_CLOCKS > 1));
         cover (f_past_valid && !ft_rst && state == S_STROBE && $past(state) == S_RESULT);
     end
 `endif

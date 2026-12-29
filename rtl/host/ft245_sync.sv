@@ -14,7 +14,8 @@
 // bytes inside are lost, those in the FT232H are not.
 module ft245_sync #(
     parameter int unsigned FIFO_DEPTH   = 2048,  // each way; one block RAM holds 2048
-    parameter int unsigned BURST_CLOCKS = 256    // see ft245_bus.sv
+    parameter int unsigned READ_CLOCKS  = 4,     // see ft245_bus.sv, both; 4: 15 MB/s from the PC
+    parameter int unsigned BURST_CLOCKS = 256 * READ_CLOCKS
 ) (
     input  logic       clk,
     input  logic       arst,        // active high
@@ -47,7 +48,8 @@ module ft245_sync #(
     logic          take_valid, give_valid, give_ready;
     logic [RB-1:0] room;
 
-    ft245_bus #(.ROOM_BITS(RB), .ROOM_START(FIFO_DEPTH / 4), .BURST_CLOCKS(BURST_CLOCKS)) u_bus (
+    ft245_bus #(.ROOM_BITS(RB), .ROOM_START(FIFO_DEPTH / 4), .BURST_CLOCKS(BURST_CLOCKS),
+                .READ_CLOCKS(READ_CLOCKS)) u_bus (
         .ft_clk, .ft_rst,
         .ft_data_in, .ft_data_out, .ft_data_oe,
         .ft_rxf_n, .ft_txe_n, .ft_rd_n, .ft_wr_n, .ft_oe_n,

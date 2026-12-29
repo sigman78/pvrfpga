@@ -4,6 +4,7 @@
 module tb_ft245 #(
     parameter bit          LOOP       = 1'b0,
     parameter int unsigned FIFO_DEPTH = 64,
+    parameter int unsigned READ_CLOCKS = 4,
     parameter int unsigned CLK_HZ     = 83_333_333,
     parameter int unsigned UART_BAUD  = 3_000_000
 ) (
@@ -59,12 +60,12 @@ module tb_ft245 #(
         // The clock is counted for a tenth of a millisecond, not a hundredth of
         // a second: 60 MHz reads 750.
         ft245_loop #(
-            .CLK_HZ(CLK_HZ), .UART_BAUD(UART_BAUD), .FIFO_DEPTH(FIFO_DEPTH), .GATE_CLOCKS(CLK_HZ / 10_000)
+            .CLK_HZ(CLK_HZ), .UART_BAUD(UART_BAUD), .FIFO_DEPTH(FIFO_DEPTH), .READ_CLOCKS(READ_CLOCKS), .GATE_CLOCKS(CLK_HZ / 10_000)
         ) dut (.rst(arst), .*);
         assign {rx_data, rx_valid, tx_ready} = '0;
         wire _unused = &{1'b0, rx_ready, tx_data, tx_valid};
     end else begin : g_link
-        ft245_sync #(.FIFO_DEPTH(FIFO_DEPTH)) dut (.*);
+        ft245_sync #(.FIFO_DEPTH(FIFO_DEPTH), .READ_CLOCKS(READ_CLOCKS)) dut (.*);
         assign {uart_txd, led} = '0;
         wire _unused = &{1'b0, uart_rxd};
     end

@@ -10,11 +10,16 @@
 // delay in the data's way moves that back towards 0, and there is plenty of
 // time on the other side (7.7 ns).
 //
+// That was the plan; the board chose the number. With the FT232H's data
+// outputs at 4 mA and slow edges, 0, 32, 64 and 96 steps read every byte right
+// and 127 does not (55 aa 55 aa ... wrong in most blocks): slow edges arrive
+// late, and hold for longer. 32 is well inside.
+//
 // The delay is DELAY steps of about 25 ps, 127 at most (3.2 ns). It is given
 // as a number because nextpnr takes the datasheet's mode for this,
 // SCLK_ZEROHOLD, without a word and sets a delay of 0.
 module ft245_pads #(
-    parameter int unsigned DELAY = 127
+    parameter int unsigned DELAY = 32
 ) (
     // pins
     inout  wire  [7:0] ft_data,

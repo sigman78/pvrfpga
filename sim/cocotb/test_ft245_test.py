@@ -144,3 +144,75 @@ def test_one_way_notices_a_wrong_byte(loop, capsys):
     loop.back = lambda at, byte: bytes([byte])
     assert not ft245_test.Test(loop, Regs(loop), mb=0.3).run("one_way")
     assert "FAIL" in capsys.readouterr().out
+
+
+def test_the_patterns_notice_a_lost_byte(loop, capsys):
+    """A byte lost among equal ones would not show without the random ones in between."""
+    keep = lambda at, byte: bytes([byte])  # noqa: E731
+    loop.there, loop.back = (lambda at, byte: b"" if at == 5000 else bytes([byte])), keep
+    assert not ft245_test.Test(loop, Regs(loop), mb=0.5).run("patterns")
+    out = capsys.readouterr().out
+    assert "pattern 00ff" in out and "came back 99999" in out
+
+
+def test_the_pattern_is_the_same_each_time_and_in_any_length():
+    pattern = bytes.fromhex("ff000f")
+    whole = b"".join(ft245_test.pattern_blocks(600_001, pattern))
+    assert len(whole) == 600_001 and whole == b"".join(ft245_test.pattern_blocks(600_001, pattern))
+    assert whole[8:64] == (pattern * 22)[8:64]
+    assert len(set(whole[at:at + 8] for at in range(0, 64_000, 64))) == 1000
+
+
+@pytest.mark.parametrize("run, broken", [("loop", "read"), ("loop", "write"), ("one_way", "write"), ("loop", "program")])
+def test_a_hung_ft232h_is_reported_and_reset(loop, capsys, monkeypatch, run, broken):
+    """A hang shows in reading or in writing, whichever comes first: the program says so and resets the chip, once.
+    An error of any other kind is not taken for one."""
+    events = []
+
+    class Broken:
+        def __init__(self, url): pass
+        def purge(self): pass
+        def close(self): events.append("close")
+        def reset_usb(self): events.append("reset")
+
+        def write(self, data):
+            if broken == "write":
+                raise ft245_test.Hung("Operation timed out")
+
+        def read(self):
+            if broken == "read" and self.reading:
+                raise ft245_test.Hung("Input/Output Error")
+            if broken == "program" and self.reading:
+                raise KeyError("a fault in the program")
+            return b""
+
+        reading = False
+
+    class Link(Regs):
+        def __init__(self, port): super().__init__(loop)
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+
+        def write(self, addr, value):
+            super().write(addr, value)
+            Broken.reading = True
+
+    monkeypatch.setattr(ft245_test, "Ft232h", Broken)
+    monkeypatch.setattr(ft245_test.hostlink, "HostLink", Link)
+    args = ["--only", run, "--mb", "0.1"]
+    if broken == "program":
+        with pytest.raises(KeyError):
+            ft245_test.main(args)
+        assert events == ["close"]
+    else:
+        assert ft245_test.main(args) == 1
+        assert events == ["reset"]
+        assert "hung" in capsys.readouterr().out
+
+
+def test_usb_errors_become_hung():
+    def fails():
+        raise OSError(110, "Operation timed out")
+    with pytest.raises(ft245_test.Hung, match="timed out"):
+        ft245_test.Ft232h._usb(fails)
+    assert ft245_test.Ft232h._usb(len, b"abc") == 3
