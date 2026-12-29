@@ -3,7 +3,7 @@
 2026-12-21. Instructions and plan. **The link runs on the board since 2026-12-28** (steps 1 to 4), tried there by the sibling project
 vgafpga, which shares the board and the breakout: every byte right in both directions, also with the worst patterns; 14.8 MB/s to the
 FPGA. For that the FPGA reads a byte in one clock of four: faster, the breakout loses bytes or hangs
-(`hist/2026-12-28-ft245-link-on-the-board.md`). The files here are the same. The renderer does not use the link yet (order of work, 5).
+(`hist/2026-12-28-ft245-link-on-the-board.md`). The files here are the same. Since 2026-12-29 the link is in the main design too, beside the serial line, and runs on the board with it (`hist/2026-12-29-ft245-link-and-graphics-api.md`).
 What has not been run is marked "not
 tried". Facts come from the FT232H datasheet
 (DS_FT232H v2.0), FTDI's AN_130, Adafruit's guide and Eagle schematic, and this
@@ -404,8 +404,8 @@ Open on the gateware side, to be measured before promising a rate:
    2026-12-21.)
 4. Wire, loopback on the board (step 4). (Done 2026-12-28 in vgafpga: 14.8 MB/s to the FPGA, no wrong byte.)
 5. `host_ft245`, the second port in `pvr_core`, `hostlink.py --link ft245`; the bench and
-   cocotb; eight seeds with the third clock.
-6. Step 5 on the board; `play` with frames sent live.
+   cocotb; eight seeds with the third clock. (Done 2026-12-29.)
+6. Step 5 on the board; `play` with frames sent live. (Done 2026-12-29 with `hostlink.py live`, `graphics-api.md`; `play` over it was not run.)
 7. `gpu-spec.md`: the host section gets the port and its measured rate.
 
 The board is shared with the vgafpga sessions: steps 4 and 6 need it, and the wires stay

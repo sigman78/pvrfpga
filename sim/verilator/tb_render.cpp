@@ -1,6 +1,6 @@
 // The tile renderer's hardware against the reference model, frame for frame.
 //
-//   tb_render [SCENE[:SEED] ...] [-o DIR] [-load 0|1|2]
+//   tb_render [SCENE[:SEED] ...] [-o DIR] [-load 0|1|2] [-upload WORDS]
 //
 // For each scene (default: a set that the Makefile names) the model
 // (sim/ref_model/, linked in) makes the frame of vertices, triangles and tile
@@ -14,7 +14,8 @@
 // Printed for each scene: the hardware's own counters, of which the clocks
 // say what a frame costs on the board's memory: without the display's reads,
 // or with -load 1 with reads like them (2: with three quarters of the
-// memory's time taken by another reader). See tb_render.sv.
+// memory's time taken by another reader). -upload has the PC write so many words over the FT232H while the frame
+// is drawn, as `hostlink.py live` does. See tb_render.sv.
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -44,6 +45,7 @@ struct Bench {
     std::unique_ptr<VerilatedContext> ctx = std::make_unique<VerilatedContext>();
     std::unique_ptr<Vtb_render> dut;
     uint64_t clock = 0;
+    uint64_t up_done = 0;       // when the last word of an upload was written
 
     Bench(int argc, char** argv) {
         ctx->commandArgs(argc, argv);
@@ -51,6 +53,7 @@ struct Bench {
         dut->clk = 0;
         dut->rst = 1;
         dut->load = 0;
+        dut->up_start = 0, dut->up_words = 0;
         dut->bus_valid = 0;
         for (int i = 0; i < 4; i++) tick();
         dut->rst = 0;
@@ -66,6 +69,7 @@ struct Bench {
         dut->eval();
         ctx->timeInc(5000);
         clock++;
+        if (!up_done && !dut->up_left) up_done = clock;
     }
 
     auto& mem() { return dut->rootp->tb_render__DOT__u_sdram__DOT__mem; }
@@ -324,6 +328,9 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     uint32_t quads0 = b.read(0x34), records0 = b.read(0x38), passed0 = b.read(0x30);
     const uint32_t skipped0 = b.skipped();
     b.write(0x00, 3);   // draw, and forget the textures of the scene before
+    const uint64_t up_from = b.clock;
+    if (b.dut->up_words) b.dut->up_start = 1, b.tick(), b.dut->up_start = 0;
+    b.up_done = 0;
     long fragments0 = b.fragments, not_drawn0 = b.not_drawn;
     long setups0 = b.setups, wrong0 = b.wrong_setups, shade0 = b.shade_setups;
     long hsr0 = b.hsr_clocks, shading0 = b.shade_clocks, waiting0 = b.waiting_clocks;
@@ -407,6 +414,12 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
             std::printf("\n    triangle %zu covers it: depth %d, colour %04x", n, d, shade_pixel(r, value, d, x, y, drawn));
         }
     }
+    if (b.dut->up_words) {
+        const unsigned left = b.dut->up_left;
+        if (left) std::printf("\n  uploaded meanwhile: %u of %u words when the frame was done", unsigned(b.dut->up_words) - left, unsigned(b.dut->up_words));
+        else std::printf("\n  uploaded meanwhile: %u words in %.2f ms", unsigned(b.dut->up_words), double(b.up_done - up_from) / 83333.3);
+        while (b.dut->up_left) b.tick();
+    }
     std::printf("\n  clocks %u (%.1f frames a second at 83.3 MHz, %.1f at 100): the load %u, a tile %.0f on average, %u the longest, %u of 300 over 5,600\n",
                 clocks, 5e8 / 6 / clocks, 1e8 / clocks, bin, (clocks - bin) / 300.0, worst, over);
     std::printf("  quads %u (the model %llu), shading set-ups %u (the model %llu), texture blocks %u (the model %llu), list entries passed over %u (should be %u)\n", quads,
@@ -446,9 +459,13 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
 int main(int argc, char** argv) {
     std::vector<std::pair<std::string, unsigned>> todo;
     std::string out_dir;
-    int load = 0;
+    int load = 0, upload = 0;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
+        if (a == "-upload" && i + 1 < argc) {
+            upload = std::atoi(argv[++i]);
+            continue;
+        }
         if (a == "-load" && i + 1 < argc) {
             load = std::atoi(argv[++i]);
         } else if (a == "-o" && i + 1 < argc) {
@@ -461,6 +478,7 @@ int main(int argc, char** argv) {
     if (todo.empty()) todo = {{"town", 1}};
     Bench b(argc, argv);
     b.dut->load = uint8_t(load);
+    b.dut->up_words = unsigned(upload);
     if (load) std::printf("another reader on the memory: load %d\n", load);
     bool ok = true;
     for (auto& [name, seed] : todo) ok &= run(b, name, seed, out_dir);

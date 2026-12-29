@@ -372,92 +372,80 @@ bool may_touch(const Record& r, int tx, int ty) {
 
 }  // namespace
 
-IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, const BuildOptions& options) {
-    IndexedFrame f;
-    std::vector<const Source*> sources;
-    double nearest = 0;   // the largest 1 / w of the frame
-    for (const Record& r : pb) {
-        const Source* s = log.find(r);
-        if (!s) throw std::invalid_argument("a record that submit() did not log");
-        sources.push_back(s);
-        if (s->material.texture || s->material.second || s->material.persp_color)
-            for (const FixedVertex& v : s->v) nearest = std::max(nearest, v.iw);
-    }
+namespace {
 
-    std::map<IndexedVertex, uint16_t> vertex_at;
-    std::map<IndexedMaterial, uint8_t> material_at;
-    for (const Source* s : sources) {
-        const Material& look = s->material;
-        IndexedMaterial m;
-        bool with_alpha = false;                 // something uses the vertices' alpha
-        m.fog = look.fog, m.dither = look.dither, m.depth_func = look.depth_func, m.depth_bias = look.depth_bias, m.no_write = !look.depth_write;
-        if (s->translucent) {
-            m.blend = look.blend, m.alpha_ref = look.alpha_ref;
-            if (m.blend == BLEND_ADD || m.blend == BLEND_ALPHA || m.alpha_ref)                         // the others do not use it
-                m.alpha = look.alpha, m.no_tex_alpha = look.no_tex_alpha, m.no_vtx_alpha = look.no_vtx_alpha, with_alpha = !look.no_vtx_alpha;
+// The number of a material as the board has it, added to the frame if it is new. `with_alpha`: something uses the vertices' alpha.
+using MaterialNumbers = std::map<IndexedMaterial, uint8_t>;
+uint8_t add_material(IndexedFrame& f, MaterialNumbers& numbers, const Material& look, bool translucent, bool& with_alpha) {
+    IndexedMaterial m;
+    with_alpha = false;                      // something uses the vertices' alpha
+    m.fog = look.fog, m.dither = look.dither, m.depth_func = look.depth_func, m.depth_bias = look.depth_bias, m.no_write = !look.depth_write;
+    if (translucent) {
+        m.blend = look.blend, m.alpha_ref = look.alpha_ref;
+        if (m.blend == BLEND_ADD || m.blend == BLEND_ALPHA || m.alpha_ref)                         // the others do not use it
+            m.alpha = look.alpha, m.no_tex_alpha = look.no_tex_alpha, m.no_vtx_alpha = look.no_vtx_alpha, with_alpha = !look.no_vtx_alpha;
+    }
+    m.persp_color = look.persp_color;
+    if (look.texture) m.combine = look.combine, m.color_last = look.color_last && look.second;
+    auto texture_of = [](IndexedMaterial& m, const Material& look) {
+        m.texture = true, m.filter = look.filter, m.mip = look.mip, m.trilinear = look.trilinear;
+        m.tex_levels = look.tex.levels, m.tex_base = look.tex.base, m.tex_nu = look.tex.nu, m.tex_nv = look.tex.nv;
+        m.wrap_u = look.wrap_u, m.wrap_v = look.wrap_v, m.tex_format = look.tex.format;
+        m.lod = look.mip ? int(std::lround(16 * look.mip_bias)) : 16 * look.level;
+    };
+    if (look.texture) texture_of(m, look);
+    if (look.second) {
+        IndexedMaterial two;
+        texture_of(two, *look.second);
+        two.blend = look.second->blend, two.pair = look.second->pair, two.scale = look.second->scale;
+        if (two.blend == BLEND_ADD || two.blend == BLEND_ALPHA) {
+            two.alpha = look.second->alpha, two.no_tex_alpha = look.second->no_tex_alpha, two.no_vtx_alpha = look.second->no_vtx_alpha;
+            with_alpha |= !two.no_vtx_alpha;
         }
-        m.persp_color = look.persp_color;
-        if (look.texture) m.combine = look.combine, m.color_last = look.color_last && look.second;
-        auto texture_of = [](IndexedMaterial& m, const Material& look) {
-            m.texture = true, m.filter = look.filter, m.mip = look.mip, m.trilinear = look.trilinear;
-            m.tex_levels = look.tex.levels, m.tex_base = look.tex.base, m.tex_nu = look.tex.nu, m.tex_nv = look.tex.nv;
-            m.wrap_u = look.wrap_u, m.wrap_v = look.wrap_v, m.tex_format = look.tex.format;
-            m.lod = look.mip ? int(std::lround(16 * look.mip_bias)) : 16 * look.level;
+        if (f.materials.empty()) f.materials.push_back({});       // number 0 says that there is none
+        auto [at, added] = numbers.try_emplace(two, uint8_t(f.materials.size()));
+        if (added) f.materials.push_back(two);
+        m.second = at->second;
+    }
+    auto [mat, new_material] = numbers.try_emplace(m, uint8_t(f.materials.size()));
+    if (new_material) f.materials.push_back(m);
+    return mat->second;
+}
+
+// A vertex as the board has it; `nearest` is the largest 1 / w of the frame.
+IndexedVertex indexed_vertex(const FixedVertex& p, const Material& look, bool with_alpha, double nearest) {
+    IndexedVertex v;
+    v.x = p.x, v.y = p.y, v.z = p.z, v.r = p.r, v.g = p.g, v.b = p.b, v.a = with_alpha ? p.a : 255;
+    if (look.texture || look.second || look.persp_color) {
+        int exponent;
+        double mantissa = std::frexp(p.iw / nearest, &exponent);   // 1/2 .. 1, times 2^exponent
+        int64_t q = std::llround(mantissa * 16777216.0);
+        if (q == 1 << 24) q >>= 1, exponent++;
+        v.e = 1 - exponent;
+        if (v.e > 15) q = std::max<int64_t>(q >> std::min(v.e - 15, 24), 1), v.e = 15;
+        v.q = uint32_t(q);
+        auto whole = [&](double over_w, double unit, double limit) {
+            return int32_t(std::clamp(std::round(over_w / p.iw * double(q) / 4096 / unit), -limit, limit));
         };
-        if (look.texture) texture_of(m, look);
-        if (look.second) {
-            IndexedMaterial two;
-            texture_of(two, *look.second);
-            two.blend = look.second->blend, two.pair = look.second->pair, two.scale = look.second->scale;
-            if (two.blend == BLEND_ADD || two.blend == BLEND_ALPHA) {
-                two.alpha = look.second->alpha, two.no_tex_alpha = look.second->no_tex_alpha, two.no_vtx_alpha = look.second->no_vtx_alpha;
-                with_alpha |= !two.no_vtx_alpha;
-            }
-            if (f.materials.empty()) f.materials.push_back({});       // number 0 says that there is none
-            auto [at, added] = material_at.try_emplace(two, uint8_t(f.materials.size()));
-            if (added) f.materials.push_back(two);
-            m.second = at->second;
-        }
-        auto [mat, new_material] = material_at.try_emplace(m, uint8_t(f.materials.size()));
-        if (new_material) f.materials.push_back(m);
-
-        IndexedTriangle t;
-        t.material = mat->second;
-        for (int k = 0; k < 3; k++) {
-            const FixedVertex& p = s->v[k];
-            IndexedVertex v;
-            v.x = p.x, v.y = p.y, v.z = p.z, v.r = p.r, v.g = p.g, v.b = p.b, v.a = with_alpha ? p.a : 255;
-            if (look.texture || look.second || look.persp_color) {
-                int exponent;
-                double mantissa = std::frexp(p.iw / nearest, &exponent);   // 1/2 .. 1, times 2^exponent
-                int64_t q = std::llround(mantissa * 16777216.0);
-                if (q == 1 << 24) q >>= 1, exponent++;
-                v.e = 1 - exponent;
-                if (v.e > 15) q = std::max<int64_t>(q >> std::min(v.e - 15, 24), 1), v.e = 15;
-                v.q = uint32_t(q);
-                auto whole = [&](double over_w, double unit, double limit) {
-                    return int32_t(std::clamp(std::round(over_w / p.iw * double(q) / 4096 / unit), -limit, limit));
-                };
-                if (look.texture || (look.second && !look.second->pair)) v.s = whole(p.uw, 1, (1 << 23) - 1), v.t = whole(p.vw, 1, (1 << 23) - 1);
-                if (look.second && look.second->pair) v.s2 = whole(p.uw2, 16, (1 << 19) - 1), v.t2 = whole(p.vw2, 16, (1 << 19) - 1);
-            }
-            auto [at, new_vertex] = vertex_at.try_emplace(v, uint16_t(f.vertices.size()));
-            if (new_vertex) f.vertices.push_back(v);
-            t.v[size_t(k)] = at->second;
-        }
-        f.triangles.push_back(t);
+        if (look.texture || (look.second && !look.second->pair)) v.s = whole(p.uw, 1, (1 << 23) - 1), v.t = whole(p.vw, 1, (1 << 23) - 1);
+        if (look.second && look.second->pair) v.s2 = whole(p.uw2, 16, (1 << 19) - 1), v.t2 = whole(p.vw2, 16, (1 << 19) - 1);
     }
+    return v;
+}
 
-    // The lists: the board's own set-up says where a triangle is.
+// The tiles' lists, once vertices, triangles and materials are there.
+void make_lists(IndexedFrame& f, const std::vector<bool>& translucent, bool exact) {
+    // The board's own set-up says where a triangle is.
     std::array<std::vector<uint16_t>, TILES> lists;
     for (size_t n = 0; n < f.triangles.size(); n++) {
         auto r = board_setup(f, n);
         if (!r) continue;
         for (int ty = r->ymin() / TILE; ty <= r->ymax() / TILE; ty++)
             for (int tx = r->xmin() / TILE; tx <= r->xmax() / TILE; tx++)
-                if (!options.exact || may_touch(*r, tx, ty))
-                    lists[size_t(ty * TILES_X + tx)].push_back(uint16_t(n) | (sources[n]->translucent ? ENTRY_TRANSLUCENT : 0));
+                if (!exact || may_touch(*r, tx, ty))
+                    lists[size_t(ty * TILES_X + tx)].push_back(uint16_t(n) | (translucent[n] ? ENTRY_TRANSLUCENT : 0));
     }
+    f.entries.clear();
     for (int tile = 0; tile < TILES; tile++) {
         // The opaque ones first.
         std::stable_partition(lists[size_t(tile)].begin(), lists[size_t(tile)].end(), [](uint16_t e) { return !(e & ENTRY_TRANSLUCENT); });
@@ -465,6 +453,43 @@ IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, 
         f.entries.insert(f.entries.end(), lists[size_t(tile)].begin(), lists[size_t(tile)].end());
     }
     f.offset[TILES] = uint32_t(f.entries.size());
+}
+
+}  // namespace
+
+IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, const BuildOptions& options) {
+    std::vector<const Source*> sources;
+    for (const Record& r : pb) {
+        sources.push_back(log.find(r));
+        if (!sources.back()) throw std::invalid_argument("a record that submit() did not log");
+    }
+    return build_indexed(sources, options);
+}
+
+IndexedFrame build_indexed(const std::vector<const Source*>& sources, const BuildOptions& options) {
+    IndexedFrame f;
+    std::vector<bool> translucent;
+    double nearest = 0;   // the largest 1 / w of the frame
+    for (const Source* s : sources) {
+        translucent.push_back(s->translucent);
+        if (s->material.texture || s->material.second || s->material.persp_color)
+            for (const FixedVertex& v : s->v) nearest = std::max(nearest, v.iw);
+    }
+
+    std::map<IndexedVertex, uint16_t> vertex_at;
+    MaterialNumbers numbers;
+    for (const Source* s : sources) {
+        bool with_alpha;
+        IndexedTriangle t;
+        t.material = add_material(f, numbers, s->material, s->translucent, with_alpha);
+        for (size_t k = 0; k < 3; k++) {
+            auto [at, new_vertex] = vertex_at.try_emplace(indexed_vertex(s->v[k], s->material, with_alpha, nearest), uint16_t(f.vertices.size()));
+            if (new_vertex) f.vertices.push_back(at->first);
+            t.v[k] = at->second;
+        }
+        f.triangles.push_back(t);
+    }
+    make_lists(f, translucent, options.exact);
 
     if (options.by_tile) {
         std::vector<int> number(f.vertices.size(), -1);

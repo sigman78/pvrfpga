@@ -19,7 +19,7 @@ frame (host link, SDRAM, DVI) and the per-pixel arithmetic come from the sibling
 [fpga3d](https://github.com/sigman78/fpga3d), which the docs call `../vgafpga`. Not there
 yet: 100 MHz.
 `docs/gpu-spec.md` is the specification: what the GPU supports, what is planned, what is
-missing and what is left out on purpose. `docs/plan.md` has the design, the feature table and what is open; `docs/submission.md` how a
+missing and what is left out on purpose. `docs/graphics-api.md` is how a program draws: textures once, then pipelines and indexed batches each frame. `docs/plan.md` has the design, the feature table and what is open; `docs/submission.md` how a
 frame is submitted: the parameter buffer, the command stream and the Python API.
 
 ![The reference model's image of the scene `town`](docs/hist/2026-12-20-oracle-town.png)
@@ -66,6 +66,7 @@ sim/cocotb/       Python testbenches, run by pytest
 sim/models/       simulation model of the SDRAM
 formal/           SymbiYosys jobs
 sw/host/          PC-side Python tools
+sw/pvr/           the graphics API (C++) and the showcase drawn through it
 scripts/          bootstrap, docs fetch, worklog helper, SDRAM timing scan, seed table
 docs/             design and state (plan.md), architecture diagram, worklog, history
 ```
