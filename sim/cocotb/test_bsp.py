@@ -23,12 +23,15 @@ import refmodel  # noqa: E402
 SKY_COLOURS = {"rt": (255, 0, 0), "lf": (0, 255, 0), "bk": (255, 255, 0), "ft": (0, 255, 255), "up": (0, 0, 255), "dn": (255, 0, 255)}
 
 
-def small_level():
+def small_level(more="", floor=((0,), (128,)), pools=False):
     """A .pak with a level of two rooms side by side, open to each other: A, x from -64 to 64, and B, from 64 to 192. Both are 128
     wide and high. B has sky for a ceiling and glass across it. From A only A is seen (so the file says), from B both. In A there is a door, whose place is
-    given by its origin, and a trigger; and a light that is switched off lights A's floor."""
+    given by its origin, and a trigger; and a light that is switched off lights A's floor.
+
+    For test_animated.py: `more` things; the styles and light of B's `floor`; and `pools`: water across A, 13, which shows what is behind, and across B, 14, which does not."""
     planes, points, edges, surf_edges, faces, lighting = [], [], [(0, 0)], [], [], bytearray()
-    texinfo = [("wall", 0), ("sky", bsp.SURF_SKY | bsp.SURF_NODRAW), ("glass", bsp.SURF_TRANS33), ("hidden", bsp.SURF_NODRAW)]
+    texinfo = [("wall", 0), ("sky", bsp.SURF_SKY | bsp.SURF_NODRAW), ("glass", bsp.SURF_TRANS33), ("hidden", bsp.SURF_NODRAW),
+               ("water", bsp.SURF_WARP | bsp.SURF_TRANS33), ("slime", bsp.SURF_WARP)]
 
     def plane(normal, dist):                                           # (each once, as in the game's files: for test_joined.py)
         packed = struct.pack("<4fi", *normal, dist, 0)
@@ -61,7 +64,7 @@ def small_level():
             for value in light:
                 values = range(60, 60 + size) if value == "rising" else [value] * size
                 lighting.extend(b"".join(bytes([part, part, part // 2]) for part in values))
-        info = 4 * axis + texture
+        info = len(texinfo) * axis + texture
         faces.append(struct.pack("<HhihH4Bi", plane(normal, at), 0 if facing > 0 else 1, first, 4, info, *(tuple(styles) + (255,) * 4)[:4], start))
 
     A, B = ((-64, 0), (64, 128)), ((64, 0), (192, 128))
@@ -73,29 +76,33 @@ def small_level():
     face(0, 192, -1, (-64, 0), (64, 128))                              # B: 5 to 10
     face(1, -64, 1, *B)
     face(1, 64, -1, *B)
-    face(2, 0, 1, (64, -64), (192, 64))
+    face(2, 0, 1, (64, -64), (192, 64), styles=floor[0], light=floor[1])
     face(2, 128, -1, (64, -64), (192, 64), 1)
     face(0, 128, -1, (-64, 0), (64, 128), 2)
     face(0, 0, 1, (-16, 0), (16, 32))                                    # the door, 11, and a trigger, 12
     face(0, 0, 1, (-16, 0), (16, 32), 3)
+    if pools:
+        face(2, 20, 1, (-64, -64), (64, 64), 4)
+        face(2, 30, 1, (64, -64), (192, 64), 5)
+    of_leaves = [0, 1, 2, 3, 4, 13, 5, 6, 7, 8, 9, 10, 14] if pools else list(range(11))
 
     walls = [plane((1, 0, 0), -64), plane((-1, 0, 0), -192), plane((0, 1, 0), -64), plane((0, -1, 0), -64), plane((0, 0, 1), 0), plane((0, 0, -1), -128)]
     middle = plane((1, 0, 0), 64)
     nodes = [struct.pack("<3i6h2H", wall, n + 1, -1, *[0] * 6, 0, 0) for n, wall in enumerate(walls)] + [struct.pack("<3i6h2H", middle, -3, -2, *[0] * 6, 0, 0)]
-    leaves = [(1, -1, 0, 0), (0, 0, 0, 5), (0, 1, 5, 6)]              # rock, A, B
+    leaves = [(1, -1, 0, 0), (0, 0, 0, 6), (0, 1, 6, 7)] if pools else [(1, -1, 0, 0), (0, 0, 0, 5), (0, 1, 5, 6)]              # rock, A, B
     # 26 clusters, of which only two are somewhere. A row has four bytes, and two of them that are 0 are packed: a 0 and how many.
     vis = struct.pack("<i52i", 26, 212, 212, *[216, 216] * 25) + bytes([1, 0, 2, 2, 3, 0, 2, 2])
     things = """{ "classname" "worldspawn" "sky" "s_" } { "classname" "info_player_start" "origin" "0 0 24" "angle" "180" }
         { "classname" "info_player_start" "origin" "128 0 24" "targetname" "back" }
         { "classname" "light" "origin" "0 0 90" "style" "32" "spawnflags" "1" "targetname" "lamp" }
-        { "classname" "func_door" "model" "*1" "origin" "-40 0 8" } { "classname" "trigger_once" "model" "*2" }"""
+        { "classname" "func_door" "model" "*1" "origin" "-40 0 8" } { "classname" "trigger_once" "model" "*2" }""" + more
     axes = [((0, 1, 0, 0), (0, 0, -1, 0)), ((1, 0, 0, 0), (0, 0, -1, 0)), ((1, 0, 0, 0), (0, -1, 0, 0))]
     lumps = {
         "entities": things.encode(), "planes": b"".join(planes), "vertices": b"".join(struct.pack("<3f", *p) for p in points), "visibility": vis,
         "nodes": b"".join(nodes), "faces": b"".join(faces), "lighting": bytes(lighting),
         "texinfo": b"".join(struct.pack("<8f2i32si", *s, *t, what, 0, name.encode(), -1) for s, t in axes for name, what in texinfo),
         "leaves": b"".join(struct.pack("<i2h6h4H", contents, cluster, 0, *[0] * 6, first, count, 0, 0) for contents, cluster, first, count in leaves),
-        "leaf_faces": struct.pack("<11H", *range(11)), "edges": b"".join(struct.pack("<2H", *edge) for edge in edges),
+        "leaf_faces": struct.pack(f"<{len(of_leaves)}H", *of_leaves), "edges": b"".join(struct.pack("<2H", *edge) for edge in edges),
         "surf_edges": struct.pack(f"<{len(surf_edges)}i", *surf_edges),
         "models": b"".join(struct.pack("<9f3i", *box, 0, 0, 0, 0, first, count)
                            for box, first, count in (((-64, -64, 0, 192, 64, 128), 0, 11), ((0, -16, 0, 0, 16, 32), 11, 1), ((0, -16, 0, 0, 16, 32), 12, 1))),

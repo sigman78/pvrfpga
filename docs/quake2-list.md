@@ -1,19 +1,19 @@
 # What Quake 2 needs: slow, and missing
 
-Step 3 of the demo to walk through (steps 1 and 2: `hist/2026-12-29-quake-level-on-the-model.md`, `hist/2026-12-29-quake-level-by-keyboard.md`). It is for deciding what comes next. Built since: shared corners (`hist/2026-12-29-shared-corners.md`).
+Step 3 of the demo to walk through (steps 1 and 2: `hist/2026-12-29-quake-level-on-the-model.md`, `hist/2026-12-29-quake-level-by-keyboard.md`). It is for deciding what comes next. Built since: shared corners (`hist/2026-12-29-shared-corners.md`), water and lights that move (`hist/2026-12-29-water-and-lights.md`).
 *Board*: measured there. *Counted*: from the game's files, on the PC or the model. *Estimate*: arithmetic. 2026-12-29.
 
 ## In short
 
 - **The board is fast enough** for the levels: 6.9 ms of drawing in the middle and 9.4 at most with the game's own filter (`--bench`), of 16.8. (With trilinear filtering 8.1 and 11.7, and 15.2 at most in a flight.)
 - **No drawing function of the game is missing in the gateware.** What is missing is in `gl.py`, or is a limit.
-- **The first wall is the number of vertices**, 4,096 a frame. One level went beyond it by itself in one place, until faces shared their corners: 3,508 at most now. With monsters all three do.
+- **The first wall is the number of vertices**, 4,096 a frame. One level went beyond it by itself in one place, until faces shared their corners: 3,508 at most then, and 3,742 with water that moves. With monsters all three do.
 
 ## Limits
 
 | | The level alone, most found | With monsters, things and the gun: 95% | most | Limit |
 | --- | --- | --- | --- | --- |
-| **vertices** | **4,371**; with shared corners 3,508 | 3,390 to 4,150 | 7,079 | 4,096 |
+| **vertices** | **4,371**; with shared corners 3,508, and with moving water 3,742 | 3,390 to 4,150 | 7,079 | 4,096 |
 | triangles | 2,527 | 2,490 to 3,120 | 5,315 | 4,095 |
 | materials | 202 | 138 to 168 | 213 | 256 |
 | list entries | 6,789 | not counted | | 16,384 |
@@ -55,8 +55,8 @@ Against the source of the game's own renderer (`ref_gl`, published by id Softwar
 | Particles | as triangles, their alpha at the vertices | as for monsters; 3 vertices each |
 | Pictures with holes: numbers, crosshair, sprites (`glAlphaFunc`) | has it (TEX-2, DEP-10) | textures with alpha, the alpha test |
 | Red when hit, blue under water: a translucent sheet over all | has it | has it |
-| Lights that flicker, flashes of shots: parts of the light maps anew (`glTexSubImage2D`) | has it: memory is written | **missed by the user in the basement of `demo1`, 2026-12-29.** Writing a part; two copies when overlapped. *Counted*: at most 7 kB a frame for flicker, 16 for one flash. In `demo1` 154 faces flicker by a pattern (styles 4 and 6), and 272 have lamps on timers that flash for 0.1 s every 3 to 7 s (`func_timer`, `trigger_relay`). In `demo2` and `demo3` lamps also wait for doors, buttons, monsters: that is the game's logic |
-| Water that moves, belts that run | has it | **missed by the user too.** Texture coordinates each frame; water in pieces of 64 units. *Counted*: where water is in view (12 to 19% of the views) 34 to 70 vertices more in the middle, 249 at most; the fullest view of `demo1` 3,673. No belts in the three levels |
+| Lights that flicker, flashes of shots: parts of the light maps anew (`glTexSubImage2D`) | has it: memory is written | **patterns and timers done** (`animated.py`): 3.3 kB in the middle when something changes, 9.5 at most, *counted*. Flashes of shots: not yet, but the way to write a part is there (`tex_sub_image_2d`). In `demo1` 154 faces flicker by a pattern (styles 4 and 6), and 272 have lamps on timers that flash for 0.1 s every 3 to 7 s (`func_timer`, `trigger_relay`). In `demo2` and `demo3` lamps also wait for doors, buttons, monsters: that is the game's logic |
+| Water that moves, belts that run | has it | **water done** (`animated.py`): texture coordinates each frame, water in pieces of 64 units. *Counted*: near water 26 to 55 vertices more in the middle, 355 at most; the fullest view of `demo1` 3,742. No belts in the three levels |
 | Doors and lifts that move | has it | a matrix for each |
 | What is behind closed doors left out | | not there; the sibling counted 3% |
 | Sky in front of what is behind it | has it | a sky face hides nothing: in 13 of 900 views of the sibling's something showed that should be sky |
@@ -67,5 +67,5 @@ Needed for nothing by default: `GL_GEQUAL` (only with `gl_ztrick`, which is off)
 
 ## What I would do next
 
-Shared corners are done. Next **monsters and the gun**: they are what makes a walk a game's frame, and whether
+Shared corners are done, and water and lights that move. Next **monsters and the gun**: they are what makes a walk a game's frame, and whether
 4,096 vertices are enough should be known before the gateware is touched. The pace (begin later) after that or in between; it changes nothing else.

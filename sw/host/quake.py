@@ -9,10 +9,12 @@
 Click into the window; then W A S D and the mouse or the arrows, space and C for up and down, shift for fast; O: the next frame made while this one is drawn,
 or not (liveboard.py); F: the next of FILTERS; P: print the place; Esc.
 
+Water ripples, and lights flicker and flash as the game has them (animated.py); --still: nothing moves.
+
 PAK is the game's pak0.pak: the free demo's will do. It is not in this
 repository, and neither may be a picture made of it: its licence does not allow that.
 
-The level's reader (bsp.py) and View here are the sibling's: vgafpga, sw/host/bsp.py (aa073e3) and walk.py (f4b7eb2). joined.py is not.
+The level's reader (bsp.py) and View here are the sibling's: vgafpga, sw/host/bsp.py (aa073e3) and walk.py (f4b7eb2). joined.py and animated.py are not.
 """
 
 import argparse
@@ -24,8 +26,10 @@ import time
 import numpy as np
 
 import gl
-from bsp import CLEAR, PLAIN, SKY, Level, Pak
-from joined import JoinedLevel
+from animated import AnimatedLevel
+from bsp import CLEAR, PLAIN, SKY, Pak
+from gl import runs
+from joined import JoinedLevel, light_of
 from hostlink import FB_STATUS, STATUS, BytesTaken, HostLinkError, add_link_options, frame_format, open_link
 from liveboard import REFRESH, LiveBoard
 from refmodel import ModelBoard
@@ -58,7 +62,7 @@ FILTERS = {"game": ("linear_mipmap_nearest", 0),               # the game's own 
 
 
 class View:
-    """A level in the board's memory, and how it is drawn."""
+    """A level in the board's memory, and how it is drawn. `seconds`: the time in the level, to be set before a picture; it counts for an AnimatedLevel."""
 
     def __init__(self, context, level, gamma=1.0):
         """`gamma`: every colour c of the picture, 0 to 1, is c ** (1 / gamma): above 1 the dark parts are
@@ -66,14 +70,32 @@ class View:
         later; the light maps make up for the doubling (tex_env) not being raised to that power."""
         self.gl, self.level = context, level
 
-        def bright(picture, scale=1.0):
-            return (picture / 255.0) ** (1 / gamma) * scale
+        def bright(picture):
+            return (picture / 255.0) ** (1 / gamma)
 
         used = set(level.texture[level.kind <= CLEAR].tolist())
         self.textures = {n: context.tex_image_2d(bright(level.picture(level.texture_names[n]))) for n in sorted(used)}
         self.sky = {side: context.tex_image_2d(bright(picture), mipmap=False, clamp=True) for side, picture in (level.sky() or {}).items()}
-        self.pages = [context.tex_image_2d(bright(page, 2 ** (1 / gamma) / 2), mipmap=False, second=True) for page in level.pages]
+        self.light = bright(np.arange(256)) * 2 ** (1 / gamma) / 2     # what each value of a light map is as a colour
+        self.pages = [context.tex_image_2d(self.light[page], mipmap=False, second=True) for page in level.pages]
         self.projection = gl.perspective(90, gl.WIDTH / gl.HEIGHT, NEAR)
+        self.seconds = 0.0
+
+        # The polygons to draw: each face is one, but water is triangles, which come after all of those. Of a face: its first one and how many.
+        self.first, self.polygons = np.arange(len(level.counts)), np.ones(len(level.counts), int)
+        self.counts, self.starts, self.points, self.tex_coords, self.light_coords = level.counts, level.starts, level.points, level.tex_coords, level.light_coords
+        self.moves = isinstance(level, AnimatedLevel)
+        if self.moves:
+            water, corners = level.water, len(level.water.points)
+            self.first[water.faces], self.polygons[water.faces] = len(level.counts) + water.first, water.count
+            self.counts = np.append(self.counts, np.full(corners // 3, 3))
+            self.starts = np.append(self.starts, len(self.points) + np.arange(0, corners, 3))
+            self.points = np.concatenate([self.points, water.points])
+            self.tex_coords = np.concatenate([self.tex_coords, water.tex_coords(0)])
+            self.light_coords = np.concatenate([self.light_coords, np.zeros((corners, 2))])
+            # What the board has of the light maps that change: how bright each one's styles were when it was written, and the pages they are in.
+            self.brightness = level.styles()[level.maps.styles]
+            self.changed = {page: level.pages[page].copy() for page in np.unique(level.maps.page).tolist()}
 
     def filter(self, name):
         self.gl.texture_mode, self.gl.lod_bias = FILTERS[name]
@@ -93,6 +115,8 @@ class View:
         gl.load_matrix("modelview", view_matrix(eye, yaw, pitch))
         gl.clear()
         faces = self.faces(eye)
+        if self.moves:
+            self._move(faces)
         kinds = level.kind[faces]
 
         gl.enable("depth_test")
@@ -116,15 +140,38 @@ class View:
         made = time.perf_counter() - started
         return gl.flush(), made
 
+    def _move(self, faces):
+        """What moves, of these faces, to where it is at this time. Light maps are written anew when they are seen and not before, as in the game."""
+        level, maps = self.level, self.level.maps
+        if (self.polygons[faces] > 1).any():
+            self.tex_coords[len(level.tex_coords):] = level.water.tex_coords(self.seconds)
+        seen = np.unique(level.map_of[faces])
+        seen = seen[seen >= 0]
+        brightness = level.lights.at(self.seconds)[maps.styles[seen]]
+        old = (self.brightness[seen] != brightness).any(axis=1)
+        seen, brightness = seen[old], brightness[old]
+        self.brightness[seen] = brightness
+        sizes = maps.begins[seen + 1] - maps.begins[seen]
+        rows = runs(maps.begins[seen], sizes)
+        x, y, page = maps.x[rows], maps.y[rows], np.repeat(maps.page[seen], sizes)
+        light = light_of(maps.layers[rows], np.repeat(brightness, sizes, axis=0))
+        for number in np.unique(page).tolist():
+            of, now = page == number, self.changed[number]
+            now[y[of], x[of]] = light[of]
+            left, right, top, bottom = (int(end(at[of])) for at in (x, y) for end in (np.min, np.max))
+            self.gl.tex_sub_image_2d(self.pages[number], left, top, self.light[now[top:bottom + 1, left:right + 1]])
+
     def _draw(self, faces):
         """Draw these faces in this order: a draw call for each run of them with the same textures."""
         if not len(faces):
             return
         gl, level = self.gl, self.level
-        counts = level.counts[faces]
+        polygons = runs(self.first[faces], self.polygons[faces])
+        faces = np.repeat(faces, self.polygons[faces])                 # (of each polygon, from here on)
+        counts = self.counts[polygons]
         begins = np.cumsum(counts) - counts
-        rows = np.repeat(level.starts[faces] - begins, counts) + np.arange(int(counts.sum()))
-        points, tex_coords, light_coords = level.points[rows], level.tex_coords[rows], level.light_coords[rows]
+        rows = runs(self.starts[polygons], counts)
+        points, tex_coords, light_coords = self.points[rows], self.tex_coords[rows], self.light_coords[rows]
         like = np.stack([level.texture[faces], level.page[faces], np.rint(100 * level.alpha[faces]).astype(int)])
         firsts = np.append(0, np.flatnonzero((like[:, 1:] != like[:, :-1]).any(axis=0)) + 1).tolist()
         for first, last in zip(firsts, firsts[1:] + [len(faces)]):
@@ -248,9 +295,10 @@ class Flyer:
 
 
 # What is measured of a frame, and what it is called: the PC's part, the board's, all of it, how much it was.
-Row = collections.namedtuple("Row", "choose make send draw frame lag triangles vertices kB")
+Row = collections.namedtuple("Row", "choose make send draw frame lag triangles vertices kB light")
 CALLED = {"choose": "PC: choose faces", "make": "PC: make the frame", "send": "send it", "draw": "board draws", "frame": "a frame",
-          "lag": "keys to screen", "triangles": "triangles", "vertices": "vertices", "kB": "kB"}
+          "lag": "keys to screen", "triangles": "triangles", "vertices": "vertices", "kB": "kB",
+          "light": "kB of light maps"}
 
 
 class Frames:
@@ -272,7 +320,7 @@ class Frames:
             if took.number in self.made:
                 stats, choose = self.made.pop(took.number)
                 rows[took.number] = Row(1000 * choose, 1000 * stats.prepare, took.send, took.draw, took.frame, took.lag,
-                                        stats.triangles, stats.vertices, 2 * stats.words / 1000)
+                                        stats.triangles, stats.vertices, 2 * stats.words / 1000, 2 * stats.texels / 1000)
         return rows
 
 
@@ -310,14 +358,14 @@ def fly(view, board, flyer, minutes=5.0, filter="game"):
     import pygame
 
     pygame.init()
-    window = pygame.display.set_mode((520, 320))
+    window = pygame.display.set_mode((520, 344))
     pygame.display.set_caption("quake: click here for keys and mouse")
     font = pygame.font.SysFont("monospace", 16)
     # Ctrl-C ends it between two frames: in the middle of one, the board would take what it is sent next for the rest of it.
     stop = []
     before = signal.signal(signal.SIGINT, lambda *_: stop.append(True))
     frames, recent, every, then = Frames(view, board), collections.deque(maxlen=120), [], time.perf_counter()
-    end, taken, turns, missing = then + 60 * minutes, False, 0, ""
+    begin, end, taken, turns, missing = then, then + 60 * minutes, False, 0, ""
     view.filter(filter)
     by_filter = {name: [] for name in FILTERS}
     try:
@@ -348,6 +396,7 @@ def fly(view, board, flyer, minutes=5.0, filter="game"):
             turn = flyer.TURN * seconds
             flyer.turn(-0.15 * across + turn * held(pygame.K_LEFT, pygame.K_RIGHT), -0.15 * down + turn * held(pygame.K_UP, pygame.K_DOWN))
             flyer.move(seconds, held(pygame.K_w, pygame.K_s), held(pygame.K_d, pygame.K_a), held(pygame.K_SPACE, pygame.K_c), keys[pygame.K_LSHIFT])
+            view.seconds = now - begin
             try:
                 rows = frames.draw(flyer.eye, flyer.yaw, flyer.pitch).values()
             except gl.FrameTooLarge as error:
@@ -386,11 +435,13 @@ def bench(view, board, count):
     rng = np.random.default_rng(9)
     spots = places(view.level)
     chosen = [(spots[rng.integers(len(spots))], float(rng.integers(0, 360))) for _ in range(count)]
+    begin = time.perf_counter()
     for board.overlap in (False, True):
         frames, rows, counted = Frames(view, board), {}, set()
         for eye, yaw in chosen:
             for turn in range(8):
                 board.input_at = time.perf_counter()
+                view.seconds = board.input_at - begin
                 if turn >= 2:
                     counted.add(board.count)
                 try:
@@ -406,13 +457,17 @@ def bench(view, board, count):
         print("\n".join("  " + line for line in table(rows)))
 
 
-def compare(view, board, eye, yaw, pitch, gamma, filter="game"):
-    """The same picture from the board and from the model."""
-    view.draw(eye, yaw, pitch)
+def compare(view, board, eye, yaw, pitch, gamma, filter="game", seconds=0.0):
+    """The same picture from the board and from the model. The board draws the moments before it too: what moves has then been moved there, more
+    than once, and the model has it as it is at that time from the start."""
+    for before in (4, 3, 2, 1, 0):
+        view.seconds = max(seconds - 0.1 * before, 0)
+        view.draw(eye, yaw, pitch)
     got = board.picture()
     model = ModelBoard()
     right = View(gl.GL(model), view.level, gamma)
     right.filter(filter)
+    right.seconds = seconds
     right.draw(eye, yaw, pitch)
     differ = int((got != model.image).any(axis=2).sum())
     print(f"{differ} of {got.shape[0] * got.shape[1]} pixels DIFFER from the model's" if differ else "the model's picture, every pixel")
@@ -438,6 +493,8 @@ def main():
     parser.add_argument("--filter", choices=FILTERS, default="game", help="how the textures are looked up, to begin with (default game)")
     parser.add_argument("--join", type=int, default=4, metavar="LIGHT", help="faces of one flat surface share corners, and so are fewer vertices, where their light maps "
                         "differ by no more than this, of 255 and before --gamma (default 4; 0: only where they are the same; 255: all; -1: none)")
+    parser.add_argument("--still", action="store_true", help="nothing moves: no waves in the water, and the lights as at the level's start")
+    parser.add_argument("--time", type=float, default=1.0, metavar="SECONDS", help="with --model or --compare: how long the level has been going on (default 1)")
     parser.add_argument("--overlap", action="store_true", help="begin with the next frame made while this one is drawn")
     parser.add_argument("--minutes", type=float, default=5.0, help="flying ends by itself after so many, as others may wait for the board (default 5)")
     parser.add_argument("--compare", action="store_true", help="one picture, on the board and on the model")
@@ -450,7 +507,7 @@ def main():
     pak = Pak(args.pak)
     if f"maps/{args.map}.bsp" not in pak:
         parser.error("levels there: " + " ".join(name[5:-4] for name in pak.names(r"maps/.*\.bsp")))
-    level = Level(pak, args.map) if args.join < 0 else JoinedLevel(pak, args.map, args.join)
+    level = (JoinedLevel if args.still else AnimatedLevel)(pak, args.map, args.join)
     eye, yaw = level.start()
     eye, yaw = args.at or eye, yaw if args.yaw is None else args.yaw
 
@@ -467,7 +524,9 @@ def main():
         return 0
     if args.model:
         board = ModelBoard()
-        stats, made = ready(board).draw(eye, yaw, args.pitch)
+        view = ready(board)
+        view.seconds = args.time
+        stats, made = view.draw(eye, yaw, args.pitch)
         print(f"seen: {stats.polygons} polygons in {stats.calls} draw calls; in view {stats.drawn}, {stats.clipped} of them cut")
         print("the frame: " + ", ".join(f"{getattr(stats, name)} of {most} {name}" for name, most in gl.MAX.items()) + f"; {2 * stats.words / 1000:.1f} kB")
         print(f"PC: {1000 * made:.1f} ms to choose, {1000 * stats.prepare:.1f} ms to make the frame")
@@ -484,7 +543,7 @@ def main():
         view = ready(board)
         failed = False
         if args.compare:
-            image, differ = compare(view, board, eye, yaw, args.pitch, args.gamma, args.filter)
+            image, differ = compare(view, board, eye, yaw, args.pitch, args.gamma, args.filter, args.time)
             if args.out:
                 save(image, args.out)
             failed = differ != 0

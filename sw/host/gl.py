@@ -31,6 +31,7 @@ MAX = {"vertices": 4096, "triangles": 4095, "materials": 256, "entries": 16384}
 MEMORY = 1 << 24                   # words
 TEXTURES = 0x400000                # where they begin: behind the framebuffers and frames
 TEXELS = 2047                      # how far from 0 a texture coordinate can be, in texels
+GAP = 48                           # words that did not change are sent as well between two that did, if they are no more: for fewer writes
 E_MAX = 15                         # how often 1/w can be halved from the nearest vertex on before its last bits go
 
 DEPTH_FUNCS = {"less": 0, "always": 1, "lequal": 2, "equal": 3}
@@ -61,10 +62,11 @@ class FrameTooLarge(ValueError):
 # The state that a draw call is made in. (Not the matrices: those are kept beside it.)
 State = collections.namedtuple("State", "texture0 texture1 combine blend blend_func depth_test depth_mask depth_func color")
 TextureImage = collections.namedtuple("TextureImage", "base width height mipmap clamp")
-Stats = collections.namedtuple("Stats", "calls polygons drawn clipped triangles vertices materials entries words prepare send")
+Stats = collections.namedtuple("Stats", "calls polygons drawn clipped triangles vertices materials entries words prepare send texels")
 Stats.__doc__ = """What a flush() did. `calls` and `polygons`: given to it. `drawn`: the polygons of them that were in
 view, and `clipped`: those of the drawn that reached beyond it. `triangles`, `vertices`, `materials`, `entries` (of the tiles' lists)
-and `words` (of 16 bits): of the frame. `prepare` and `send`: seconds, to make it, and to hand it over and have it drawn."""
+and `words` (of 16 bits): of the frame. `prepare` and `send`: seconds, to make it, and to hand it over and have it drawn. `texels`: written by
+tex_sub_image_2d() since the frame before."""
 
 
 # ---- matrices ----------------------------------------------------------------------
@@ -76,7 +78,7 @@ def perspective(fov_x, aspect, near):
 
 
 # ---- textures ----------------------------------------------------------------------
-_orders = {}
+_orders, _places = {}, {}
 
 
 def _order(width, height):
@@ -93,6 +95,15 @@ def _order(width, height):
         order[place.ravel()] = np.arange(width * height)
         _orders[width, height] = order
     return _orders[width, height]
+
+
+def place_of(width, height):
+    """The other way round: for each texel of the picture (height x width) its place in the memory."""
+    if (width, height) not in _places:
+        places = np.empty(width * height, int)
+        places[_order(width, height)] = np.arange(width * height)
+        _places[width, height] = places.reshape(height, width)
+    return _places[width, height]
 
 
 def pack565(picture):
@@ -242,6 +253,8 @@ class GL:
         """`board` has mem_write(address, words) and draw_frame(words, background). Its memory from word address `textures` on is for textures."""
         self.board, self.width, self.height = board, WIDTH, HEIGHT
         self.next = textures
+        self.kept = {}                     # what is in the memory of the textures that can be changed later, by their base
+        self.texels = 0
         self.matrices = {"projection": np.eye(4), "modelview": np.eye(4)}
         self.state = State(None, None, "modulate", False, ALPHA, False, True, "less", (1.0, 1.0, 1.0, 1.0))
         self.dither, self.background = True, 0
@@ -319,7 +332,32 @@ class GL:
             raise MemoryError("the board's memory is full of textures")
         self.board.mem_write(base, words)
         self.next = base + len(words)
+        if not mipmap and size == (width, height):
+            self.kept[base] = words
         return TextureImage(base, *size, mipmap, clamp)
+
+    def tex_sub_image_2d(self, image, x, y, picture):
+        """glTexSubImage2D: a part of a texture anew, from its texel (x, y) on. What is as before is not sent. A frame is drawn at its end, with the textures as
+        they are then: so not after a draw call with this one."""
+        if image.base not in self.kept:
+            raise Missing("a part of a texture with MIP levels, or of one that was resized")
+        if any(image in (call[0].texture0, call[0].texture1) for call in self.calls):
+            raise Missing("a texture changed after a draw call with it, in one frame")
+        picture = np.asarray(picture)
+        height, width = picture.shape[:2]
+        if min(x, y) < 0 or x + width > image.width or y + height > image.height:
+            raise ValueError("beyond the texture")
+        kept, places = self.kept[image.base], place_of(image.width, image.height)[y:y + height, x:x + width].ravel()
+        words = pack565(picture / 255.0 if picture.dtype == np.uint8 else picture).ravel()
+        places, words = places[changed := kept[places] != words], words[changed]
+        if not len(places):
+            return
+        kept[places] = words
+        places = np.sort(places)
+        cuts = np.flatnonzero(np.diff(places) > GAP + 1)
+        for first, last in zip(places[np.append(0, cuts + 1)].tolist(), places[np.append(cuts, len(places) - 1)].tolist()):
+            self.board.mem_write(image.base + first, kept[first:last + 1])
+            self.texels += last + 1 - first
 
     # -- drawing
     def clear(self, color=(0.0, 0.0, 0.0), depth=True):
@@ -346,7 +384,8 @@ class GL:
         words, stats = self.frame(calls)
         made = time.perf_counter()
         self.board.draw_frame(words, self.background)
-        return stats._replace(prepare=made - started, send=time.perf_counter() - made)
+        texels, self.texels = self.texels, 0
+        return stats._replace(prepare=made - started, send=time.perf_counter() - made, texels=texels)
 
     def frame(self, calls):
         """The words of a frame of these draw calls, and its Stats."""
@@ -403,7 +442,7 @@ class GL:
             positions.ravel(), attributes.ravel(),
             (triangles | np.stack([look & 15, look >> 4, 0 * look], axis=1) << 12).ravel(),
             np.array(materials.words, int).ravel(), offsets, entries]).astype("<u2")
-        return words, Stats(len(calls), polygons, drawn, clipped, have["triangles"], have["vertices"], have["materials"], have["entries"], len(words), 0.0, 0.0)
+        return words, Stats(len(calls), polygons, drawn, clipped, have["triangles"], have["vertices"], have["materials"], have["entries"], len(words), 0.0, 0.0, 0)
 
     def _vertices(self, calls, corners, counts, call_of, xy, used):
         """The words of the vertices: their positions, their attributes, and whether they are of 12 words, not 9."""

@@ -234,8 +234,8 @@ Mode word:
 | TEX-17 | Border colour | none | `NO?` |
 | TEX-18 | Anisotropic filtering | none; what it would be for: `texture-sharpness.md` | `NO?` |
 | TEX-19 | Coordinate generation and matrix | host | `NO` |
-| TEX-20 | Texture upload | the host writes memory; `CTRL` bit 1 invalidates the cache | `OK` |
-| TEX-21 | Partial cache invalidation | all or nothing | `?` (a texture updated every frame flushes every other texture; at most 512 blocks, about half a millisecond) |
+| TEX-20 | Texture upload | the host writes memory; `CTRL` bit 1 invalidates the cache. A part of a texture (glTexSubImage2D): the host writes the words of those texels, which are not one run in Morton order (`tex_sub_image_2d` in `sw/host/gl.py`; textures without MIP levels) | `OK` |
+| TEX-21 | Partial cache invalidation | all or nothing | `?` (a texture updated every frame flushes every other texture; at most 512 blocks, about half a millisecond. A level of Quake 2 with moving lights: about ten times a second) |
 | TEX-22 | Render to texture | powers of two to 256 x 256; a separate frame; written in Morton order | `OK` |
 | TEX-23 | MIP generation on the device | one render pass a level | `OK` |
 | TEX-24 | Cube maps, 3D textures | none | `NO?` |

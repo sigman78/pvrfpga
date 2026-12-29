@@ -148,8 +148,14 @@ all these, let out by the crystals' drift, is within half a round trip. Ask just
 word from who draws, and it takes no time that shows (one 64-bit number for each row, sorted, then compared in full). What is left to do is to have neighbours come out the same: the same shift of the texture, light maps that
 lie together (`same_rows` in `sw/host/gl.py`, `sw/host/joined.py`). *Applies* to any mesh that comes as separate polygons.
 
+**25. Keep a copy of what changes, and send the difference.** A program says which rectangle of a texture is new, generously; the library compares with its copy and sends only the words that differ, and short gaps
+between them, as it knows what is in those. The program need not know the order of the texels in the memory. With what changes laid together in one corner of one page, 204 light maps went from 1,656 writes to 45
+(`tex_sub_image_2d` in `sw/host/gl.py`). *Applies* to anything that is written again and again over a link where each write has a price.
+
 ## What looked good and was not
 
+- **A test that could not fail.** The board's picture was right after textures had changed, so the cache forgets? It was right without forgetting too: the frame was large enough to push everything old out. Break on purpose what a test is for, and see it fail, before
+  believing it; here it took a view of 68 texture blocks (`hist/2026-12-29-water-and-lights.md`).
 - **A saving counted by a part of what has to be equal.** Corners at the same place: 24 to 26%. Corners with the same light too: 16 to 17%. Count with the whole condition, or call it the most there can be.
 - **Judging by one seed, or by the count that pass.** Edits that change no logic move the slow path. 16 seeds, and the row of the register that was changed.
 - **A trial netlist that was not looked into.** What nobody uses, synthesis removes: a prototype's second read path was gone, and its 16 good placements said nothing about it. Count the registers that should be there.

@@ -179,6 +179,77 @@ def test_textures_do_not_lie_on_each_other(gl):
         assert np.array_equal(got[:texels.shape[0], at:at + texels.shape[1]], texels)
 
 
+def written(gl, monkeypatch):
+    """What is written to the board from here on: (address, words) of each."""
+    out, write = [], gl.board.mem_write
+    monkeypatch.setattr(gl.board, "mem_write", lambda addr, words: (out.append((addr, len(words))), write(addr, words)))
+    return out
+
+
+@pytest.mark.parametrize("size", [(64, 64), (128, 32), (16, 64)])
+def test_a_part_of_a_texture_anew(gl, size):
+    """Parts of any size at any place: then the memory is that of the whole picture, and what is drawn too."""
+    rng, texels = np.random.default_rng(5), noise(np.random.default_rng(4), *size)
+    before = gl.tex_image_2d(noise(rng, 32, 32), mipmap=False)
+    image = gl.tex_image_2d(texels, mipmap=False)
+    after = gl.tex_image_2d(noise(rng, 32, 32), mipmap=False)
+    others = gl.board.memory[before.base:before.base + 1024].copy(), gl.board.memory[after.base:after.base + 1024].copy()
+    for n in range(40):
+        width, height = (int(rng.integers(1, side + 1)) for side in size)
+        x, y = int(rng.integers(0, size[0] - width + 1)), int(rng.integers(0, size[1] - height + 1))
+        part = noise(rng, width, height)
+        texels[y:y + height, x:x + width] = part
+        gl.tex_sub_image_2d(image, x, y, part if n % 2 else part / 255.0)
+        assert np.array_equal(gl.board.memory[image.base:image.base + size[0] * size[1]], opengl.image_words(texels / 255.0, False))
+    assert np.array_equal(others[0], gl.board.memory[before.base:before.base + 1024]) and np.array_equal(others[1], gl.board.memory[after.base:after.base + 1024])
+    gl.bind_texture(0, image)
+    draw(gl, flat(0, -1, -1 + 2 * size[0] / WIDTH, 1, 1 - 2 * size[1] / HEIGHT), SQUARE_ST)
+    assert np.array_equal(picture(gl)[:size[1], :size[0]], texels)
+
+
+def test_only_what_changed_is_sent(gl, monkeypatch):
+    texels = noise(np.random.default_rng(6), 256, 256)
+    image = gl.tex_image_2d(texels, mipmap=False)
+    out = written(gl, monkeypatch)
+    gl.tex_sub_image_2d(image, 0, 0, texels)
+    assert not out
+    place = opengl.place_of(256, 256)
+    for apart, writes in ((1, 1), (opengl.GAP + 1, 1), (opengl.GAP + 2, 2)):       # two texels, so far apart in the memory
+        for at in (0, apart):
+            texels[place == at] ^= 0x80
+        gl.tex_sub_image_2d(image, 0, 0, texels)
+        assert len(out) == writes and out[0][0] == image.base and sum(count for _, count in out) == (apart + 1 if writes == 1 else 2)
+        assert gl.texels == sum(count for _, count in out)
+        draw(gl, flat(0))
+        assert gl.flush().texels == sum(count for _, count in out) and gl.texels == 0
+        del out[:]
+    draw(gl, flat(0))
+    assert gl.flush().texels == 0
+
+
+def test_a_part_of_a_texture_only_where_it_can_be(gl):
+    rng = np.random.default_rng(7)
+    plain, other = (gl.tex_image_2d(noise(rng, 32, 16), mipmap=False) for _ in range(2))
+    part = noise(rng, 8, 8)
+    for image in (gl.tex_image_2d(noise(rng, 32, 32)), gl.tex_image_2d(noise(rng, 33, 16), mipmap=False)):
+        with pytest.raises(Missing):
+            gl.tex_sub_image_2d(image, 0, 0, part)
+    for x, y in ((-1, 0), (0, -1), (25, 0), (0, 9)):
+        with pytest.raises(ValueError, match="beyond"):
+            gl.tex_sub_image_2d(plain, x, y, part)
+    gl.tex_sub_image_2d(plain, 24, 8, part)
+    for unit in (0, 1):                                               # after a draw call with it: that one would show it too
+        gl.bind_texture(0, other)
+        gl.bind_texture(unit, plain)
+        draw(gl, flat(0), SQUARE_ST, SQUARE_ST)
+        with pytest.raises(Missing):
+            gl.tex_sub_image_2d(plain, 0, 0, part)
+        gl.tex_sub_image_2d(gl.tex_image_2d(noise(rng, 32, 16), mipmap=False), 0, 0, part)
+        gl.flush()
+        gl.bind_texture(1, None)
+        gl.tex_sub_image_2d(plain, 0, 0, part)
+
+
 def words_drawn(gl, *what):
     draw(gl, *what)
     words = gl.frame(gl.calls)[0]

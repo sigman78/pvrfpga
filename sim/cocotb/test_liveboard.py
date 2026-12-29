@@ -7,6 +7,7 @@ on with every call, and here the program's clock is the same.
 
 import os
 import random
+import re
 import sys
 import time
 import types
@@ -199,13 +200,14 @@ class Room:
     """What quake.View does, for a level that is one wall."""
 
     def __init__(self, board):
-        self.gl, self.eyes, self.board, self.overlaps, self.filters = gl.GL(board), [], board, [], []
+        self.gl, self.eyes, self.board, self.overlaps, self.filters, self.times = gl.GL(board), [], board, [], [], []
 
     def filter(self, name):
         self.filters.append((len(self.eyes), name))
 
     def draw(self, eye, yaw, pitch=0.0):
         self.eyes.append((*eye, yaw, pitch))
+        self.times.append(self.seconds)
         self.overlaps.append(self.board.overlap)
         self.gl.multi_draw_arrays([4], np.array([(-1, 1, 0), (1, 1, 0), (1, -1, 0), (-1, -1, 0)], float))
         if len(self.eyes) == 5:
@@ -243,6 +245,8 @@ def test_flying_by_the_keys(clock, monkeypatch, capsys):
     assert (np.diff(eyes[41:60, 3]) > 0).all() and eyes[-1, 1] == eyes[31, 1]
     assert sum(room.overlaps) == 21 and all(room.overlaps[70:80] + room.overlaps[90:])
     assert board.drawing is None and len(link.pictures) == len(link.drawn) == 100         # (101 were asked for, one was too large)
+    # The level's time is the clock's, from 0 on.
+    assert room.times[0] < 0.1 and (np.diff(room.times) > 0).all() and 50 * REFRESH < room.times[-1] < 300 * REFRESH
     said = capsys.readouterr().out
     assert "not drawn" in said and "entries" in said and "keys to screen" in said
 
@@ -428,13 +432,13 @@ def test_a_flyer_close_to_a_wall_or_outside_is_not_stuck():
     assert np.isclose(flyer.eye[0], -24)
 
 
-class SmallLevel:
+class StillLevel:
     entities = [{"classname": "monster_x", "origin": "0 0 0"}, {"classname": "item_y", "origin": "10 0 0"}]
     counts = kind = np.zeros(1, int)
     made = []
 
     def __init__(self, _pak, _name, *tolerance):
-        self.made.append(tolerance)
+        self.made.append((type(self).__name__, *tolerance))
 
     def start(self):
         return np.zeros(3), 0.0
@@ -443,12 +447,20 @@ class SmallLevel:
         return 0
 
 
+class MovingLevel(StillLevel):
+    pass
+
+
 class SmallView:
-    """A picture on the wall, larger or smaller with the direction."""
+    """A picture on the wall, larger or smaller with the direction; and with the time a corner of it is another."""
+
+    times = []
 
     def __init__(self, context, level, gamma=1.0):
-        self.gl, self.level, self.pages = context, level, []
+        self.gl, self.level, self.pages, self.seconds = context, level, [], 0.0
         self.textures = {0: context.tex_image_2d(np.random.default_rng(8).random((64, 64, 3)))}
+        self.corner = context.tex_image_2d(np.zeros((16, 16, 3)), mipmap=False)
+        self.times.append([])
 
     def filter(self, name):
         self.gl.texture_mode, self.gl.lod_bias = quake.FILTERS[name]
@@ -456,7 +468,12 @@ class SmallView:
     def draw(self, eye, yaw, pitch=0.0):
         self.gl.bind_texture(0, self.textures[0])
         size = 0.3 + (yaw % 360) / 720
-        self.gl.multi_draw_arrays([4], np.array([(-1, 1, 0), (1, 1, 0), (1, -1, 0), (-1, -1, 0)]) * size, np.array([(0, 0), (1, 0), (1, 1), (0, 1)], float))
+        square, st = np.array([(-1, 1, 0), (1, 1, 0), (1, -1, 0), (-1, -1, 0)]), np.array([(0, 0), (1, 0), (1, 1), (0, 1)], float)
+        self.times[-1].append(self.seconds)
+        self.gl.tex_sub_image_2d(self.corner, 0, 0, np.random.default_rng(int(10 * self.seconds + 0.5)).random((16, 16, 3)))
+        self.gl.multi_draw_arrays([4], square * size, st)
+        self.gl.bind_texture(0, self.corner)
+        self.gl.multi_draw_arrays([4], square * 0.1 - (0.9, 0.9, 0), st)
         return self.gl.flush(), 0.001
 
 
@@ -467,8 +484,8 @@ def started(monkeypatch):
     monkeypatch.setattr(ft232h, "Ft232hPort", lambda: real(chip=test_hostlink.Chip))
     monkeypatch.setattr(hostlink, "QUIET_S", 0)
     monkeypatch.setattr(hostlink, "ask_for_the_board", lambda port: None)
-    monkeypatch.setattr(quake, "Level", SmallLevel)
-    monkeypatch.setattr(quake, "JoinedLevel", SmallLevel)
+    monkeypatch.setattr(quake, "AnimatedLevel", MovingLevel)
+    monkeypatch.setattr(quake, "JoinedLevel", StillLevel)
     monkeypatch.setattr(quake, "View", SmallView)
     monkeypatch.setattr(quake, "Pak", lambda path: ["maps/demo1.bsp"])
 
@@ -489,10 +506,23 @@ def test_compare_finds_the_model_s_picture_and_a_wrong_pixel(started, capsys, tm
     assert "1 of 307200 pixels DIFFER" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("args, want", [((), (4,)), (("--join", "0"), (0,)), (("--join", "255"), (255,)), (("--join", "-1"), ())])
-def test_which_faces_are_joined(started, args, want):
+def test_compare_draws_the_moments_before_on_the_board_only(started, capsys):
+    """So that what the model has from the start was changed on the board, and changed again."""
     _board, start = started
-    assert start("--survey", *args) == 0 and SmallLevel.made[-1] == want
+    del SmallView.times[:]
+    assert start("--compare", "--time", "2.5") == 0
+    on_board, on_model = SmallView.times
+    assert np.allclose(on_board, [2.1, 2.2, 2.3, 2.4, 2.5]) and on_model == [2.5]
+    assert start("--compare", "--time", "0.2") == 0 and np.allclose(SmallView.times[2], [0, 0, 0, 0.1, 0.2])
+    assert start("--compare") == 0 and SmallView.times[4][-1] == 1
+    assert start("--model", "--time", "7") == 0 and SmallView.times[-1] == [7]
+
+
+@pytest.mark.parametrize("args, want", [((), ("MovingLevel", 4)), (("--join", "0"), ("MovingLevel", 0)), (("--join", "255"), ("MovingLevel", 255)), (("--join", "-1"), ("MovingLevel", -1)),
+                                        (("--still",), ("StillLevel", 4))])
+def test_which_level_it_is_and_which_faces_are_joined(started, args, want):
+    _board, start = started
+    assert start("--survey", *args) == 0 and StillLevel.made[-1] == want
 
 
 @pytest.mark.parametrize("name", quake.FILTERS)
@@ -509,6 +539,8 @@ def test_bench_counts_each_frame_once_with_its_own_numbers(started, capsys):
     board, start = started
     assert start("--bench", "1") == 0
     said = capsys.readouterr().out
+    assert (np.diff(SmallView.times[-1]) > 0).all() and 0 <= SmallView.times[-1][0] < 0.5
+    assert said.count("kB of light maps") == 2 and all(re.search(r"kB of light maps +0\.[0-5] +0\.5 +0\.5\n", half) for half in said.split("overlapped, "))
     assert board.drawn == 16 and said.count("6 frames") == 2 and "overlapped, 6" in said and "one at a time, 6" in said
 
 
