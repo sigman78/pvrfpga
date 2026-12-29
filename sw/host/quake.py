@@ -7,7 +7,7 @@
     python sw/host/quake.py PAK --survey                                      # no board: what frames all over the level hold
 
 Click into the window; then W A S D and the mouse or the arrows, space and C for up and down, shift for fast; O: the next frame made while this one is drawn,
-or not (liveboard.py); P: print the place; Esc.
+or not (liveboard.py); F: the next of FILTERS; P: print the place; Esc.
 
 PAK is the game's pak0.pak: the free demo's will do. It is not in this
 repository, and neither may be a picture made of it: its licence does not allow that.
@@ -49,6 +49,13 @@ def view_matrix(eye, yaw, pitch):
     return out
 
 
+# How the textures are looked up: GL.texture_mode and GL.lod_bias (docs/texture-sharpness.md).
+FILTERS = {"game": ("linear_mipmap_nearest", 0),               # the game's own default, and the one here: as sharp as the next, and the fastest
+           "sharper": ("linear_mipmap_linear", -7),            # trilinear, at OpenGL's level
+           "trilinear": ("linear_mipmap_linear", 0),           # as the scenes have it: 0.41 of a level too smooth
+           "squares": ("nearest_mipmap_nearest", 0)}           # each texel a square, near by
+
+
 class View:
     """A level in the board's memory, and how it is drawn."""
 
@@ -66,6 +73,9 @@ class View:
         self.sky = {side: context.tex_image_2d(bright(picture), mipmap=False, clamp=True) for side, picture in (level.sky() or {}).items()}
         self.pages = [context.tex_image_2d(bright(page, 2 ** (1 / gamma) / 2), mipmap=False, second=True) for page in level.pages]
         self.projection = gl.perspective(90, gl.WIDTH / gl.HEIGHT, NEAR)
+
+    def filter(self, name):
+        self.gl.texture_mode, self.gl.lod_bias = FILTERS[name]
 
     def faces(self, eye):
         """The faces to draw: those that may be seen from here and are turned to the eye, as Level sorted them."""
@@ -293,13 +303,13 @@ def table(rows, percents=((50, "median"), (95, "95%"), (100, "most"))):
     return lines
 
 
-def fly(view, board, flyer, minutes=5.0):
+def fly(view, board, flyer, minutes=5.0, filter="game"):
     """The window and its loop, until Esc or for so many minutes: others wait for the board. The picture is on the board's screen; the window has
     the keys, and the numbers. It takes the mouse when it is clicked."""
     import pygame
 
     pygame.init()
-    window = pygame.display.set_mode((520, 300))
+    window = pygame.display.set_mode((520, 320))
     pygame.display.set_caption("quake: click here for keys and mouse")
     font = pygame.font.SysFont("monospace", 16)
     # Ctrl-C ends it between two frames: in the middle of one, the board would take what it is sent next for the rest of it.
@@ -307,6 +317,8 @@ def fly(view, board, flyer, minutes=5.0):
     before = signal.signal(signal.SIGINT, lambda *_: stop.append(True))
     frames, recent, every, then = Frames(view, board), collections.deque(maxlen=120), [], time.perf_counter()
     end, taken, turns, missing = then + 60 * minutes, False, 0, ""
+    view.filter(filter)
+    by_filter = {name: [] for name in FILTERS}
     try:
         while not stop and time.perf_counter() < end:
             for event in pygame.event.get():
@@ -319,6 +331,10 @@ def fly(view, board, flyer, minutes=5.0):
                     taken = True
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_o:
                     board.overlap = not board.overlap
+                    recent.clear()
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_f:
+                    filter = list(FILTERS)[(list(FILTERS).index(filter) + 1) % len(FILTERS)]
+                    view.filter(filter)
                     recent.clear()
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_p:
                     print("--at " + " ".join(f"{part:.0f}" for part in flyer.eye) + f" --yaw {flyer.yaw:.0f} --pitch {flyer.pitch:.0f}", flush=True)
@@ -340,11 +356,11 @@ def fly(view, board, flyer, minutes=5.0):
                 time.sleep(REFRESH)
             else:
                 missing = ""
-            recent.extend(rows), every.extend(rows)
+            recent.extend(rows), every.extend(rows), by_filter[filter].extend(rows)
             turns += 1
             if recent and turns % 15 == 0:
                 window.fill((16, 16, 24))
-                lines = [f"{1000 / np.mean([row.frame for row in recent]):.0f} frames a second, " + ("overlapped" if board.overlap else "one at a time") + f" (O); {max(end - now, 0) / 60:.1f} min left"]
+                lines = [f"{1000 / np.mean([row.frame for row in recent]):.0f} frames a second, " + ("overlapped" if board.overlap else "one at a time") + f" (O); {max(end - now, 0) / 60:.1f} min left", f"textures: {filter} (F)"]
                 lines += ["NOT DRAWN, the picture stands still:", *missing.replace("a frame of ", "").split(", ")] if missing else table(recent)
                 for n, line in enumerate(lines):
                     window.blit(font.render(line, True, (220, 220, 220)), (12, 10 + 24 * n))
@@ -358,6 +374,10 @@ def fly(view, board, flyer, minutes=5.0):
     if every:
         print(f"{len(every)} frames")
         print("\n".join(table(every)))
+        for name, rows in by_filter.items():
+            if rows:
+                draws = [row.draw for row in rows]
+                print(f"textures {name}: {len(rows)} frames, the board draws {np.median(draws):.1f} ms in the middle, {max(draws):.1f} at most")
 
 
 def bench(view, board, count):
@@ -385,12 +405,14 @@ def bench(view, board, count):
         print("\n".join("  " + line for line in table(rows)))
 
 
-def compare(view, board, eye, yaw, pitch, gamma):
+def compare(view, board, eye, yaw, pitch, gamma, filter="game"):
     """The same picture from the board and from the model."""
     view.draw(eye, yaw, pitch)
     got = board.picture()
     model = ModelBoard()
-    View(gl.GL(model), view.level, gamma).draw(eye, yaw, pitch)
+    right = View(gl.GL(model), view.level, gamma)
+    right.filter(filter)
+    right.draw(eye, yaw, pitch)
     differ = int((got != model.image).any(axis=2).sum())
     print(f"{differ} of {got.shape[0] * got.shape[1]} pixels DIFFER from the model's" if differ else "the model's picture, every pixel")
     return got, differ
@@ -412,6 +434,7 @@ def main():
     parser.add_argument("--yaw", type=float, help="the direction, in degrees to the left from the x axis")
     parser.add_argument("--pitch", type=float, default=0.0, help="degrees up")
     parser.add_argument("--gamma", type=float, default=GAMMA, help=f"brighter dark parts (default {GAMMA}; 1: as the level's files have it)")
+    parser.add_argument("--filter", choices=FILTERS, default="game", help="how the textures are looked up, to begin with (default game)")
     parser.add_argument("--overlap", action="store_true", help="begin with the next frame made while this one is drawn")
     parser.add_argument("--minutes", type=float, default=5.0, help="flying ends by itself after so many, as others may wait for the board (default 5)")
     parser.add_argument("--compare", action="store_true", help="one picture, on the board and on the model")
@@ -432,7 +455,8 @@ def main():
         started = time.perf_counter()
         view = View(gl.GL(board), level, args.gamma)
         print(f"{args.map}: {len(level.counts)} faces, {len(view.textures)} textures, {len(view.pages)} pages of light maps; "
-              f"{(view.gl.next - gl.TEXTURES) / 1e6:.2f} million words of textures, there in {time.perf_counter() - started:.1f} s")
+              f"{(view.gl.next - gl.TEXTURES) / 1e6:.2f} million words of textures, there in {time.perf_counter() - started:.1f} s; {args.filter}")
+        view.filter(args.filter)
         return view
 
     if args.survey:
@@ -457,14 +481,14 @@ def main():
         view = ready(board)
         failed = False
         if args.compare:
-            image, differ = compare(view, board, eye, yaw, args.pitch, args.gamma)
+            image, differ = compare(view, board, eye, yaw, args.pitch, args.gamma, args.filter)
             if args.out:
                 save(image, args.out)
             failed = differ != 0
         elif args.bench:
             bench(view, board, args.bench)
         else:
-            fly(view, board, Flyer(eye, yaw, args.pitch, inside_of(level)), args.minutes)
+            fly(view, board, Flyer(eye, yaw, args.pitch, inside_of(level)), args.minutes, args.filter)
         return 1 if health.wrong() or failed else 0
 
 

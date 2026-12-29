@@ -226,7 +226,7 @@ Mode word:
 | TEX-9 | Separate min and mag filters | none | `?` |
 | TEX-10 | MIP filter | none, NEAREST level, or LINEAR between two levels. LINEAR takes no clock more: both levels are looked up and filtered in one (`hist/2026-12-22-two-levels-a-clock.md`) | `OK` |
 | TEX-11 | Mipmapping | per material. **Enabled**, for a texture that has a mip chain: the level or levels are selected automatically, from the LOD plus the LOD bias (TEX-12). **Disabled**: a fixed level (TEX-13). A texture without a mip chain is sampled from level 0. The LOD: once a triangle from the planes' steps, then per pixel by 1/w | `OK` |
-| TEX-12 | LOD bias | per material, with mipmapping enabled: offsets the automatic LOD. The LOD itself is 0.41 above the logarithm: right for the nearest level, blurrier than OpenGL with trilinear filtering; a bias of -7/16 takes it back | `OK`; OpenGL's LOD with trilinear filtering: later (`texture-sharpness.md`) |
+| TEX-12 | LOD bias | per material, with mipmapping enabled: offsets the automatic LOD. The LOD itself is 0.41 above the logarithm: right for the nearest level, blurrier than OpenGL with trilinear filtering; a bias of -7/16 takes it back | `OK`; with trilinear filtering the half level should not be in it: a mistake, found 2026-12-29 (`texture-sharpness.md`) |
 | TEX-13 | Fixed level | per material, with mipmapping disabled: every pixel is sampled from that level, by default the topmost, 0 (`hist/2026-12-22-fixed-level.md`) | `OK` |
 | TEX-14 | LOD clamp (min and max level) | implicit: level 0 to the last stored | `OK`, explicit clamp `?` |
 | TEX-15 | Wrap mode | REPEAT in s and t | `OK` |

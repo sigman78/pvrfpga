@@ -37,6 +37,10 @@ REPLACE, ADD, ALPHA, MODULATE, MODULATE2X = range(5)                        # bl
 # glBlendFunc's (source, destination).
 BLEND_FUNCS = {("src_alpha", "one_minus_src_alpha"): ALPHA, ("src_alpha", "one"): ADD,
                ("zero", "src_color"): MODULATE, ("dst_color", "zero"): MODULATE, ("dst_color", "src_color"): MODULATE2X}
+# How textures with MIP levels are looked up, by OpenGL's names (glTexParameter's GL_TEXTURE_MIN_FILTER): mode bits FILTER, MIPMAP and TRILINEAR.
+# The board has one filter for smaller and for larger: with "nearest_..." the texels of an enlarged texture are squares.
+TEXTURE_MODES = {"linear_mipmap_linear": 1 << 1 | 1 << 2 | 1 << 3, "linear_mipmap_nearest": 1 << 1 | 1 << 2, "linear": 1 << 1,
+                 "nearest_mipmap_linear": 1 << 2 | 1 << 3, "nearest_mipmap_nearest": 1 << 2}
 # How unit 1's texture goes over unit 0's.
 TEX_ENVS = {"modulate": MODULATE, "modulate2x": MODULATE2X, "add": ADD}
 
@@ -221,7 +225,9 @@ class GL:
         self.matrices = {"projection": np.eye(4), "modelview": np.eye(4)}
         self.state = State(None, None, "modulate", False, ALPHA, False, True, "less", (1.0, 1.0, 1.0, 1.0))
         self.dither, self.background = True, 0
-        self.lod_bias = 0          # sixteenths of a MIP level. The board's level is 0.41 above OpenGL's: -7 gives OpenGL's, for more texture blocks
+        # For all textures with MIP levels, and at any time, as the game's gl_texturemode. `lod_bias` is in sixteenths of a level. The board's level is 0.41 above
+        # OpenGL's, which is right for the nearest level; where two are blended -7 gives OpenGL's, for more texture blocks (docs/texture-sharpness.md).
+        self.texture_mode, self.lod_bias = "linear_mipmap_linear", 0
         self.calls = []
         # The picture's sides to the sixteenth of a pixel: a vertex has no place outside.
         self.planes = np.array([[0, 0, 1, 1], [1, 0, 0, 1], [-1, 0, 0, 1], [0, 1, 0, 1], [0, -1, 0, 1], [0, 0, -1, 1]], float)
@@ -275,8 +281,8 @@ class GL:
     # -- textures
     def tex_image_2d(self, picture, mipmap=True, clamp=False, second=False):
         """A texture from an array of height x width x 3: bytes, or
-        fractions from 0 to 1. `mipmap`: with MIP levels, and trilinear filtering
-        (GL_LINEAR_MIPMAP_LINEAR). `second`: it is for unit 1 (which is the same here)."""
+        fractions from 0 to 1. `mipmap`: with MIP levels, looked up as
+        `texture_mode` says; else bilinear (GL_LINEAR). `second`: it is for unit 1 (which is the same here)."""
         picture = np.asarray(picture)
         picture = picture / 255.0 if picture.dtype == np.uint8 else picture.astype(float)
         if picture.ndim != 3 or picture.shape[2] != 3:
@@ -331,7 +337,7 @@ class GL:
         # A row for each corner: x y z w, s t of both units, red green blue alpha.
         corners = np.zeros((sum(rows), 12))
         self._transform(calls, rows, corners)
-        materials = Materials(self.dither, self.lod_bias)
+        materials = Materials(self.dither, self.texture_mode, self.lod_bias)
         looks = []                                 # each call's material, and whether it is translucent
         at = 0
         for (state, _matrices, _counts, _vertices, first, second, colors), n in zip(calls, rows):
@@ -447,8 +453,8 @@ class GL:
 class Materials:
     """The materials of a frame, each once: how the board is told a draw call's state."""
 
-    def __init__(self, dither, lod_bias):
-        self.dither, self.lod_bias, self.words, self.numbers = dither, lod_bias, [], {}
+    def __init__(self, dither, texture_mode, lod_bias):
+        self.dither, self.mode, self.lod_bias, self.words, self.numbers = dither, TEXTURE_MODES[texture_mode], lod_bias, [], {}
 
     def _add(self, words):
         if words not in self.numbers:
@@ -458,9 +464,10 @@ class Materials:
 
     def _texture(self, image):
         """Of a material's words what says which texture it is and how it is looked up: words 0 to 4."""
-        level = image.mipmap * (1 << 2 | 1 << 3 | 1 << 8)              # MIP levels, trilinear, the texture has them
+        look = self.mode | 1 << 8 if image.mipmap else 1 << 1          # (bit 8: it has MIP levels)
+        bias = self.lod_bias if look & 1 << 2 else 0                   # (without mipmapping it would be the fixed level)
         sides = (image.width.bit_length() - 1) << 8 | (image.height.bit_length() - 1) << 12
-        return 1 | 1 << 1 | level, image.mipmap * (self.lod_bias & 0xFFFF), image.base & 0xFFFF, image.base >> 16 | sides, image.clamp * (1 | 1 << 2)
+        return 1 | look, bias & 0xFFFF, image.base & 0xFFFF, image.base >> 16 | sides, image.clamp * (1 | 1 << 2)
 
     def number(self, state, colors):
         """The number of the material for this state (`colors`: there is an array of them), and 1 if it is translucent."""

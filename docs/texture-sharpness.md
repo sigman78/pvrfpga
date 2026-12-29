@@ -1,42 +1,72 @@
-# Sharper textures: notes for later
+# Why textures look soft, and what to do
 
-The user asked on 2026-12-29 why textures look smooth and not sharper, and put the work off. This is what is known. Measured on the reference model, with the start of
-Quake 2's `demo1` and two more views (`sw/host/quake.py`); nothing of it on the board.
+The user asked on 2026-12-29 why textures look smooth and not sharper. Measured on the reference model with levels of Quake 2 (`sw/host/quake.py`). Measured on the board too. **The Quake demo is drawn as `game` now; nothing else is changed.**
 
-## Three causes
+## The answer
 
-| | Cause | Whose | Worth |
-| --- | --- | --- | --- |
-| 1 | The textures are small: 64 x 64 mostly, 256 x 128 the largest. Near by, a texel covers many pixels and the filter blends between them | the game's | the most of it: at the start 42% of the pixels have the full texture already, and nothing here makes them sharper |
-| 2 | **The MIP level is 0.41 too high with trilinear filtering** | ours | below |
-| 3 | The level goes by the direction in which the texture is squeezed most, so a floor seen at a low angle is blurred across as well | every card without anisotropic filtering, those of the time too | not measured |
+1. **Most of it is the game's.** Its textures are small, 64 x 64 mostly. In a typical view 82 to 86% of the pixels show one enlarged: a texel covers more than a pixel, and the filter blends between texels.
+   No choice of MIP level changes a pixel of those.
+2. **Of the rest, more than half of the detail is lost by a mistake of ours.** With trilinear filtering the MIP level is 0.41 too high. The material's LOD bias puts it right, without a new bitstream.
 
-## The MIP level
+## The mistake
 
-`indexed.cpp`, `MIP_CONSTANT`, and in the RTL as in the model: the logarithm of the texels a pixel's step crosses, plus 0.5 (less 0.086 for the logarithm's table). The half rounds to the
-nearest level. Trilinear filtering blends two levels and has nothing to round, and there the half only makes every texture blurrier. OpenGL adds it for the nearest level only. It is so in every scene, `lagoon`
-too, and by its pictures in the sibling as well.
+The logarithm of the texels that a pixel's step crosses gets 0.5 added (less 0.086 for the logarithm's table): `MIP_CONSTANT` in `indexed.cpp`, and the RTL. The half rounds to the nearest level. Trilinear filtering blends two levels and has nothing to round. OpenGL adds it for the nearest level only,
+**and so does the sibling**, whose write-up of trilinear filtering warns of just this. Measured with a green for each level: the sibling's level is 0.12 below the logarithm, ours 0.41 above. (These notes said before that its pictures show it too. That was wrong.)
 
-A LOD bias of -7/16 takes it back. The material has the field; `gl.py` has the setting (`GL.lod_bias`, 0 now).
+It is so in every scene here with trilinear filtering, `lagoon` too.
 
-| | pixels with the full texture: now | with -7/16 | texture blocks: now | with -7/16 |
-| --- | --- | --- | --- | --- |
-| the start | 42% | 56% | 2,596 | 3,479 |
-| the most polygons | 10% | 23% | 1,713 | 2,227 |
-| glass | 33% | 53% | 2,916 | 3,400 |
-| a wall close by | | | 1,219 | 1,196 |
+## What the settings are worth
 
-By eye it is a little: the grain of a floor some way off. `sim/cocotb/test_gl.py` has a test that measures the level, with both settings.
+For each view a picture as it should be: the full texture, 64 times in each pixel. Then for each setting, by what differs between neighbouring pixels: how much of the true detail is **kept**, how much **false** detail there is beside it (both as parts of the true one), and how much **shimmers**
+when the picture moves by half a pixel (of 255). Edges of surfaces left out, no dither. Eight views of `demo1`, by the pixels in each.
 
-## What the game does itself
+| | Blocks | Level 0 to 1: kept | false | shimmers | Beyond 1: kept | false | shimmers |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `trilinear`, as now | 1 | **0.42** | 0.54 | 1.63 | 0.21 | 0.43 | 1.42 |
+| `sharper`: trilinear, bias -7/16 | 1.27 | **0.74** | 0.50 | 1.55 | 0.43 | 0.49 | 1.54 |
+| `game`: bilinear, nearest level | 0.88 | 0.73 | 0.66 | 1.89 | 0.42 | 0.59 | 1.75 |
+| no mipmapping | 1.31 | 1.30 | 0.51 | 1.82 | 1.34 | 0.76 | 2.68 |
+| `squares`: nearest texel and level | 0.76 | 0.94 | 1.24 | 3.94 | 0.54 | 1.00 | 3.20 |
 
-Its default is `GL_LINEAR_MIPMAP_NEAREST` (`gl_rmain.c`, `gl_texturemode`): bilinear in the nearest level, no blending of two. For that the half in the constant is right, and there is nothing to repair. The demo here is drawn with trilinear filtering, by our
-choice. So a third way beside those below: without it, as the game. Sharper, one level's blocks and not two, and a line on floors where the level changes. Not looked at yet.
+- **`sharper` keeps nearly twice the detail and shimmers no more.** It costs a quarter more texture blocks.
+- **`game`** is as sharp for fewer blocks than now, and has a third more false detail: lines on floors where the level changes. It is what the game does by default (`gl_texturemode`, `GL_LINEAR_MIPMAP_NEAREST`), and there the half is right.
+- Enlarged texels are the same in all of these but `squares`, which is another look and not a repair: the texels are to be seen, and their edges crawl.
+- On a floor of noise made for it the method finds what it should: without mipmapping, 2.7 times as much false detail as true.
 
-## What to do, in this order
+Tried for the enlarged ones and not worth it: textures of twice the size with each texel four times. 2.6 times the blocks and 2.5 times the memory, for a difference that has to be searched for.
 
-1. Look at -7/16 on the board, moving: sharper textures can shimmer. And take the drawing time with it.
-2. If it stays: where? In the material's bias, by whoever makes the frame (`gl.py`, `gpu.cpp`, the scenes): no new bitstream. Or in `tile_attr`, no half where the material is trilinear: then the bias means what it does in OpenGL,
-   and every golden image with trilinear filtering changes.
-3. Anisotropic filtering, for floors: several lookups along the longer direction. The lookups are what shading waits for already (`tricks.md`, last list), so it costs time where it is seen. Count it in the model first.
-4. Not worth it: larger textures than the game has; a sharper filter for enlarged ones is another look, not a repair.
+## On the board
+
+With each setting the board draws the model's picture, every pixel. `--bench 40`, 240 frames, one at a time:
+
+| | draws, ms: median | 95% | most | frames a second | keys to screen, ms: median |
+| --- | --- | --- | --- | --- | --- |
+| `trilinear` | 8.1 | 10.9 | 11.7 | 51.7 | 22.7 |
+| `sharper` | 8.0 | 11.8 | 14.0 | 50.4 | 23.5 |
+| `game` | **6.9** | 8.7 | **9.4** | **55.1** | **16.2** |
+| `squares` | 6.8 | 8.1 | 9.2 | 53.4 | 16.2 |
+
+Overlapped all four make 59.5 to 59.6. So the quarter more blocks of `sharper` cost nothing in the middle and 2.3 ms in the heaviest view; one level for two saves more than a millisecond everywhere, and that is
+what lets most frames be done before the display takes the next picture.
+
+## By eye
+
+The user flew with all four, 1,000 to 1,500 frames each (key F), and said: when the picture was sharper, the frame rate was higher too. Which setting that was they did not say; it fits `game`, and `squares`.
+
+**Both have one cause there.** These two read one MIP level for a pixel, and trilinear filtering reads two: less to read, so the board is done sooner. And with one level the half in the LOD is right, so the level is not too smooth.
+`sharper` is as sharp as `game` but reads two levels, and by `--bench` it is no faster than `trilinear`.
+
+In that flight, with 2.8 ms on the PC and 3.1 on the link in the middle, `trilinear` drew for 11.6 ms: 17.5 together, more than a refresh of 16.8, so pictures are shown twice again and again. `game` drew for 8.3: 14.2, and it fits. (Medians added up, and not the same views.)
+
+A higher frame rate may help the eye as well while the view moves: a picture that is shown twice is smeared further. Not measured, and not needed to explain what the user saw.
+
+**So the demo is drawn as `game`.**
+
+## Open
+
+
+- The mistake is still in every scene with trilinear filtering. To put it right: in the material, by whoever makes the frame (`gpu.cpp`, the scenes); or no half in `tile_attr` where the material is trilinear, so that the bias means what it does in OpenGL. That changes
+  the golden image of every scene with trilinear filtering, and needs a bitstream.
+- Squares for enlarged texels and smooth ones for the others: needs a filter each (TEX-9), so gateware.
+- Finer grain on what is near, as later games had it: a detail texture. It would be a third texture on a pixel, so a second pass.
+- Floors at a low angle are blurred across as well, since the level goes by the direction that is squeezed most. Anisotropic filtering (TEX-18) costs lookups, which shading waits for already. At most it can win the quarter that `sharper` still loses, on a sixth of the pixels.

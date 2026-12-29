@@ -199,7 +199,10 @@ class Room:
     """What quake.View does, for a level that is one wall."""
 
     def __init__(self, board):
-        self.gl, self.eyes, self.board, self.overlaps = gl.GL(board), [], board, []
+        self.gl, self.eyes, self.board, self.overlaps, self.filters = gl.GL(board), [], board, [], []
+
+    def filter(self, name):
+        self.filters.append((len(self.eyes), name))
 
     def draw(self, eye, yaw, pitch=0.0):
         self.eyes.append((*eye, yaw, pitch))
@@ -294,6 +297,22 @@ class DrawsAsTheModel(test_hostlink.Board):
         self.drawn += 1
 
 
+def test_the_key_f_takes_the_next_filter(clock, monkeypatch, capsys):
+    monkeypatch.setitem(os.environ, "SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+    link = Link(11, 0.5)
+    clock.append(link)
+    monkeypatch.setattr(quake, "time", liveboard.time)
+    board = LiveBoard(link)
+    room = Room(board)
+    keys = {10: pygame.K_f, 20: pygame.K_f, 30: pygame.K_f, 40: pygame.K_f, 50: pygame.K_ESCAPE}
+    monkeypatch.setattr(pygame.event, "get", lambda: [pygame.event.Event(pygame.KEYDOWN, key=keys.pop(len(room.eyes)))] if len(room.eyes) in keys else [])
+    quake.fly(room, board, quake.Flyer((0, 0, 0), 0), filter="game")
+    assert room.filters == [(0, "game"), (10, "sharper"), (20, "trilinear"), (30, "squares"), (40, "game")]
+    said = capsys.readouterr().out
+    assert all(f"textures {name}: {count} frames" in said for name, count in (("squares", 10), ("trilinear", 10), ("sharper", 10), ("game", 20)))
+
+
 def test_flying_ends_by_itself_and_takes_the_mouse_only_when_clicked(clock, monkeypatch, capsys):
     monkeypatch.setitem(os.environ, "SDL_VIDEODRIVER", "dummy")
     pygame = pytest.importorskip("pygame")
@@ -338,7 +357,7 @@ def test_a_picture_that_stands_still_is_said_in_the_window(clock, monkeypatch, c
     monkeypatch.setattr(pygame.event, "get", lambda: [pygame.event.Event(pygame.QUIT)] if len(room.eyes) == 150 else [])
     quake.fly(room, board, quake.Flyer((0, 0, 0), 0))
     still = {n for n, text in written if "NOT DRAWN" in text}
-    assert still == {45, 60, 75, 90} and any("triangles (at most 4095)" in text for _, text in written)
+    assert room.filters == [(0, "game")] and still == {45, 60, 75, 90} and any("triangles (at most 4095)" in text for _, text in written)
     said = capsys.readouterr().out
     assert said.count("not drawn") == 1 and "101 frames\n" in said and len(link.drawn) == 101
 
@@ -430,6 +449,9 @@ class SmallView:
         self.gl, self.level, self.pages = context, level, []
         self.textures = {0: context.tex_image_2d(np.random.default_rng(8).random((64, 64, 3)))}
 
+    def filter(self, name):
+        self.gl.texture_mode, self.gl.lod_bias = quake.FILTERS[name]
+
     def draw(self, eye, yaw, pitch=0.0):
         self.gl.bind_texture(0, self.textures[0])
         size = 0.3 + (yaw % 360) / 720
@@ -463,6 +485,16 @@ def test_compare_finds_the_model_s_picture_and_a_wrong_pixel(started, capsys, tm
     board.wrong_pixel = True
     assert start("--compare", "--yaw", "200") == 1
     assert "1 of 307200 pixels DIFFER" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", quake.FILTERS)
+def test_a_filter_is_the_same_on_both_sides_of_compare(started, capsys, name):
+    board, start = started
+    assert start("--compare", "--yaw", "100", "--filter", name) == 0
+    at = board.regs[hostlink.PVR_FRAME_BASE]
+    vertices, triangles = int(board.words[at]), int(board.words[at + 1])
+    material = board.words[at + 4 + (vertices & 0x7FFF) * (12 if vertices >> 15 else 9) + 3 * triangles:][:8]
+    assert [int(material[0]) & 0x12F, int(material[1])] == {"trilinear": [0x12F, 0], "sharper": [0x12F, 0xFFF9], "game": [0x127, 0], "squares": [0x125, 0]}[name]
 
 
 def test_bench_counts_each_frame_once_with_its_own_numbers(started, capsys):

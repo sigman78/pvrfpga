@@ -63,7 +63,7 @@ Against the source of the game's own renderer (`ref_gl`, published by id Softwar
 
 Needed for nothing by default: `GL_GEQUAL` (only with `gl_ztrick`, which is off), points (an extension; else triangles), paletted textures (an extension), reading the screen (for screenshots).
 
-**The filter:** the game's default is `GL_LINEAR_MIPMAP_NEAREST`, one MIP level and not two. For that the board's LOD is right (`texture-sharpness.md`).
+**The filter:** the game's default is `GL_LINEAR_MIPMAP_NEAREST`, one MIP level and not two. For that the board's LOD is right (`texture-sharpness.md`). The demo is drawn so now: 55 frames a second, one at a time, and not 51.
 
 ## What I would do next
 

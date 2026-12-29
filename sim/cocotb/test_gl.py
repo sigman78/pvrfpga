@@ -115,6 +115,47 @@ def test_between_two_levels_it_is_a_blend_of_both(gl, bias, above):
     assert np.abs(off).max() < 0.16 and abs(off.mean()) < 0.1
 
 
+def level_seen(gl, sizes):
+    """The MIP level at each of these texels a pixel, by textures whose levels have a green each."""
+    image = gl.tex_image_2d(np.zeros((64, 64, 3)))
+    at = image.base
+    for level in range(7):
+        texels = (64 >> level) ** 2
+        gl.board.mem_write(at, [10 * level << 5] * texels)
+        at += texels
+    gl.bind_texture(0, image)
+    seen = []
+    for smaller in sizes:
+        draw(gl, flat(0), SQUARE_ST * (WIDTH / 64 * smaller, HEIGHT / 64 * smaller))
+        seen.append((middle(picture(gl))[1] >> 2) / 10)
+    return np.array(seen)
+
+
+@pytest.mark.parametrize("mode", ["linear_mipmap_nearest", "nearest_mipmap_nearest"])
+def test_the_nearest_level_is_opengls(gl, mode):
+    gl.texture_mode = mode
+    sizes = 2.0 ** np.array([-1, 0, 0.35, 0.65, 1, 1.35, 1.65, 2, 3.35, 3.65])
+    assert level_seen(gl, sizes).tolist() == [0, 0, 0, 1, 1, 1, 2, 2, 3, 4]
+
+
+@pytest.mark.parametrize("bias", [0, -7, 32])
+def test_without_mipmapping_it_is_the_full_texture_whatever_the_bias(gl, bias):
+    gl.texture_mode, gl.lod_bias = "linear", bias
+    assert level_seen(gl, [0.5, 1, 3, 9]).tolist() == [0] * 4
+
+
+@pytest.mark.parametrize("mode, step", [("linear_mipmap_linear", False), ("linear_mipmap_nearest", False), ("linear", False),
+                                        ("nearest_mipmap_linear", True), ("nearest_mipmap_nearest", True)])
+def test_texels_are_squares_only_with_nearest(gl, mode, step):
+    """And never those of a texture without MIP levels, as light maps are."""
+    gl.texture_mode = mode
+    for mipmap in (True, False):
+        gl.bind_texture(0, gl.tex_image_2d(np.array([[[0.0] * 3, [1.0] * 3]]), mipmap=mipmap, clamp=True))
+        draw(gl, flat(0), SQUARE_ST)
+        between = np.count_nonzero(np.isin(picture(gl)[HEIGHT // 2, :, 1], (0, 255), invert=True))
+        assert (between == 0) == (step and mipmap)
+
+
 @pytest.mark.parametrize("mipmap", [False, True])
 def test_a_larger_picture_has_no_steps(gl, mipmap):
     gl.bind_texture(0, gl.tex_image_2d(np.array([[[0.0] * 3, [1.0] * 3]]), mipmap=mipmap, clamp=True))
