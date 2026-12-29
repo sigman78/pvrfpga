@@ -492,4 +492,4 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
   surface could share corners, 24 to 26% fewer, on the PC alone (`quake2-list.md`). Then an index of 13 bits.
 - 2026-12-29: One MIP level for a pixel in place of two (bilinear, nearest level: what the game does) takes 1.2 ms off a frame of such a level in the middle and 2.3 off the longest, on the board (8.1 to 6.9 and 11.7 to 9.4; `texture-sharpness.md`), and is
   sharper than trilinear filtering as we have it.
-- 2026-12-29: Shared corners are done, on the PC alone: 16 to 17% fewer vertices, 24 to 27% if light maps that do not agree are joined as well. The most found in a level is 3,508, from 4,371 (`hist/2026-12-29-shared-corners.md`). Not on the board yet.
+- 2026-12-29: Shared corners are done, on the PC alone: 16 to 17% fewer vertices, 24 to 27% if light maps that do not agree are joined as well. The most found in a level is 3,508, from 4,371 (`hist/2026-12-29-shared-corners.md`). On the board: 15% fewer bytes in the fuller frames, no more frames a second.

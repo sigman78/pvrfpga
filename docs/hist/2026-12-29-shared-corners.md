@@ -1,7 +1,7 @@
 # Faces that share their corners (2026-12-29)
 
 The first thing on the list of `quake2-list.md`: the number of vertices, 4,096 a frame, was the first wall, and one view of `demo1` went beyond it. On the PC only: no change in the frame's format or the gateware.
-**Not on the board yet.**
+On the board since the same day.
 
 ## What a corner needs to be one vertex
 
@@ -30,7 +30,7 @@ worst by 174. With 0 it stays 0.
 | **4** (default) | **17.1, 15.6, 16.2%** | 131, 158, 178 | 56, 64, 56 | **3,508, 3,455, 3,328** |
 | 255: all | 26.8, 23.8, 25.4% | 106, 129, 146 | 51, 58, 51 | 3,079, 3,104, 2,888 |
 
-**So the place that stood still is drawn**, with any of them. The materials went down too, which nobody had asked for: neighbours are in one page. The light maps take 5, 6 and 6 pages (5, 5 and 6 before). The PC takes as long as before (2.2 to 2.3 ms in the middle), and half a second more to read a level.
+**So the place that stood still is drawn**, with any of them. The materials went down too, which nobody had asked for: neighbours are in one page. The light maps take 5, 6 and 6 pages (5, 5 and 6 before). The PC takes as long as before in the middle (2.0 to 2.8 ms for up to 1,500 vertices) and 0.2 ms more for the fullest frames (4.8 to 5.0), CPU time, the best of nine; and half a second more to read a level.
 
 ## The picture
 
@@ -43,10 +43,17 @@ On the model, 24 views of each level:
 - **All joined**: 1% of the pixels differ by more than 8, 0.02 to 0.06% by more than 16 in two of the levels. Where it can be seen, it looks better: a hard edge in the light across a floor, where the compiler had cut it, is gone. It is not what the game shows, so it is
   not the default. `--join 255`; the user's to decide.
 
+## On the board
+
+- `--compare` at the start and at the place that stood still: the model's picture, every pixel. Nothing in the gateware had met so many shared vertices before.
+- The user flew from that place: 4,164 frames, all drawn, 3,411 vertices at most, no byte lost.
+- `--bench 40`, with and without joining in turn, twice each: at 95% of the frames 66.5 and not 77.7 kB, and 4.7 to 4.8 ms to send them and not 5.6. The board draws as fast (6.8 to 6.9 ms in the middle), and **there are no more frames a second**: 48.0 to 48.9 with both.
+- These are fewer than the 55 of the same morning. The PC was busy with other projects' place and route, load 40, and took twice as long for its part. So only the two in turn can be compared here, not one session with another. Look at the load before a bench.
+
 ## Found on the way
 
 - **Lights that are switched later**: whether two faces agree is judged with the lights as they are at the level's start. Faces with different lists of styles can disagree when one is switched. To be looked at when parts of the light maps are written anew
-  (`quake2-list.md`); joining only faces with the same list would be the simple way.
+  (`quake2-list.md`). Joining only faces with the same list is the simple way, and costs next to nothing: 19 to 63 groups of a level are cut, and 0.2 to 0.3 of the 16 to 17% are lost.
 - Through the program itself (`quake.py --model --at 110 515 13 --yaw 130`): 3,411 vertices, and a picture. With `--join -1` the same view is 4,175 and an error.
 - `surfaces` in the sibling's reader says which faces are of one flat surface, but not whether they touch: the same floor can be at both ends of a level. A group here is what meets at corners.
 - `bsp.py` stays as the sibling has it. `joined.py` puts its own light maps in place of the reader's, in a class made from it.

@@ -99,7 +99,7 @@ The block diagram is in `README.md` beside this file.
 | Leaves that cost less | Pixels hidden by a leaf are left out before shading (`hist/2026-12-22-look-before-shading.md`). A leaf's own holes are still shaded: their alpha is known only then |
 | How 4,095 triangles a frame reach the board | The 3 Mbaud UART carries 5,000 bytes in a 60th of a second: about 100 triangles as vertices and lists, so larger moving scenes are loaded whole and played from the board's memory. Ways out: the ESP32 over SPI, a soft processor |
 | Sharper textures | `texture-sharpness.md`: with trilinear filtering the MIP level is 0.41 too high, by mistake; a LOD bias of -7/16 puts it right. The Quake demo takes one level instead, as the game does. Open for the scenes |
-| What a real game needs | `quake2-list.md`. Faces share their corners since 2026-12-29 (`hist/2026-12-29-shared-corners.md`), to be looked at on the board. Next: monsters and the gun |
+| What a real game needs | `quake2-list.md`. Faces share their corners since 2026-12-29 (`hist/2026-12-29-shared-corners.md`). Next: water and lights that move (missed by the user), and monsters and the gun; which first is for the user to say |
 | `live` and `play` may leave pictures unseen | They hand over the next one as soon as `FRAMES` counts, 1.1 ms before the display takes the last (`hist/2026-12-29-quake-level-by-keyboard.md`). `liveboard.py` waits; or the hardware swaps, next line |
 | Double buffering: front and back buffer swapped at vsync by the hardware | The PC swaps now |
 | 100 MHz with the renderer in | Decision 1 |

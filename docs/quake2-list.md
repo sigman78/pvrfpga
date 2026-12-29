@@ -55,8 +55,8 @@ Against the source of the game's own renderer (`ref_gl`, published by id Softwar
 | Particles | as triangles, their alpha at the vertices | as for monsters; 3 vertices each |
 | Pictures with holes: numbers, crosshair, sprites (`glAlphaFunc`) | has it (TEX-2, DEP-10) | textures with alpha, the alpha test |
 | Red when hit, blue under water: a translucent sheet over all | has it | has it |
-| Lights that flicker, flashes of shots: parts of the light maps anew (`glTexSubImage2D`) | has it: memory is written | writing a part; two copies when overlapped. *Counted*: at most 7 kB a frame for flicker, 16 for one flash |
-| Water that moves, belts that run | has it | texture coordinates each frame; water in pieces of 64 units, so more vertices |
+| Lights that flicker, flashes of shots: parts of the light maps anew (`glTexSubImage2D`) | has it: memory is written | **missed by the user in the basement of `demo1`, 2026-12-29.** Writing a part; two copies when overlapped. *Counted*: at most 7 kB a frame for flicker, 16 for one flash. In `demo1` 154 faces flicker by a pattern (styles 4 and 6), and 272 have lamps on timers that flash for 0.1 s every 3 to 7 s (`func_timer`, `trigger_relay`). In `demo2` and `demo3` lamps also wait for doors, buttons, monsters: that is the game's logic |
+| Water that moves, belts that run | has it | **missed by the user too.** Texture coordinates each frame; water in pieces of 64 units. *Counted*: where water is in view (12 to 19% of the views) 34 to 70 vertices more in the middle, 249 at most; the fullest view of `demo1` 3,673. No belts in the three levels |
 | Doors and lifts that move | has it | a matrix for each |
 | What is behind closed doors left out | | not there; the sibling counted 3% |
 | Sky in front of what is behind it | has it | a sky face hides nothing: in 13 of 900 views of the sibling's something showed that should be sky |
