@@ -9,6 +9,7 @@
 | `hist/2026-12-29-quake-level-on-the-model.md` | A level of Quake 2 through a small part of OpenGL in Python (`sw/host/gl.py`, `quake.py`): step 1 of a demo to walk through; what its frames take |
 | `hist/2026-12-29-water-and-lights.md` | What moves in that level by itself: water, flickering lights, lamps on timers (`sw/host/animated.py`); what it takes, and how light maps are written anew |
 | `texture-sharpness.md` | Why textures look soft: what is the game's, what is a mistake of ours in the MIP level, and what each setting is worth, measured |
+| `hist/2026-12-29-monsters-counted.md` | How many vertices a frame has with monsters, things and the gun; what one monster costs; what is behind walls; how many vertices the board should have |
 | `quake2-list.md` | What Quake 2 needs from this board: what is slow, what is missing, which limits are too low. For deciding what comes next |
 | `goal-10k-tri.md` | Running record of the performance discussion towards 10,000 triangles a frame: where the time goes, the ideas, the proposed order, what is open |
 | `step5-walk.md` | Step 5, built: a hidden-surface walk that skips 8x8 blocks by the edges and by depth; what was counted in the model, what was built, and the decisions still open |

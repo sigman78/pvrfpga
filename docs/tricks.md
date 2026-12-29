@@ -152,6 +152,9 @@ lie together (`same_rows` in `sw/host/gl.py`, `sw/host/joined.py`). *Applies* to
 between them, as it knows what is in those. The program need not know the order of the texels in the memory. With what changes laid together in one corner of one page, 204 light maps went from 1,656 writes to 45
 (`tex_sub_image_2d` in `sw/host/gl.py`). *Applies* to anything that is written again and again over a link where each write has a price.
 
+**26. Where a table says maybe, ask a second time.** What a level's table lets through is all that may be seen from anywhere near by; for a model it is worth a dozen or more straight lines from the eye to its corners, through the level's own tree. 58 to 64% of the models went, none that showed a pixel in 288 tries, for about 1 ms with
+all lines in one call (`hist/2026-12-29-monsters-counted.md`; counted, not in the demo yet). *Applies* to what is dear to draw and cheap to test: not to single walls.
+
 ## What looked good and was not
 
 - **A test that could not fail.** The board's picture was right after textures had changed, so the cache forgets? It was right without forgetting too: the frame was large enough to push everything old out. Break on purpose what a test is for, and see it fail, before

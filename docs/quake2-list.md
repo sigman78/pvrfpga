@@ -7,31 +7,32 @@ Step 3 of the demo to walk through (steps 1 and 2: `hist/2026-12-29-quake-level-
 
 - **The board is fast enough** for the levels: 6.9 ms of drawing in the middle and 9.4 at most with the game's own filter (`--bench`), of 16.8. (With trilinear filtering 8.1 and 11.7, and 15.2 at most in a flight.)
 - **No drawing function of the game is missing in the gateware.** What is missing is in `gl.py`, or is a limit.
-- **The first wall is the number of vertices**, 4,096 a frame. One level went beyond it by itself in one place, until faces shared their corners: 3,508 at most then, and 3,742 with water that moves. With monsters all three do.
+- **The first wall is the number of vertices**, 4,096 a frame. One level went beyond it by itself in one place, until faces shared their corners: 3,508 at most then, and 3,742 with water that moves. With monsters all three do, in about one view of 100 before a shot is fired.
 
 ## Limits
 
 | | The level alone, most found | With monsters, things and the gun: 95% | most | Limit |
 | --- | --- | --- | --- | --- |
-| **vertices** | **4,371**; with shared corners 3,508, and with moving water 3,742 | 3,390 to 4,150 | 7,079 | 4,096 |
-| triangles | 2,527 | 2,490 to 3,120 | 5,315 | 4,095 |
-| materials | 202 | 138 to 168 | 213 | 256 |
-| list entries | 6,789 | not counted | | 16,384 |
+| **vertices** | **4,371**; with shared corners 3,508, and with moving water 3,742 | 2,675 to 3,371 | **6,361** on foot, 6,522 flying | 4,096 |
+| triangles | 2,527 | 2,076 to 2,726 | 5,146 on foot, 5,243 flying | 4,095 |
+| materials | 202 | 122 to 159 | 185 | 256 |
+| list entries | 6,789 | 5,487 to 6,170 | 9,393 | 16,384 |
 
-*Counted.* The level: 190,000 views, the best of them followed uphill, so there may be a little more still. The place is in `demo1` at about 110 515 13, looking to 130 degrees: **the picture stood still there**, and is drawn since faces share corners. Before this I had written that no view is beyond a limit;
-the 55,000 random views of that had missed it.
+*Counted*, all of it (`hist/2026-12-29-monsters-counted.md`). The level: 190,000 views, the best of them followed uphill, so there may be a little more still. The place is in `demo1` at about 110 515 13, looking to 130 degrees: **the picture stood still there**, and is drawn since faces share corners.
 
-The other columns are an *estimate*: every thing where the level's file puts it, in its first pose, if the level's table says that its place can be seen; triangles turned away left out by the PC. In play the monsters move and
-come together. The views are from where things are, so rather full ones. 1.7 to 5.4% of them are beyond the vertices. Without leaving out what is turned away it is 6 to 13%. Not in it: particles (an explosion is up to 256 triangles
-with 768 vertices), pictures on the screen (numbers, crosshair), which take a material each.
+The other columns are real frames with the game's models where the level's file puts them, on medium and hard; triangles turned away left out by the PC. **0.5 to 1.2% of the views are beyond the vertices**, mostly where the level is full by itself. In play monsters come together, the dead stay, and an explosion is some 880 vertices: with three
+soldiers and one explosion more it is 7 to 13% of the views, *estimate*. Not in it: pictures on the screen (numbers, crosshair), which take a material each.
 
 What helps:
 
 | | Vertices | Where | Bitstream |
 | --- | --- | --- | --- |
-| **Faces of one flat surface share their corners: done.** Their light maps lie together where they agree (`hist/2026-12-29-shared-corners.md`) | the level's down by 16 to 17%, and by 24 to 27% if they are joined where they do not agree too (*counted*, whole frames). With monsters 0.5 to 2.6% of the views were still beyond with the second (*estimate*), so somewhat more with the first | PC | no |
-| Triangles turned away left out (counted in the table above already) | a model's down by about 40%, its triangles by half | PC | no |
-| A vertex index of 13 bits | 8,192 | frame format, block RAM | yes |
+| **Faces of one flat surface share their corners: done.** Their light maps lie together where they agree (`hist/2026-12-29-shared-corners.md`) | the level's down by 16 to 17%, and by 24 to 27% if they are joined where they do not agree too (*counted*, whole frames). | PC | no |
+| Triangles turned away left out (counted in the table above already) | a model's down by about a third, its triangles by half; without it 4 to 6% of the views on hard are beyond | PC | no |
+| **Models behind walls left out**: a straight line from the eye to some of its corners | about 60% of the models sent. One of 10,941 random views is beyond then, but the fullest places still, with up to 4,873 on foot and 5,253 flying (and 4,002 and 4,256 triangles); in a fight 2 to 5% of the views (*estimate*). About 1 ms of the PC | PC | no |
+| Things behind a shut door left out, as the game does | in one of the three fullest places more than half of the things' vertices, in the others a tenth and none; and what of the level is there | PC | no |
+| **6,144 vertices** | enough for all that was counted, and for the fight in all random views, if models behind walls are left out; not for a fight at the fullest place of `demo1` (about 6,400, *estimate*) | frame format, 30 of the 40 block RAMs that are free, *estimate*. As many triangles as well: 43, do not fit as they are laid out | yes |
+| 8,192 vertices | more than needed | 56 block RAMs: do not fit | yes |
 | Two frames for one picture | any | the depths would have to outlast a frame: they are in the tile only (OUT-12) | no way today |
 
 ## Slow
@@ -40,7 +41,7 @@ What helps:
 | --- | --- | --- | --- | --- |
 | Frames a second, one at a time | 55 with the game's filter, 50 to 52 with trilinear, *board* | PC, link and board take turns: with trilinear 0.8 + 1.9 + 2.5 + 9.1 ms of a middle frame of 19. The rest, 4 to 5 ms, is asking whether it is done (about 1 ms an answer, two or more) and waiting for the screen | the device swaps by itself (CTL-5): about 2 ms, *estimate* | yes |
 | Lag, overlapped | 49 ms at 59.6 a second, *board* | the next frame is begun as early as possible, and then waits | begin it later, by what the last ones took: about 25 to 30 ms at 60 a second, *estimate* | no |
-| Data | 37 kB in the middle, 108.5 at most, *board*. With monsters about 100 to 125 at 95%, *estimate* | three quarters are vertices of 24 bytes | shared corners, done: 11 to 14% less at 95%, *counted*; no colour and alpha where a light map does it (4 of the 24 bytes) | the second one |
+| Data | 37 kB in the middle, 108.5 at most, *board*. With monsters 90 to 112 at 95% and 207 at the fullest place, *counted* | three quarters are vertices of 24 bytes | shared corners, done: 11 to 14% less at 95%, *counted*; no colour and alpha where a light map does it (4 of the 24 bytes) | the second one |
 | A texture changed in every frame | the whole cache is forgotten (TEX-21) | | nothing needed: the cache has 512 blocks, so at most about half a millisecond, *estimate* | no |
 
 ## Missing from the picture
@@ -67,5 +68,5 @@ Needed for nothing by default: `GL_GEQUAL` (only with `gl_ztrick`, which is off)
 
 ## What I would do next
 
-Shared corners are done, and water and lights that move. Next **monsters and the gun**: they are what makes a walk a game's frame, and whether
-4,096 vertices are enough should be known before the gateware is touched. The pace (begin later) after that or in between; it changes nothing else.
+**Draw the monsters, things and the gun with the 4,096 vertices there are**, as they stand at the start: the reader of the models in the demo, turned-away triangles and models behind walls left out, and where a frame is still too large the farthest models left out, with a count of how often.
+That is all on the PC. Then 6,144 vertices, if that count says so: it is a new frame format and a fuller chip, and should rest on frames that were played. The pace (begin later) after that or in between; it changes nothing else.
