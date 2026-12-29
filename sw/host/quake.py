@@ -12,7 +12,7 @@ or not (liveboard.py); P: print the place; Esc.
 PAK is the game's pak0.pak: the free demo's will do. It is not in this
 repository, and neither may be a picture made of it: its licence does not allow that.
 
-The level's reader (bsp.py) and View here are the sibling's: vgafpga f4b7eb2, sw/host/bsp.py and walk.py.
+The level's reader (bsp.py) and View here are the sibling's: vgafpga, sw/host/bsp.py (aa073e3) and walk.py (f4b7eb2).
 """
 
 import argparse

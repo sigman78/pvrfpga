@@ -83,11 +83,18 @@ outside there is none, so everything is drawn. 11,460 vertices and 284 materials
 - The window says so if a frame is not drawn.
 - The mouse is taken when the window is clicked, not before; and flying ends by itself after five minutes (`--minutes`), since others wait for the board.
 
-Step 1's survey had looked from where things and monsters stand only. Now 55,456 views from anywhere inside the three levels, up and down too: **none beyond a limit**. At most 1,991 triangles, 3,445 of 4,096 vertices, 200 of 256 materials, 6,084 entries.
+Step 1's survey had looked from where things and monsters stand only. Now 55,456 views from anywhere inside the three levels, up and down too: none of these beyond a limit, at most 1,991 triangles, 3,445 of 4,096 vertices, 200 of 256 materials, 6,084 entries.
+**Corrected the same day:** a search that climbs from the best views found a place inside `demo1` with 4,371 vertices, where the picture still stands still (`quake2-list.md`). A random sample gives no bound.
 
 A second flight with that, one minute: 2,974 frames, **every one drawn**, 50 a second one at a time; 28 ms from keys to screen in the middle, 44.5 at most; the board draws 9.1 ms in the middle, 15.2 at most;
 1,939 triangles and 108.5 kB at most; every byte arrived.
 
 ## Next
 
-Step 3: the list of what is slow and what is missing, and what comes next.
+Step 3: the list of what is slow and what is missing, `quake2-list.md`.
+
+## The missing sky
+
+Found by the user on the sibling's board, and here too, as the loader was a copy: 86 of `demo1`'s 214 sky faces are marked as sky and as not to be drawn, and the second mark won. In 17 of 330 views from where
+things stand there were pixels with nothing, 8% of the picture at most. With the sibling's repaired loader (vgafpga aa073e3) 3 are left: two of up to 3 pixels, and one from 4 units under a ceiling, where the near plane cuts it and
+where one cannot fly. Its tests of the loader are here now (`sim/cocotb/test_bsp.py`), and one more: in a closed room no pixel is left out. The tables above and in step 1 were made with the old loader; a sky face adds next to nothing to them.

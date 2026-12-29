@@ -55,7 +55,7 @@ coverage -> depth test -> [visible triangle per pixel] -> colour and S,T,Q plane
 | LIM-4 | Colour buffer with alpha, or 8 bits a channel | the memory word is 16 bits. Within a tile the colours have 8 bits a channel (OUT-15) | `NO?` |
 | LIM-5 | `MAX_TRIANGLES` | 4,095 a frame (12-bit tag, `0xFFF` reserved) | `OK` |
 | LIM-6 | 14-bit tags (16,383 triangles) | `goal-10k-tri.md`, idea 9 | `PLAN` |
-| LIM-7 | `MAX_VERTICES` | 4,096 a frame (12-bit index) | `OK` |
+| LIM-7 | `MAX_VERTICES` | 4,096 a frame (12-bit index). Too few for a level of Quake 2 with monsters, and in one place without (`quake2-list.md`) | `OK`; more: `?` |
 | LIM-8 | `MAX_MATERIALS` | 256 a frame | `OK` |
 | LIM-9 | `MAX_ENTRIES` (tile list entries, summed over tiles) | 16,384; no limit per tile | `OK` |
 | LIM-10 | Tile size | 32 x 32 pixels | `OK` |
@@ -235,7 +235,7 @@ Mode word:
 | TEX-18 | Anisotropic filtering | none; what it would be for: `texture-sharpness.md` | `NO?` |
 | TEX-19 | Coordinate generation and matrix | host | `NO` |
 | TEX-20 | Texture upload | the host writes memory; `CTRL` bit 1 invalidates the cache | `OK` |
-| TEX-21 | Partial cache invalidation | all or nothing | `?` (a texture updated every frame flushes every other texture) |
+| TEX-21 | Partial cache invalidation | all or nothing | `?` (a texture updated every frame flushes every other texture; at most 512 blocks, about half a millisecond) |
 | TEX-22 | Render to texture | powers of two to 256 x 256; a separate frame; written in Morton order | `OK` |
 | TEX-23 | MIP generation on the device | one render pass a level | `OK` |
 | TEX-24 | Cube maps, 3D textures | none | `NO?` |

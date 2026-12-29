@@ -488,3 +488,5 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
 - 2026-12-29: What a game asks for: 1,812 views of three levels of Quake 2 (`hist/2026-12-29-quake-level-on-the-model.md`), light maps as the second texture. Triangles 286 in the middle, 1,167 at 95%, 1,969 at most;
   vertices up to 3,334 of 4,096, as only 0.1% of them are shared; 19, 67 and 106 kB a frame. So for such levels the vertices and the link come first, not the triangles. Smaller vertices would help both (idea: a wall lit by a
   light map needs no vertex colour and no alpha, 4 bytes of 24).
+- 2026-12-29: On the board such levels are drawn in 9 ms in the middle and 15.2 at most (`hist/2026-12-29-quake-level-by-keyboard.md`). The vertices come before everything else: 4,371 found in one place without monsters, up to about 7,000 with them. Faces of one flat
+  surface could share corners, 24 to 26% fewer, on the PC alone (`quake2-list.md`). Then an index of 13 bits.

@@ -28,6 +28,11 @@ A LOD bias of -7/16 takes it back. The material has the field; `gl.py` has the s
 
 By eye it is a little: the grain of a floor some way off. `sim/cocotb/test_gl.py` has a test that measures the level, with both settings.
 
+## What the game does itself
+
+Its default is `GL_LINEAR_MIPMAP_NEAREST` (`gl_rmain.c`, `gl_texturemode`): bilinear in the nearest level, no blending of two. For that the half in the constant is right, and there is nothing to repair. The demo here is drawn with trilinear filtering, by our
+choice. So a third way beside those below: without it, as the game. Sharper, one level's blocks and not two, and a line on floors where the level changes. Not looked at yet.
+
 ## What to do, in this order
 
 1. Look at -7/16 on the board, moving: sharper textures can shimmer. And take the drawing time with it.

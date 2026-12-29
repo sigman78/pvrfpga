@@ -34,7 +34,7 @@ Four directions from each place where a thing or a monster stands:
 | kB | 19 | 67 | 93 | 88 | 106 | |
 | PC, ms | 2.0 | 2.9 | | | | |
 
-- **No view is beyond a limit**, without monsters, weapons and the like. Vertices come nearest. Counted: 0.1% of them are the same as another, since each face has its own place in the
+- **None of these views is beyond a limit** (one place that is was found later: `quake2-list.md`), without monsters, weapons and the like. Vertices come nearest. Counted: 0.1% of them are the same as another, since each face has its own place in the
   light maps. By position alone 45% are different. Three quarters of a frame's words are vertices.
 - **Python is fast enough**: 2 ms a frame, 3 at 95%, for everything but the sending. I had expected the tile lists to be too slow in it. The first frame after the start takes 20 ms.
 - **The largest frames may be too much for the link** at 60 frames a second: beside a frame of `lagoon` 53 to 70 kB get in while it is drawn, and the rest after it. How long these frames are drawn is not known yet.

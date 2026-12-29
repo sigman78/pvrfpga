@@ -1,0 +1,71 @@
+# What Quake 2 needs: slow, and missing
+
+Step 3 of the demo to walk through (steps 1 and 2: `hist/2026-12-29-quake-level-on-the-model.md`, `hist/2026-12-29-quake-level-by-keyboard.md`). It is for deciding what comes next. Nothing of it is built.
+*Board*: measured there. *Counted*: from the game's files, on the PC or the model. *Estimate*: arithmetic. 2026-12-29.
+
+## In short
+
+- **The board is fast enough** for the levels: 9 ms of drawing in the middle, 15.2 at most, of 16.8.
+- **No drawing function of the game is missing in the gateware.** What is missing is in `gl.py`, or is a limit.
+- **The first wall is the number of vertices**, 4,096 a frame. One level goes beyond it by itself in one place, and with monsters all three do.
+
+## Limits
+
+| | The level alone, most found | With monsters, things and the gun: 95% | most | Limit |
+| --- | --- | --- | --- | --- |
+| **vertices** | **4,371** | 3,390 to 4,150 | 7,079 | 4,096 |
+| triangles | 2,527 | 2,490 to 3,120 | 5,315 | 4,095 |
+| materials | 202 | 138 to 168 | 213 | 256 |
+| list entries | 6,789 | not counted | | 16,384 |
+
+*Counted.* The level: 190,000 views, the best of them followed uphill, so there may be a little more still. The place is in `demo1` at about 110 515 13, looking to 130 degrees: **the picture stands still there today**. Before this I had written that no view is beyond a limit;
+the 55,000 random views of that had missed it.
+
+The other columns are an *estimate*: every thing where the level's file puts it, in its first pose, if the level's table says that its place can be seen; triangles turned away left out by the PC. In play the monsters move and
+come together. The views are from where things are, so rather full ones. 1.7 to 5.4% of them are beyond the vertices. Without leaving out what is turned away it is 6 to 13%. Not in it: particles (an explosion is up to 256 triangles
+with 768 vertices), pictures on the screen (numbers, crosshair), which take a material each.
+
+What helps:
+
+| | Vertices | Where | Bitstream |
+| --- | --- | --- | --- |
+| **Faces of one flat surface share their corners.** The level's compiler cut large surfaces up. Their light maps would have to lie together | the level's down by 24 to 26% (*counted*; that all these light maps fit together: not checked). The worst place about 3,200. With monsters 0.5 to 2.6% of the views are still beyond | PC | no |
+| Triangles turned away left out (counted in the table above already) | a model's down by about 40%, its triangles by half | PC | no |
+| A vertex index of 13 bits | 8,192 | frame format, block RAM | yes |
+| Two frames for one picture | any | the depths would have to outlast a frame: they are in the tile only (OUT-12) | no way today |
+
+## Slow
+
+| | Now | Why | What closes it | Bitstream |
+| --- | --- | --- | --- | --- |
+| Frames a second, one at a time | 50 to 51, *board* | PC, link and board take turns: 0.8 + 1.9 + 2.5 + 9.1 ms of a middle frame of 19. The rest, 4 to 5 ms, is asking whether it is done (about 1 ms an answer, two or more) and waiting for the screen | the device swaps by itself (CTL-5): about 2 ms, *estimate* | yes |
+| Lag, overlapped | 49 ms at 59.6 a second, *board* | the next frame is begun as early as possible, and then waits | begin it later, by what the last ones took: about 25 to 30 ms at 60 a second, *estimate* | no |
+| Data | 37 kB in the middle, 108.5 at most, *board*. With monsters about 100 to 125 at 95%, *estimate* | three quarters are vertices of 24 bytes | shared corners; no colour and alpha where a light map does it (4 of the 24 bytes) | the second one |
+| A texture changed in every frame | the whole cache is forgotten (TEX-21) | | nothing needed: the cache has 512 blocks, so at most about half a millisecond, *estimate* | no |
+
+## Missing from the picture
+
+Against the source of the game's own renderer (`ref_gl`, published by id Software), its calls of OpenGL one by one.
+
+| In the game | The board | `gl.py`, `quake.py` |
+| --- | --- | --- |
+| Monsters, things, the gun: triangles with a skin, a colour at each vertex, a pose between two | has it | the reader of the models and their poses |
+| Skins of 308 x 194 and the like | powers of two (TEX-25) | made smaller, as the game itself does |
+| The gun in front of walls (`glDepthRange`) | has it | depth scaled on the PC |
+| Particles | as triangles, their alpha at the vertices | as for monsters; 3 vertices each |
+| Pictures with holes: numbers, crosshair, sprites (`glAlphaFunc`) | has it (TEX-2, DEP-10) | textures with alpha, the alpha test |
+| Red when hit, blue under water: a translucent sheet over all | has it | has it |
+| Lights that flicker, flashes of shots: parts of the light maps anew (`glTexSubImage2D`) | has it: memory is written | writing a part; two copies when overlapped. *Counted*: at most 7 kB a frame for flicker, 16 for one flash |
+| Water that moves, belts that run | has it | texture coordinates each frame; water in pieces of 64 units, so more vertices |
+| Doors and lifts that move | has it | a matrix for each |
+| What is behind closed doors left out | | not there; the sibling counted 3% |
+| Sky in front of what is behind it | has it | a sky face hides nothing: in 13 of 900 views of the sibling's something showed that should be sky |
+
+Needed for nothing by default: `GL_GEQUAL` (only with `gl_ztrick`, which is off), points (an extension; else triangles), paletted textures (an extension), reading the screen (for screenshots).
+
+**The filter:** the game's default is `GL_LINEAR_MIPMAP_NEAREST`, one MIP level and not two. For that the board's LOD is right (`texture-sharpness.md`).
+
+## What I would do next
+
+**Shared corners first.** It is small, on the PC only, takes away the one place that stands still, and a quarter of the largest part of the data. Then **monsters and the gun**: they are what makes a walk a game's frame, and whether
+4,096 vertices are enough should be known before the gateware is touched. The pace (begin later) after that or in between; it changes nothing else.
