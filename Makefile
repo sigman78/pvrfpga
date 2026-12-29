@@ -26,11 +26,11 @@ endif
 BUILD     := build
 TOP       := top_ulx3s
 LPF       := boards/ulx3s/ulx3s_v20.lpf
-# The FT232H link's test design (`make loop`) is a top of its own; its pads are not in the renderer yet.
+FT_LPF    := boards/ulx3s/ft245.lpf
+# The pins of the FT232H link (docs/ft232h-link.md), and its test design (`make loop`), a top of its own.
 LOOP_TOP  := top_ft245_loop
 LOOP_RTL  := boards/ulx3s/$(LOOP_TOP).sv boards/ulx3s/ft245_pads.sv boards/ulx3s/pll_sys.sv
-LOOP_LPF  := boards/ulx3s/ft245.lpf
-BOARD_RTL := $(filter-out boards/ulx3s/$(LOOP_TOP).sv boards/ulx3s/ft245_pads.sv,$(sort $(wildcard boards/ulx3s/*.sv)))
+BOARD_RTL := $(filter-out boards/ulx3s/$(LOOP_TOP).sv,$(sort $(wildcard boards/ulx3s/*.sv)))
 RTL       := $(shell find rtl -name '*.sv' | sort)
 
 # Port declarations of the ECP5 primitives (PLL, DDR cells), for lint only.
@@ -57,9 +57,10 @@ SDRAM_READ_DELAY ?= 6
 # reaches varies by several percent with the seed of that randomness. If a
 # build misses the clock frequency by a little, another seed may well meet it:
 #   make bit SEED=1
-# (All of the first 16 meet 83.33 MHz, 86.0 to 94.5; 6 gives 87.0.
-# docs/hist/2026-12-22-perspective-colour.md.)
-SEED ?= 6
+# (With the FT232H link in, 7 of the first 8 meet 83.33 MHz with either set of tools: 84.9 to 93.1 those of the suite, 85.5 to 90.6 with FAST=1.
+# The eighth, 3 or 5, never finishes: a few wires change places for ever. 7 gives 93.1, and 89.6 with FAST=1.
+# docs/hist/2026-12-29-ft245-link-and-graphics-api.md.)
+SEED ?= 7
 
 # Delay on the FT232H link's inputs, in steps of about 25 ps, 0 to 127 (boards/ulx3s/ft245_pads.sv).
 # On the board 0 to 96 work and 127 does not.
@@ -69,10 +70,14 @@ FT_DELAY ?= 32
 # 4: 14.8 MB/s. With 2 bytes are lost, with 1 the FT232H hangs, on this breakout and these wires.
 FT_READ_CLOCKS ?= 4
 
+# The FT232H link in the main design: 1 with it, 0 without (its pins then do nothing).
+#   make -B bit FT_LINK=0
+FT_LINK ?= 1
+
 # How many lint runs, test files and formal jobs to run side by side.
 JOBS ?= $(shell nproc)
 
-.PHONY: help bootstrap docs diagrams lint synth pnr seeds bit prog flash loop loop-prog sim sim-render view ref test formal check clean
+.PHONY: help bootstrap docs diagrams lint synth pnr seeds bit prog flash loop loop-prog sim sim-render view ref live test formal check clean
 
 # A recipe that fails leaves no target behind. Without this, place and route
 # that misses the clock frequency still writes its result, and the next
@@ -90,6 +95,7 @@ help:
 	@echo "         FAST=1 with any of them: patched yosys and nextpnr, less time (see ECP5_FAST in the Makefile)"
 	@echo "board:   prog (load into SRAM, lost at power-off)  flash (write SPI flash)"
 	@echo "FT232H:  loop (the link's test design, 4 seeds, pin cells checked)  loop-prog (load it)"
+	@echo "drawing: live (build/ref/pvr_live, the showcase through the graphics API: hostlink.py live shows it)"
 	@echo "other:   clean"
 
 bootstrap:
@@ -129,8 +135,11 @@ lint:
 	@echo "lint: $(words $(RTL)) modules, each with and without FORMAL"
 	verilator --lint-only -Wall --top-module top_sim sim/verilator/top_sim.sv $(RTL)
 
-REF_SRC := $(sort $(wildcard sim/ref_model/*.cpp))
-REF_HDR := $(sort $(wildcard sim/ref_model/*.hpp))
+# With the graphics API and the showcase drawn through it (sw/pvr/), which is one of the model's scenes too.
+LIVE_MAIN := sw/pvr/live.cpp
+REF_SRC := $(sort $(wildcard sim/ref_model/*.cpp)) $(filter-out $(LIVE_MAIN),$(sort $(wildcard sw/pvr/*.cpp)))
+REF_HDR := $(sort $(wildcard sim/ref_model/*.hpp sw/pvr/*.hpp))
+REF_INC := -Isim/ref_model -Isw/pvr
 
 # The video simulator is built twice from the same sources: headless for
 # `make sim`, and with the SDL2 window for `make view`.
@@ -148,18 +157,21 @@ sim:
 RENDER_SCENES ?= empty:1 blocks:1 plain:1 plain:2 small:1 town:1 street:1 street:2 halls:1 halls:28 random:2 demo:100 switches:1 live:30 mesh:1 fine:1 large:1 looks:1 odd:3 decals:1 decals:2 wraps:1 levels:1 glass:1 glass:2 overlays:1 overlays:2 sprites:1 sprites:2 leaves:1 leaves:2 leaves:3 forest:1 forest:20 pairs:1 pairs:5 pairs:6 halls:41 halls:61 combines:1 combines:5 combines:6 fades:1 corners:1 tilts:1 tilts:2
 # and these once more with another reader taking three quarters of the memory's time.
 RENDER_LOADED ?= plain:1 demo:100 town:1 street:3 halls:4 live:7 mesh:2 glass:3 overlays:3 sprites:3 leaves:4 pairs:7 halls:44 combines:7 corners:1
+# and these with the display's reads while the PC sends the next frame, as hostlink.py live does.
+RENDER_LIVE ?= lagoon:310 lagoon:530
 RENDER_SRC := sim/verilator/tb_render.sv $(RTL) sim/models/sdram_model.sv sim/verilator/tb_render.cpp \
               $(filter-out sim/ref_model/main.cpp sim/ref_model/test.cpp,$(REF_SRC))
 
 $(BUILD)/sim/render/tb_render: $(RENDER_SRC) $(REF_HDR) Makefile
 	@mkdir -p $(BUILD)/sim/render
 	verilator --cc --exe --build -j 0 -Wall -Wno-fatal -O3 --assert --public-flat-rw --timescale 1ns/1ps --top-module tb_render \
-	    -Mdir $(BUILD)/sim/render -o tb_render -CFLAGS "-O2 -std=c++20 -I$(CURDIR)/sim/ref_model" \
+	    -Mdir $(BUILD)/sim/render -o tb_render -CFLAGS "-O2 -std=c++20 -I$(CURDIR)/sim/ref_model -I$(CURDIR)/sw/pvr" \
 	    $(abspath $(RENDER_SRC)) > $(BUILD)/sim/render/build.log 2>&1 || { tail -40 $(BUILD)/sim/render/build.log; exit 1; }
 
 sim-render: $(BUILD)/sim/render/tb_render
 	$< $(RENDER_SCENES) -o $(BUILD)/sim/render
 	$< $(RENDER_LOADED) -load 2
+	$< $(RENDER_LIVE) -load 1 -upload 24000
 
 view:
 	@pkg-config --exists sdl2 || \
@@ -212,9 +224,20 @@ formal:
 # compiler, then its own checks. `build/ref/pvr_ref list` shows its scenes,
 # `build/ref/pvr_ref run boxes -o boxes.ppm` draws one and prints what it cost.
 
-$(BUILD)/ref/pvr_ref: $(REF_SRC) $(REF_HDR)
+REF_CXX := $(CXX) -std=c++20 -O2 -Wall -Wextra -Wpedantic $(REF_INC)
+REF_OBJ := $(patsubst %.cpp,$(BUILD)/ref/obj/%.o,$(REF_SRC))
+$(BUILD)/ref/obj/%.o: %.cpp $(REF_HDR)
 	@mkdir -p $(dir $@)
-	$(CXX) -std=c++20 -O2 -Wall -Wextra -Wpedantic -o $@ $(REF_SRC)
+	$(REF_CXX) -c -o $@ $<
+
+$(BUILD)/ref/pvr_ref: $(REF_OBJ)
+	$(REF_CXX) -o $@ $^
+
+# The showcase live, through the graphics API (docs/graphics-api.md): hostlink.py live runs it.
+$(BUILD)/ref/pvr_live: $(filter-out %/main.o %/test.o,$(REF_OBJ)) $(BUILD)/ref/obj/$(LIVE_MAIN:.cpp=.o)
+	$(REF_CXX) -o $@ $^
+
+live: $(BUILD)/ref/pvr_live
 
 ref: $(BUILD)/ref/pvr_ref sim/ref_model/golden/pixel_vectors.txt
 	$< test sim/ref_model/golden/pixel_vectors.txt
@@ -230,7 +253,7 @@ bit:   $(BUILD)/$(TOP).bit
 $(BUILD)/$(TOP).json: $(BOARD_RTL) $(RTL)
 	@mkdir -p $(BUILD)
 	yosys -m slang -q -l $(BUILD)/yosys.log \
-	    -p "read_slang --top $(TOP) -G SYS_DIV=$(SYS_DIV) -G UART_BAUD=$(UART_BAUD) -G SDRAM_PHASE_DEG=$(SDRAM_PHASE_DEG) -G SDRAM_READ_DELAY=$(SDRAM_READ_DELAY) $^ $(ECP5_CELLS); \
+	    -p "read_slang --top $(TOP) -G SYS_DIV=$(SYS_DIV) -G UART_BAUD=$(UART_BAUD) -G SDRAM_PHASE_DEG=$(SDRAM_PHASE_DEG) -G SDRAM_READ_DELAY=$(SDRAM_READ_DELAY) -G FT_LINK=$(FT_LINK) -G FT_DELAY=$(FT_DELAY) -G FT_READ_CLOCKS=$(FT_READ_CLOCKS) $^ $(ECP5_CELLS); \
 	        synth_ecp5 -top $(TOP) -json $@"
 
 # Place and route with several seeds side by side, and print each one's worst
@@ -242,20 +265,21 @@ $(BUILD)/$(TOP).json: $(BOARD_RTL) $(RTL)
 SEEDS ?= 1 2 3 4 5 6 7 8
 SEED_LIMIT ?= 15m
 
-seeds: $(BUILD)/$(TOP).json $(LPF) $(FLOORPLAN)
+seeds: $(BUILD)/$(TOP).json $(LPF) $(FT_LPF) $(FLOORPLAN)
 	@mkdir -p $(BUILD)/seeds
 	@for n in $(SEEDS); do \
-	    timeout $(SEED_LIMIT) nextpnr-ecp5 $(NEXTPNR_DEVICE) $(PNR_FAST) --json $< --lpf $(LPF) --seed $$n --pre-place $(FLOORPLAN) \
+	    timeout $(SEED_LIMIT) nextpnr-ecp5 $(NEXTPNR_DEVICE) $(PNR_FAST) --json $< --lpf $(LPF) --lpf $(FT_LPF) --seed $$n --pre-place $(FLOORPLAN) \
 	        --textcfg $(BUILD)/seeds/$$n.config --report $(BUILD)/seeds/$$n.json --detailed-timing-report \
 	        -q -l $(BUILD)/seeds/$$n.log > /dev/null 2>&1 & \
 	done; wait
 	@python scripts/seed_table.py $(patsubst %,$(BUILD)/seeds/%.log,$(SEEDS))
 
-$(BUILD)/$(TOP).config: $(BUILD)/$(TOP).json $(LPF) $(FLOORPLAN)
-	timeout $(SEED_LIMIT) nextpnr-ecp5 $(NEXTPNR_DEVICE) $(PNR_FAST) --json $< --lpf $(LPF) --seed $(SEED) --pre-place $(FLOORPLAN) \
+$(BUILD)/$(TOP).config: $(BUILD)/$(TOP).json $(LPF) $(FT_LPF) $(FLOORPLAN) scripts/ft245_pins.py
+	timeout $(SEED_LIMIT) nextpnr-ecp5 $(NEXTPNR_DEVICE) $(PNR_FAST) --json $< --lpf $(LPF) --lpf $(FT_LPF) --seed $(SEED) --pre-place $(FLOORPLAN) \
 	    --textcfg $@ --report $(BUILD)/$(TOP).report.json -q -l $(BUILD)/nextpnr.log
 	@grep -E "TRELLIS_(FF|COMB|IO):|DP16KD:|MULT18X18D:|EHXPLLL:" $(BUILD)/nextpnr.log | tail -n 6
 	@grep -E "Max frequency" $(BUILD)/nextpnr.log | tail -n 4
+	$(if $(filter 1,$(FT_LINK)),python scripts/ft245_pins.py --lpf $(FT_LPF) --delay $(FT_DELAY) $@)
 
 $(BUILD)/$(TOP).bit: $(BUILD)/$(TOP).config
 	ecppack --compress $< $@
@@ -286,13 +310,13 @@ $(BUILD)/$(LOOP_TOP).json: $(LOOP_RTL) $(RTL)
 	    -p "read_slang --top $(LOOP_TOP) -G SYS_DIV=$(SYS_DIV) -G UART_BAUD=$(UART_BAUD) -G FT_DELAY=$(FT_DELAY) -G FT_READ_CLOCKS=$(FT_READ_CLOCKS) $^ $(ECP5_CELLS); \
 	        synth_ecp5 -top $(LOOP_TOP) -json $@"
 
-$(BUILD)/$(LOOP_TOP).config: $(BUILD)/$(LOOP_TOP).json $(LPF) $(LOOP_LPF) scripts/ft245_pins.py
+$(BUILD)/$(LOOP_TOP).config: $(BUILD)/$(LOOP_TOP).json $(LPF) $(FT_LPF) scripts/ft245_pins.py
 	@mkdir -p $(BUILD)/loop
 	@pids=; for n in $(LOOP_SEEDS); do \
-	    nextpnr-ecp5 $(NEXTPNR_DEVICE) $(PNR_FAST) --json $< --lpf $(LPF) --lpf $(LOOP_LPF) --seed $$n \
+	    nextpnr-ecp5 $(NEXTPNR_DEVICE) $(PNR_FAST) --json $< --lpf $(LPF) --lpf $(FT_LPF) --seed $$n \
 	        --textcfg $(BUILD)/loop/$$n.config -q -l $(BUILD)/loop/$$n.log & pids="$$pids $$!"; \
 	done; for p in $$pids; do wait $$p || exit 1; done
-	python scripts/ft245_pins.py --lpf $(LOOP_LPF) --delay $(FT_DELAY) $(patsubst %,$(BUILD)/loop/%.config,$(LOOP_SEEDS))
+	python scripts/ft245_pins.py --lpf $(FT_LPF) --delay $(FT_DELAY) $(patsubst %,$(BUILD)/loop/%.config,$(LOOP_SEEDS))
 	cp $(BUILD)/loop/$(firstword $(LOOP_SEEDS)).config $@
 
 $(BUILD)/$(LOOP_TOP).bit: $(BUILD)/$(LOOP_TOP).config

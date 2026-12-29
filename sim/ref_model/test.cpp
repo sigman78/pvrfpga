@@ -19,6 +19,7 @@
 #include <sstream>
 #include <string>
 
+#include "gpu.hpp"
 #include "indexed.hpp"
 #include "pipeline.hpp"
 #include "pixel.hpp"
@@ -1414,6 +1415,134 @@ void test_cache() {
     std::printf("texture cache: %ld lookups, %ld blocks fetched, %ld of them again in the same lookup\n", uses, fetched, twice);
 }
 
+// The graphics API (sw/pvr/gpu.hpp).
+void test_gpu() {
+    gpu::Device device;
+    auto texels = [](int k) {
+        std::vector<uint16_t> t;
+        for (int i = 0; i < 64 * 64; i++) t.push_back(uint16_t((i * 2654435761u + unsigned(k) * 40503u) >> 13));
+        return t;
+    };
+    const Texture one = device.create_texture(6, 6, true, texels(1)), two = device.create_texture(6, 6, true, texels(2));
+    const gpu::Camera camera{.eye = {0, 0, 0}};
+    auto image = [&](const IndexedFrame& frame) {
+        Lists lists;
+        const std::vector<Record> records = board_records(frame, &lists);
+        return render(records, device.resources(), nullptr, &lists);
+    };
+    Material plain;
+    plain.texture = true, plain.tex = one, plain.persp_color = true;
+
+    // A grid whose polygons name shared vertices is the picture of the same polygons with vertices of their own, and sends no more vertices.
+    // It reaches beyond the screen on all sides and behind the eye.
+    std::vector<gpu::Vertex> grid, own;
+    std::vector<uint16_t> named, counted;
+    for (int j = 0; j <= 8; j++)
+        for (int i = 0; i <= 8; i++)
+            grid.push_back({{(i - 4) * 1.7, -1.0 + 0.1 * ((i * j) % 3), -3.0 + 2.5 * j}, {40.0 * i, 30.0 * j, 128}, 255.0 * ((i + j) % 2), 40.0 * i, 40.0 * j, 30.0 * j, 20.0 * i});
+    for (int j = 0; j < 8; j++)
+        for (int i = 0; i < 8; i++)
+            for (int k : {0, 1, 10, 0, 10, 9}) named.push_back(uint16_t(j * 9 + i + k));
+    for (uint16_t n : named) counted.push_back(uint16_t(own.size())), own.push_back(grid[n]);
+    const gpu::Pipeline textured = device.create_pipeline({.material = plain});
+    gpu::CommandList shared, separate;
+    for (gpu::CommandList* list : {&shared, &separate}) list->set_camera(camera), list->set_pipeline(textured);
+    shared.draw_indexed(grid, named), separate.draw_indexed(own, counted);
+    const IndexedFrame a = device.submit({&shared});
+    CHECK(device.stats().draws == 1 && device.stats().vertices == 81 && device.stats().polygons == 128, "the draw is counted");
+    CHECK(device.stats().culled > 0 && a.triangles.size() > 60, "some of the grid is behind the eye, and most is seen");
+    CHECK(a.vertices.size() < 2 * a.triangles.size(), "%zu vertices for %zu triangles: not shared", a.vertices.size(), a.triangles.size());
+    const Frame right = image(a);
+    CHECK(a.pack() == device.submit({&separate}).pack(), "shared vertices are another frame than separate ones");
+    CHECK(a.pack() == device.submit({&shared}).pack(), "a list submitted again is another frame");
+
+    // The model matrix and the camera undo each other.
+    gpu::CommandList moved;
+    gpu::Camera there = camera;
+    there.eye = {8, -4, 16};
+    moved.set_camera(there), moved.set_model({.at = {8, -4, 16}}), moved.set_pipeline(textured), moved.draw_indexed(grid, named);
+    CHECK(image(device.submit({&moved})) == right, "moved with the camera, it is another picture");
+
+    // Two textures mixed by the vertex alpha: where only one is seen it is drawn alone, and the picture is that of both.
+    Material mixed = plain, over = plain;
+    over.tex = two, over.blend = BLEND_ALPHA, over.no_tex_alpha = true, over.pair = 1;
+    mixed.second = std::make_shared<const Material>(over), mixed.color_last = true, mixed.combine = COMBINE_MODULATE2;
+    over.wrap_u = WRAP_MIRROR;       // looked up in another way: then it has to stay
+    Material unlike = mixed;
+    unlike.second = std::make_shared<const Material>(over);
+    std::vector<gpu::Vertex> steps = grid;
+    for (size_t n = 0; n < steps.size(); n++) steps[n].alpha = n % 9 < 3 ? 0 : n % 9 < 6 ? 255 : 100;
+    gpu::CommandList mix_list, unlike_list;
+    for (auto [list, m] : {std::pair{&mix_list, &mixed}, {&unlike_list, &unlike}})
+        list->set_camera(camera), list->set_pipeline(device.create_pipeline({.material = *m})), list->draw_indexed(steps, named);
+    device.submit({&mix_list});
+    CHECK(device.stats().second_dropped > 20 && device.stats().second_dropped < 100, "%zu polygons drawn with one of two textures", device.stats().second_dropped);
+    // The same triangles once with both textures and once as the device drew them; which of the two is left (0, 1), and how many pixels differ.
+    auto differ = [&](gpu::CommandList& list, int side) {
+        device.submit({&list});
+        const std::vector<Source> drawn = device.triangles();
+        std::vector<Source> full = drawn;
+        std::vector<const Source*> few, both;
+        for (size_t n = 0; n < drawn.size(); n++) {
+            const FixedVertex* v = drawn[n].v;
+            if (v[0].a != 255 * side || v[1].a != 255 * side || v[2].a != 255 * side) continue;
+            CHECK(!drawn[n].material.second, "both textures where one is seen");
+            full[n].material = mixed;
+            few.push_back(&drawn[n]), both.push_back(&full[n]);
+            if (side) for (FixedVertex& c : full[n].v) c.uw2 = c.uw, c.vw2 = c.vw;      // (the device has put the second pair in the first's place)
+        }
+        CHECK(few.size() >= 2, "no triangles to compare");
+        const Frame x = image(build_indexed(few)), y = image(build_indexed(both));
+        long other = 0, seen = 0;
+        for (size_t n = 0; n < x.size(); n++) other += x[n] != y[n], seen += x[n] != device.resources().background;
+        return std::pair{other, seen};
+    };
+    // Where the first is left: no pixel. Where the second is, its coordinates have become those of the first pair, which have four bits more. That is likely why with
+    // noise for a texture some pixels differ: none do where a square looks straight at the eye and both pairs are exact.
+    CHECK(differ(mix_list, 0).first == 0, "the first texture alone is another picture");
+    const auto [other, seen] = differ(mix_list, 1);
+    CHECK(other < seen / 20, "%ld of %ld pixels differ where the second texture is drawn alone", other, seen);
+    std::vector<gpu::Vertex> facing;
+    for (int k = 0; k < 4; k++) facing.push_back({{k == 1 || k == 2 ? 1.0 : -1.0, k > 1 ? 1.0 : -1.0, 4}, {128, 128, 128}, 255, 0, 0, k == 1 || k == 2 ? 64.0 : 0.0, k > 1 ? 64.0 : 0.0});
+    gpu::CommandList straight;
+    straight.set_camera(camera), straight.set_pipeline(device.create_pipeline({.material = mixed}));
+    straight.draw_indexed(facing, std::vector<uint16_t>{0, 1, 2, 3}, 4);
+    CHECK(differ(straight, 1).first == 0, "the second texture alone is another picture, and seen straight on");
+    device.submit({&unlike_list});
+    CHECK(device.stats().second_dropped == 0, "a texture looked up in another way was dropped");
+
+    // Culling: counterclockwise is the front.
+    const std::vector<gpu::Vertex> square{{{-1, -1, 4}}, {{1, -1, 4}}, {{1, 1, 4}}, {{-1, 1, 4}}};
+    const std::vector<uint16_t> front{0, 1, 2, 3}, back{3, 2, 1, 0};
+    for (gpu::Cull cull : {gpu::Cull::none, gpu::Cull::back, gpu::Cull::front})
+        for (bool turned : {false, true}) {
+            gpu::CommandList list;
+            list.set_camera(camera), list.set_pipeline(device.create_pipeline({.material = plain, .cull = cull}));
+            list.draw_indexed(square, turned ? back : front, 4);
+            const bool seen = cull == gpu::Cull::none || (cull == gpu::Cull::back) != turned;
+            CHECK(device.submit({&list}).triangles.size() == (seen ? 2u : 0u), "culling %d of a square %s", int(cull), turned ? "from behind" : "from before");
+        }
+
+    // What is not a draw, or not a frame, is said.
+    auto throws = [&](auto what, auto call) {
+        try {
+            call();
+        } catch (const decltype(what)&) {
+            return true;
+        } catch (...) {
+        }
+        return false;
+    };
+    gpu::CommandList bare;
+    CHECK(throws(std::logic_error(""), [&] { bare.draw_indexed(square, front, 4); }), "a draw without a pipeline");
+    bare.set_pipeline(textured), bare.set_camera(camera);
+    CHECK(throws(std::out_of_range(""), [&] { bare.draw_indexed(std::span(square).first(3), front, 4); }), "an index beyond the vertices");
+    CHECK(throws(std::invalid_argument(""), [&] { bare.draw_indexed(square, front, 3); }), "indices that are not whole triangles");
+    for (int n = 0; n < 2048; n++) bare.draw_indexed(square, front, 4);
+    CHECK(throws(gpu::FrameTooLarge(""), [&] { device.submit({&bare}); }), "4,096 triangles are too many");
+    std::printf("graphics API: %zu triangles, %zu vertices from 81; the second of two textures alone: %ld of %ld pixels differ, the first alone: none\n", a.triangles.size(), a.vertices.size(), other, seen);
+}
+
 }  // namespace
 
 int run_tests(const std::string& golden) {
@@ -1434,6 +1563,7 @@ int run_tests(const std::string& golden) {
     test_texture_alpha();
     test_alpha_test();
     test_cache();
+    test_gpu();
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;
 }

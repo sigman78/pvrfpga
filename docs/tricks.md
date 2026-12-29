@@ -25,6 +25,7 @@ block RAM placement in general is in the sibling's `docs/timing-notes.md` and is
 | 19 | The plain case is the general one with a constant | colour in perspective: no stage and no clock a pixel, old images the same to the bit | 4 multipliers |
 | 20 | Take the input a stage earlier, and a register is free | the worst seed 81.36 to 86.01 MHz, no clock more | 2 registers more in all |
 | 11 | Make the simulation nastier than the chip | hidden dependences show at once | none |
+| 21 | A register stage on the request, and the bus answers a clock later | with a second master on the bus: 5 of 8 placements to 7 of 7, no RTL of the targets changed | two clocks an access, where the link takes 20 and more for one |
 | 12 | The model says how much work, not only which picture | faults that change no pixel are caught | a counter each |
 
 ## Less work
@@ -35,7 +36,8 @@ than level 0, at the last level, exactly on one. Leaving it out changes no pixel
 *Applies* where a unit that is the bottleneck is asked for something a multiplication by 0 then removes. The weight has to be known *before* the unit is asked,
 which is mostly a matter of moving a small sum forward.
 The PC can do the same for whole polygons: where two textures are mixed by the vertex alpha and it is 0, or 255, at every corner, only one is seen, and it alone is
-drawn (`lagoon`'s ground; same pixels in 15 frames compared). Both textures must be filtered alike, or the one that is left looks different: that was wrong at first.
+drawn (`lagoon`'s ground; same pixels in 15 frames compared; the graphics API does it for every program). Not quite free where the second one is left: its coordinates
+move to the first pair, which has four bits more, and 3% of the pixels of pure noise changed. Both textures must be filtered alike, or the one that is left looks different: that was wrong at first.
 *Next:* the sibling's `rast_engine` makes the second visit whenever trilinear is on (`levels2`); the same holds there for the second texture's levels. Ideas here: a bilinear
 pixel exactly on a texel needs one word, not four (fewer misses, no clock); fog of weight 0.
 

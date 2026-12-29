@@ -5,7 +5,10 @@ module top_ulx3s #(
     parameter int unsigned SYS_DIV          = 5,          // system clock = 500 MHz / SYS_DIV, see pll_sys.sv
     parameter int unsigned UART_BAUD        = 3_000_000,  // 33 clocks per bit: 3.03 Mbaud really
     parameter int unsigned SDRAM_PHASE_DEG  = 234,        // delay of the SDRAM clock pin, see sdram_pads.sv
-    parameter int unsigned SDRAM_READ_DELAY = 6           // see sdram_pads.sv
+    parameter int unsigned SDRAM_READ_DELAY = 6,          // see sdram_pads.sv
+    parameter bit          FT_LINK          = 1'b1,       // the FT232H link on J1; 0: its pins do nothing
+    parameter int unsigned FT_DELAY         = 32,         // see ft245_pads.sv
+    parameter int unsigned FT_READ_CLOCKS   = 4           // see rtl/host/ft245_bus.sv
 ) (
     input  logic       clk_25mhz,
     input  logic [6:0] btn,        // btn[0] = PWR (active low), btn[6:1] active high
@@ -13,6 +16,15 @@ module top_ulx3s #(
     output logic [3:0] gpdi_dp,    // video: blue, green, red, clock
     input  logic       ftdi_txd,   // USB serial, named from the FTDI side: PC -> FPGA
     output logic       ftdi_rxd,   // FPGA -> PC
+    // The FT232H breakout on J1, boards/ulx3s/ft245.lpf (docs/ft232h-link.md).
+    input  logic        ft_clk,    // 60 MHz from the FT232H, while a PC program has its mode on
+    inout  wire  [7:0]  ft_data,
+    input  logic        ft_rxf_n,  // pulled up in the FPGA: without the breakout nothing is ever read
+    input  logic        ft_txe_n,
+    output logic        ft_rd_n,
+    output logic        ft_wr_n,
+    output logic        ft_oe_n,
+    output logic        ft_siwu_n,
     output logic        sdram_clk,
     output logic        sdram_cke,
     output logic        sdram_csn,
@@ -73,7 +85,16 @@ module top_ulx3s #(
 
     gpdi_out u_gpdi (.clk_shift(clk_shift), .ddr(ddr), .gpdi_dp(gpdi_dp));
 
-    // ---- the system: host port, registers, SDRAM controller, video image -------
+    // ---- the FT232H link's pins ----------------------------------------------------
+    logic [7:0] ft_data_in, ft_data_out;
+    logic       ft_data_oe, ft_rxf_n_in, ft_txe_n_in;
+    ft245_pads #(.DELAY(FT_DELAY)) u_ft_pads (
+        .ft_data, .ft_rxf_n, .ft_txe_n,
+        .data_in(ft_data_in), .data_out(ft_data_out), .data_oe(ft_data_oe), .rxf_n(ft_rxf_n_in), .txe_n(ft_txe_n_in)
+    );
+    assign ft_siwu_n = 1'b1;   // "send immediately" is not used
+
+    // ---- the system: host ports, registers, SDRAM controller, video image -------
     // On clk_sys and clk_pix. What it gets from the outside (buttons, serial
     // input) it synchronises itself.
     logic [7:0]  led_value;
@@ -86,6 +107,8 @@ module top_ulx3s #(
     pvr_core #(
         .CLK_HZ           (500_000_000 / SYS_DIV),
         .UART_BAUD        (UART_BAUD),
+        .FT_LINK          (FT_LINK),
+        .FT_READ_CLOCKS   (FT_READ_CLOCKS),
         .SDRAM_CAS_LATENCY(2),
         .SDRAM_READ_DELAY (SDRAM_READ_DELAY)
     ) u_core (
@@ -95,6 +118,15 @@ module top_ulx3s #(
         .rst_pix     (rst_pix),
         .uart_rxd    (ftdi_txd),
         .uart_txd    (ftdi_rxd),
+        .ft_clk      (ft_clk),
+        .ft_data_in  (ft_data_in),
+        .ft_data_out (ft_data_out),
+        .ft_data_oe  (ft_data_oe),
+        .ft_rxf_n    (ft_rxf_n_in),
+        .ft_txe_n    (ft_txe_n_in),
+        .ft_rd_n     (ft_rd_n),
+        .ft_wr_n     (ft_wr_n),
+        .ft_oe_n     (ft_oe_n),
         .buttons     (btn),
         .led_value   (led_value),
         .led_override(led_override),

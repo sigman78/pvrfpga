@@ -290,7 +290,7 @@ Registers at `0x0400` (32 bits):
 | --- | --- | --- |
 | CTL-1 | Start a frame; poll for completion | `OK` |
 | CTL-2 | Registers must not be written while busy (writes are ignored) | `OK` |
-| CTL-3 | The frame description may be overwritten once the load is over | `OK` by design, not exercised by the host tool: `?` |
+| CTL-3 | The frame description may be overwritten once the load is over | `OK` by design, not exercised by the host tool, which writes the next frame to another place: `?` |
 | CTL-4 | Double buffering: the host selects the displayed buffer; the change takes effect at the display's next frame (no tearing) | `OK` |
 | CTL-5 | Swap by the device on frame completion; wait for vertical blank. Without it the host's round trips cost about 3 ms a frame with two framebuffers; a third hides them (`hostlink.py play`) | `?` |
 | CTL-6 | Frame rate: 112 Hz at 2,053 textured triangles, 140 Hz at 4,050 small ones, 126 Hz at 318 screen-sized ones (board) | `OK` |
@@ -303,14 +303,14 @@ Registers at `0x0400` (32 bits):
 
 | ID | Item | Specification | Status |
 | --- | --- | --- | --- |
-| HST-1 | Transport | USB serial, 3 Mbaud; register read and write commands | `OK` |
+| HST-1 | Transport | USB serial, 3 Mbaud, and an FT232H in synchronous FIFO mode, side by side; register read and write commands | `OK` |
 | HST-2 | Memory access | a window of two registers onto the SDRAM | `OK` |
 | HST-3 | Throughput | 5,000 bytes in 1/60 s: a frame of about 100 triangles | `OK` |
-| HST-4 | Throughput for `MAX_TRIANGLES` at 60 Hz | 77,000 bytes a frame is needed | `?` (ESP32 over SPI, or a soft processor; `plan.md`, Open) |
+| HST-4 | Throughput for `MAX_TRIANGLES` at 60 Hz | 77,000 bytes a frame is needed. The FT232H carries about 215,000 when nothing is drawn, 53,000 to 70,000 beside a frame of `lagoon` (simulation) | enough for `lagoon`'s 1,015 triangles; for 4,095 `?`: the PC is the last at the memory |
 | HST-5 | Preloaded frames | each started by three register writes | `OK` |
 | HST-6 | Transform, lighting, clipping, binning on the device | none | `NO?` |
 | HST-7 | 2D operations (fill, copy, outline) | none; OUT-13 covers fill | `NO` |
-| HST-8 | Host library | `sw/host/hostlink.py`; frames are built by the reference model | `OK`, a standalone API `?` |
+| HST-8 | Host library | `sw/host/hostlink.py` for registers, memory and files of frames; `sw/pvr/gpu.hpp`, a graphics API: textures once, then pipelines and indexed batches each frame (`graphics-api.md`) | `OK` |
 
 ## 13. Errors and undefined behaviour
 
@@ -350,7 +350,7 @@ It would sit in a reserved word; it needs a cap for triangles thinner than a pix
 **C. Format and robustness.** FRM-3, MAT-3, ERR-3, ERR-4, ERR-8, RAS-10, FMT-6, FMT-14,
 CTL-3. No new function: defined behaviour for bad input, stated limits.
 
-**D. System.** HST-4 (the link), HST-8 (an API), CTL-5 (swap), TEX-21 (cache
+**D. System.** HST-4 (4,095 triangles), CTL-5 (swap), TEX-21 (cache
 invalidation), OUT-14 (partial update), LIM-20 (100 MHz), TEX-3 (palettes), RAS-3 (lines
 and points).
 

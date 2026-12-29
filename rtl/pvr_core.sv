@@ -17,6 +17,9 @@
 //   0x04..  rtl/tile/tile_render.sv  the tile renderer
 // Any other address reads as zero and ignores writes.
 //
+// The PC has two ways to these registers, with the same commands: the serial line, always, and the
+// FT232H link where the design has it (FT_LINK; the ft_* ports, docs/ft232h-link.md).
+//
 // The framebuffer is the size of the image, 640x480 words, with 1024 words
 // from one line's start to the next (FB_STRIDE). The SDRAM keeps a row of 512
 // words open, and words within the open row move one per clock. With a stride
@@ -26,6 +29,9 @@ module pvr_core #(
     parameter int unsigned CLK_HZ            = 100_000_000,
     parameter int unsigned UART_BAUD         = 1_000_000,
     parameter int unsigned HOST_FIFO_DEPTH   = 4096,
+    parameter bit          FT_LINK           = 1'b1,   // 0: without the FT232H link, its outputs idle
+    parameter int unsigned FT_FIFO_DEPTH     = 2048,   // each way
+    parameter int unsigned FT_READ_CLOCKS    = 4,      // see rtl/host/ft245_bus.sv
     parameter int unsigned SDRAM_CAS_LATENCY = 2,
     parameter int unsigned SDRAM_READ_DELAY  = SDRAM_CAS_LATENCY,
     // Video mode, as in rtl/video/video_timing.sv: 640x480 @ 60 Hz. The
@@ -47,6 +53,17 @@ module pvr_core #(
 
     input  logic        uart_rxd,      // asynchronous
     output logic        uart_txd,
+
+    // The FT232H's bus, see boards/ulx3s/ft245_pads.sv. ft_clk is a clock of its own and may stand still.
+    input  logic        ft_clk,
+    input  logic [7:0]  ft_data_in,
+    output logic [7:0]  ft_data_out,
+    output logic        ft_data_oe,
+    input  logic        ft_rxf_n,
+    input  logic        ft_txe_n,
+    output logic        ft_rd_n,
+    output logic        ft_wr_n,
+    output logic        ft_oe_n,
 
     input  logic [6:0]  buttons,       // asynchronous
     output logic [7:0]  led_value,
@@ -90,13 +107,18 @@ module pvr_core #(
     always_ff @(posedge clk) vsync_q <= vsync_s;
     wire frame_tick = vsync_s && !vsync_q;
 
-    // ---- host port and register bus ------------------------------------------
+    // ---- host ports and register bus -----------------------------------------
+    // Two ports, port 0 the serial line and port 1 the FT232H link, and what rtl/host/host_arbiter.sv
+    // makes of them: one that asks (bus_*).
+    logic [1:0]       port_valid, port_write, port_ready;
+    logic [1:0][15:0] port_addr;
+    logic [1:0][31:0] port_wdata;
     logic        bus_valid, bus_write, bus_ready;
     logic [15:0] bus_addr;
     logic [31:0] bus_wdata, bus_rdata;
     logic        rx_overflow;
 
-    // The host port's own reset, two clocks after the others' (behind the memory controller's, below, for the same reason: it
+    // The host ports' own reset, two clocks after the others' (behind the memory controller's, below, for the same reason: it
     // stands in a corner, a long way from the reset's register). At the reset's end nothing is asked yet; at its beginning the bridge may
     // hold an access a little longer, whose target is in reset.
     /* verilator lint_off PROCASSINIT */
@@ -109,43 +131,85 @@ module pvr_core #(
         .rst        (rst_host),
         .rxd        (uart_rxd),
         .txd        (uart_txd),
-        .bus_valid  (bus_valid),
-        .bus_write  (bus_write),
-        .bus_addr   (bus_addr),
-        .bus_wdata  (bus_wdata),
-        .bus_ready  (bus_ready),
+        .bus_valid  (port_valid[0]),
+        .bus_write  (port_write[0]),
+        .bus_addr   (port_addr[0]),
+        .bus_wdata  (port_wdata[0]),
+        .bus_ready  (port_ready[0]),
         .bus_rdata  (bus_rdata),
         .rx_overflow(rx_overflow)
     );
 
-    // The bridge holds an access until it is answered. Between it and the
-    // targets sits a register stage, for the sake of the 10 ns clock: a
-    // target sees the access (tgt_valid) until it takes it; the clock after
-    // that, the bridge gets its answer from flip-flops (bus_done, one read
-    // value per target, and which target it was) instead of through the
-    // address decoder and every register's read multiplexer in one go.
-    wire         sel_sys  = (bus_addr[15:8] == 8'h00);
-    wire         sel_mem  = (bus_addr[15:8] == 8'h01);
-    wire         sel_bist = (bus_addr[15:8] == 8'h02);
-    wire         sel_fb   = (bus_addr[15:8] == 8'h03);
-    wire         sel_pvr  = (bus_addr[15:8] == 8'h04);
+    logic ft_rx_byte, ft_tx_byte;
+    if (FT_LINK) begin : g_ft
+        host_ft245 #(.CLK_HZ(CLK_HZ), .FIFO_DEPTH(FT_FIFO_DEPTH), .READ_CLOCKS(FT_READ_CLOCKS)) u_host_ft (
+            .clk, .rst(rst_host),
+            .ft_clk, .ft_data_in, .ft_data_out, .ft_data_oe,
+            .ft_rxf_n, .ft_txe_n, .ft_rd_n, .ft_wr_n, .ft_oe_n,
+            .bus_valid(port_valid[1]),
+            .bus_write(port_write[1]),
+            .bus_addr (port_addr[1]),
+            .bus_wdata(port_wdata[1]),
+            .bus_ready(port_ready[1]),
+            .bus_rdata(bus_rdata),
+            .rx_byte  (ft_rx_byte),
+            .tx_byte  (ft_tx_byte)
+        );
+    end else begin : g_no_ft
+        assign {port_valid[1], port_write[1], port_addr[1], port_wdata[1]} = '0;
+        assign {ft_data_out, ft_data_oe, ft_rx_byte, ft_tx_byte} = '0;
+        assign {ft_rd_n, ft_wr_n, ft_oe_n} = 3'b111;
+        wire _unused_ft = &{1'b0, ft_clk, ft_data_in, ft_rxf_n, ft_txe_n, port_ready[1]};
+    end
+
+    host_arbiter u_host_arbiter (
+        .clk, .rst(rst_host),
+        .valid(port_valid), .write(port_write), .addr(port_addr), .wdata(port_wdata), .ready(port_ready),
+        .bus_valid, .bus_write, .bus_addr, .bus_wdata, .bus_ready
+    );
+
+    // A bridge holds an access until it is answered. Between the bridges and the
+    // targets sit two register stages, for the sake of the clock:
+    //  - The way there: the access, and which target it is for, come out of flip-flops (tgt_*, sel_*). A target
+    //    sees it (tgt_valid) until it takes it, and never twice. Without this stage the way from the arbiter's
+    //    choice of port through the choice of target to the memory arbiter was among the slowest in most placements.
+    //  - The way back: the clock after that, the bridge gets its answer from flip-flops (bus_done, one read
+    //    value per target, and which target it was) instead of through every register's read multiplexer.
+    // So an access takes three clocks where nothing makes it wait. The serial line leaves far more between two;
+    // the FT232H link brings a word of a block in about 11, two bytes at 15 MB/s.
+    logic        tgt_valid, tgt_write;
+    logic [15:0] tgt_addr;
+    logic [31:0] tgt_wdata;
+    logic        sel_sys, sel_mem, sel_bist, sel_fb, sel_pvr, sel_none;
     logic        sys_ready, mem_ready, bist_ready, fb_ready, pvr_ready;
     logic [31:0] sys_rdata, mem_rdata, bist_rdata, fb_rdata, pvr_rdata;
+    logic        bus_done, tgt_taken;
 
-    logic        bus_done;
-    wire         tgt_valid = bus_valid && !bus_done;
-    wire         tgt_ready = sel_sys  ? sys_ready
-                           : sel_mem  ? mem_ready
-                           : sel_bist ? bist_ready
-                           : sel_fb   ? fb_ready
-                           : sel_pvr  ? pvr_ready
-                           :            1'b1;
+    always_ff @(posedge clk) begin
+        tgt_valid <= !rst_host && bus_valid && !bus_done && !tgt_taken;
+        tgt_write <= bus_write;
+        tgt_addr  <= bus_addr;
+        tgt_wdata <= bus_wdata;
+        sel_sys   <= (bus_addr[15:8] == 8'h00);
+        sel_mem   <= (bus_addr[15:8] == 8'h01);
+        sel_bist  <= (bus_addr[15:8] == 8'h02);
+        sel_fb    <= (bus_addr[15:8] == 8'h03);
+        sel_pvr   <= (bus_addr[15:8] == 8'h04);
+        sel_none  <= (bus_addr[15:8] > 8'h04);
+    end
+
+    assign tgt_taken = tgt_valid && ((sel_sys  && sys_ready)
+                                  || (sel_mem  && mem_ready)
+                                  || (sel_bist && bist_ready)
+                                  || (sel_fb   && fb_ready)
+                                  || (sel_pvr  && pvr_ready)
+                                  || sel_none);
 
     logic [4:0]  sel_q;
     logic [31:0] sys_rdata_q, mem_rdata_q, bist_rdata_q, fb_rdata_q, pvr_rdata_q;
 
     always_ff @(posedge clk) begin
-        bus_done     <= !rst_host && tgt_valid && tgt_ready;
+        bus_done     <= !rst_host && tgt_taken;
         sel_q        <= {sel_pvr, sel_fb, sel_bist, sel_mem, sel_sys};
         sys_rdata_q  <= sys_rdata;
         mem_rdata_q  <= mem_rdata;
@@ -161,18 +225,20 @@ module pvr_core #(
                      | ({32{sel_q[3]}} & fb_rdata_q)
                      | ({32{sel_q[4]}} & pvr_rdata_q);
 
-    sys_regs u_sys_regs (
+    sys_regs #(.FT_LINK(FT_LINK)) u_sys_regs (
         .clk         (clk),
         .rst         (rst),
         .bus_valid   (tgt_valid && sel_sys),
-        .bus_write   (bus_write),
-        .bus_addr    (bus_addr),
-        .bus_wdata   (bus_wdata),
+        .bus_write   (tgt_write),
+        .bus_addr    (tgt_addr),
+        .bus_wdata   (tgt_wdata),
         .bus_ready   (sys_ready),
         .bus_rdata   (sys_rdata),
         .buttons     (buttons_s),
         .frame_tick  (frame_tick),
         .rx_overflow (rx_overflow),
+        .ft_rx_byte  (ft_rx_byte),
+        .ft_tx_byte  (ft_tx_byte),
         .led_value   (led_value),
         .led_override(led_override)
     );
@@ -305,9 +371,9 @@ module pvr_core #(
         .clk      (clk),
         .rst      (rst),
         .bus_valid(tgt_valid && sel_mem),
-        .bus_write(bus_write),
-        .bus_addr (bus_addr[7:0]),
-        .bus_wdata(bus_wdata),
+        .bus_write(tgt_write),
+        .bus_addr (tgt_addr[7:0]),
+        .bus_wdata(tgt_wdata),
         .bus_ready(mem_ready),
         .bus_rdata(mem_rdata),
         .req_valid(mem_req_valid),
@@ -324,9 +390,9 @@ module pvr_core #(
         .clk      (clk),
         .rst      (rst),
         .bus_valid(tgt_valid && sel_bist),
-        .bus_write(bus_write),
-        .bus_addr (bus_addr[7:0]),
-        .bus_wdata(bus_wdata),
+        .bus_write(tgt_write),
+        .bus_addr (tgt_addr[7:0]),
+        .bus_wdata(tgt_wdata),
         .bus_ready(bist_ready),
         .bus_rdata(bist_rdata),
         .busy     (bist_busy),
@@ -381,9 +447,9 @@ module pvr_core #(
         .clk          (clk),
         .rst          (rst),
         .bus_valid    (tgt_valid && sel_pvr),
-        .bus_write    (bus_write),
-        .bus_addr     (bus_addr[7:0]),
-        .bus_wdata    (bus_wdata),
+        .bus_write    (tgt_write),
+        .bus_addr     (tgt_addr[7:0]),
+        .bus_wdata    (tgt_wdata),
         .bus_ready    (pvr_ready),
         .bus_rdata    (pvr_rdata),
         .busy         (),
@@ -414,9 +480,9 @@ module pvr_core #(
         .clk      (clk),
         .rst      (rst),
         .bus_valid(tgt_valid && sel_fb),
-        .bus_write(bus_write),
-        .bus_addr (bus_addr[7:0]),
-        .bus_wdata(bus_wdata),
+        .bus_write(tgt_write),
+        .bus_addr (tgt_addr[7:0]),
+        .bus_wdata(tgt_wdata),
         .bus_ready(fb_ready),
         .bus_rdata(fb_rdata),
         .show     (fb_show),

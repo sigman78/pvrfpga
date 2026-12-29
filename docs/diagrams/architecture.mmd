@@ -4,6 +4,7 @@ title: pvrfpga - blocks grouped by clock, a frame's way through the tile rendere
 flowchart TB
     pc["PC<br/>sw/host/hostlink.py"]
     ftdi["FT231X<br/>USB serial<br/>3 Mbaud"]
+    ft232h["FT232H breakout<br/>synchronous FIFO<br/>14.8 MB/s"]
     osc["25 MHz<br/>oscillator"]
     btn["Buttons"]
     leds["8 LEDs"]
@@ -15,6 +16,8 @@ flowchart TB
 
         subgraph sys["clk_sys 83.3 MHz - rtl/pvr_core.sv"]
             host["host_uart<br/>serial bytes<br/>to register bus"]
+            hostft["host_ft245<br/>the same commands<br/>over the FT232H"]
+            harb["host_arbiter<br/>one bus, two links"]
             sysregs["sys_regs<br/>ID, LEDs, buttons,<br/>frame counter"]
             memregs["mem_regs<br/>word access<br/>for the PC"]
             bist["mem_bist<br/>self-test"]
@@ -55,12 +58,16 @@ flowchart TB
     end
 
     pc <-->|USB| ftdi
+    pc <-->|USB| ft232h
     ftdi <-->|rxd / txd| host
-    host -->|register bus| sysregs
-    host -->|register bus| memregs
-    host -->|register bus| bist
-    host -->|register bus| fbregs
-    host -->|register bus| rregs
+    ft232h <-->|8 data, 60 MHz clock| hostft
+    host --> harb
+    hostft --> harb
+    harb -->|register bus| sysregs
+    harb -->|register bus| memregs
+    harb -->|register bus| bist
+    harb -->|register bus| fbregs
+    harb -->|register bus| rregs
 
     rregs --> binner
     binner -->|"a tile's list,<br/>vertices"| setup
@@ -106,10 +113,10 @@ flowchart TB
     classDef board fill:#f1f5f9,stroke:#475569,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
     classDef both fill:#e0f2f1,stroke:#0f766e,color:#0f172a
-    class host,sysregs,memregs,bist,fbregs,fetch,arb,ctrl,sync sysd
+    class host,hostft,harb,sysregs,memregs,bist,fbregs,fetch,arb,ctrl,sync sysd
     class rregs,binner,setup,hsr,attr,shade,pipe,cache,flush rend
     class timing,pattern,display,enc pixd
     class ser,gpdi shiftd
     class pll,pads board
     class linebuf both
-    class pc,ftdi,osc,btn,leds,sdram,monitor ext
+    class pc,ftdi,ft232h,osc,btn,leds,sdram,monitor ext

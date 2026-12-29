@@ -197,6 +197,8 @@ struct BuildOptions {
 // The frame for the records `pb`, which submit() made while `log` was named.
 // Triangle n is record n.
 IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, const BuildOptions& options = {});
+// The same from the triangles themselves, for who has them (sw/pvr/gpu.cpp).
+IndexedFrame build_indexed(const std::vector<const Source*>& triangles, const BuildOptions& options = {});
 
 // How many of `pb`'s first triangles a frame can hold: the scenes that give every triangle vertices of its own
 // have more vertices than the format.

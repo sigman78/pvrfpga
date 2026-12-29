@@ -30,18 +30,35 @@ std::array<uint32_t, GEOM_RECORD_FIELDS + SHADE_RECORD_FIELDS> words_of(const Re
 }  // namespace
 
 void log_sources(SourceLog* log) { source_log = log; }
+void log_source(const Record& r, const Source& source) {
+    if (source_log) source_log->by_record[words_of(r)] = source;
+}
 
 const Source* SourceLog::find(const Record& r) const {
     auto at = by_record.find(words_of(r));
     return at == by_record.end() ? nullptr : &at->second;
 }
 
+// Twice the area, in 1/256 pixel^2.
+static int64_t area2(const FixedVertex& p, const FixedVertex& q, const FixedVertex& r) {
+    return int64_t(q.x - p.x) * (r.y - p.y) - int64_t(r.x - p.x) * (q.y - p.y);
+}
+// The columns and the rows of the pixels whose centres can be inside: the first and the last of each.
+static std::array<int, 4> centres(const FixedVertex& c0, const FixedVertex& c1, const FixedVertex& c2, const Material& material) {
+    int xlo = std::min({c0.x, c1.x, c2.x}), xhi = std::max({c0.x, c1.x, c2.x});
+    int ylo = std::min({c0.y, c1.y, c2.y}), yhi = std::max({c0.y, c1.y, c2.y});
+    int xmin = std::max(ceil16(xlo - 8), 0), xmax = std::min(floor16(xhi - 8), material.clip_w - 1);
+    int ymin = std::max(ceil16(ylo - 8), 0), ymax = std::min(floor16(yhi - 8), material.clip_h - 1);
+    return {xmin, xmax, ymin, ymax};
+}
+bool has_pixels(const FixedVertex& c0, const FixedVertex& c1, const FixedVertex& c2, const Material& material) {
+    const auto [xmin, xmax, ymin, ymax] = centres(c0, c1, c2, material);
+    return area2(c0, c1, c2) != 0 && xmin <= xmax && ymin <= ymax;
+}
+
 std::optional<Record> setup(FixedVertex c0, FixedVertex c1, FixedVertex c2, bool translucent, const Material& material) {
-    // Twice the area, in 1/256 pixel^2. Positive is the winding the edge
+    // Positive is the winding the edge
     // functions below are written for; the other one gets two vertices swapped.
-    auto area2 = [](FixedVertex p, FixedVertex q, FixedVertex r) {
-        return int64_t(q.x - p.x) * (r.y - p.y) - int64_t(r.x - p.x) * (q.y - p.y);
-    };
     int64_t area = area2(c0, c1, c2);
     if (area == 0) return std::nullopt;
     if (area < 0) {
@@ -51,10 +68,7 @@ std::optional<Record> setup(FixedVertex c0, FixedVertex c1, FixedVertex c2, bool
 
     // A pixel's centre is at 16 * p + 8. The centres that can be inside lie
     // between the smallest and the largest vertex coordinate.
-    int xlo = std::min({c0.x, c1.x, c2.x}), xhi = std::max({c0.x, c1.x, c2.x});
-    int ylo = std::min({c0.y, c1.y, c2.y}), yhi = std::max({c0.y, c1.y, c2.y});
-    int xmin = std::max(ceil16(xlo - 8), 0), xmax = std::min(floor16(xhi - 8), material.clip_w - 1);
-    int ymin = std::max(ceil16(ylo - 8), 0), ymax = std::min(floor16(yhi - 8), material.clip_h - 1);
+    const auto [xmin, xmax, ymin, ymax] = centres(c0, c1, c2, material);
     if (xmin > xmax || ymin > ymax) return std::nullopt;
 
     Record r;
@@ -174,6 +188,12 @@ int submit(std::vector<Record>& out, Vertex p0, Vertex p1, Vertex p2, uint16_t c
 }
 
 Texture add_texture(World& world, int nu, int nv, bool levels, uint16_t (*colour)(int u, int v), int format) {
+    std::vector<uint16_t> texels;
+    for (int v = 0; v < 1 << nv; v++)
+        for (int u = 0; u < 1 << nu; u++) texels.push_back(colour(u, v));
+    return add_texture(world, nu, nv, levels, texels, format);
+}
+Texture add_texture(World& world, int nu, int nv, bool levels, std::span<const uint16_t> texels, int format) {
     Texture tex{uint32_t((world.mem.size() + 63) / 64 * 64), nu, nv, levels};
     tex.format = format;
     world.mem.resize(tex.base + texture_words(nu, nv, levels));
@@ -189,7 +209,7 @@ Texture add_texture(World& world, int nu, int nv, bool levels, uint16_t (*colour
     std::vector<F> level(size_t(w * h));
     for (int v = 0; v < h; v++)
         for (int u = 0; u < w; u++) {
-            uint16_t c = colour(u, v);
+            uint16_t c = texels[size_t(v * w + u)];
             level[size_t(v * w + u)] = {part(c, 0), part(c, 1), part(c, 2), part(c, 3)};
         }
     for (int n = 0;; n++) {
@@ -221,7 +241,14 @@ Texture add_texture(World& world, int nu, int nv, bool levels, uint16_t (*colour
     return tex;
 }
 
-int submit(std::vector<Record>& out, Vertex p0, Vertex p1, Vertex p2, bool translucent, const Material& material) {
+static FixedVertex snap(const Vertex& p) {
+    return FixedVertex{std::clamp(int(std::lround(p.x * SUB)), 0, COORD_MAX),
+                       std::clamp(int(std::lround(p.y * SUB)), 0, COORD_MAX),
+                       std::clamp(int(std::lround(1 + p.z * 65533.0)), 1, 65534),
+                       std::clamp(int(std::lround(p.r)), 0, 255), std::clamp(int(std::lround(p.g)), 0, 255),
+                       std::clamp(int(std::lround(p.b)), 0, 255), p.u, p.v, p.w, p.u2, p.v2, std::clamp(int(std::lround(p.a)), 0, 255)};
+}
+std::vector<FixedVertex> to_screen(Vertex p0, Vertex p1, Vertex p2, const Material& material) {
     // Clipped against the four sides of the screen, one after the other
     // (Sutherland-Hodgman). Depth and colour are linear on the screen, so
     // they are interpolated along; of the texture it is u / w, v / w and 1 / w that
@@ -260,23 +287,22 @@ int submit(std::vector<Record>& out, Vertex p0, Vertex p1, Vertex p2, bool trans
     clip([cw](Vertex p) { return p.x <= cw; }, at_x(cw));
     clip([](Vertex p) { return p.y >= 0; }, at_y(0));
     clip([ch](Vertex p) { return p.y <= ch; }, at_y(ch));
-    if (poly.size() < 3) return 0;
+    if (poly.size() < 3) return {};
     if (material.persp_color)
         for (Vertex& p : poly) colours_times(p, 1 / p.w);
 
-    auto snap = [](Vertex p) {
-        return FixedVertex{std::clamp(int(std::lround(p.x * SUB)), 0, COORD_MAX),
-                      std::clamp(int(std::lround(p.y * SUB)), 0, COORD_MAX),
-                      std::clamp(int(std::lround(1 + p.z * 65533.0)), 1, 65534),
-                      std::clamp(int(std::lround(p.r)), 0, 255), std::clamp(int(std::lround(p.g)), 0, 255),
-                      std::clamp(int(std::lround(p.b)), 0, 255), p.u, p.v, p.w, p.u2, p.v2, std::clamp(int(std::lround(p.a)), 0, 255)};
-    };
+    std::vector<FixedVertex> fixed;
+    for (const Vertex& p : poly) fixed.push_back(snap(p));
+    return fixed;
+}
+
+int submit(std::vector<Record>& out, Vertex p0, Vertex p1, Vertex p2, bool translucent, const Material& material) {
+    const std::vector<FixedVertex> poly = to_screen(p0, p1, p2, material);
     int made = 0;
     for (size_t i = 1; i + 1 < poly.size(); i++) {
         if (out.size() >= size_t(MAX_TRIANGLES)) break;
-        if (auto r = setup(snap(poly[0]), snap(poly[i]), snap(poly[i + 1]), translucent, material)) {
-            if (source_log)
-                source_log->by_record[words_of(*r)] = Source{{snap(poly[0]), snap(poly[i]), snap(poly[i + 1])}, material, translucent};
+        if (auto r = setup(poly[0], poly[i], poly[i + 1], translucent, material)) {
+            log_source(*r, Source{{poly[0], poly[i], poly[i + 1]}, material, translucent});
             out.push_back(*r);
             made++;
         }

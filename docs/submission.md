@@ -13,11 +13,14 @@ the register tables at the top of the RTL files named below.
 The renderer is retained-mode: it never sees a triangle arrive. It reads a whole frame's
 triangles from memory when it is told to draw. Submission is therefore two separate things,
 *putting data into the SDRAM* and *starting a frame*, and both go through one narrow door, a
-register bus that the PC drives over the serial line.
+register bus that the PC drives over the serial line or the FT232H.
+
+A program that draws does not have to know the rest of this page: `graphics-api.md`.
 
 | Layer | What it is | Where |
 | --- | --- | --- |
-| Transport | USB serial, 3 Mbaud, 8N1 | `rtl/uart/`, `rtl/host/host_uart.sv` |
+| Transport | USB serial, 3 Mbaud, 8N1; or the FT232H, some 45 times as fast (`ft232h-link.md`). Both work at the same time | `rtl/uart/`, `rtl/host/host_uart.sv`; `rtl/host/host_ft245.sv` |
+| Whose turn it is | between two accesses the bus may go to the other link, never within one | `rtl/host/host_arbiter.sv` |
 | Command stream | four byte commands that read and write registers | `rtl/host/host_bridge.sv` |
 | Register bus | 16-bit address, 32-bit data; the high address byte selects a target | `rtl/pvr_core.sv` |
 | Memory window | two registers through which the PC reads and writes SDRAM words | `rtl/mem/mem_regs.sv` |
@@ -146,7 +149,10 @@ level is one more such pass, two triangles textured with the level before. After
 
 ### Bandwidth
 
-The serial line is what limits submission. At 3 Mbaud a 60th of a second carries 5,000
+Over the FT232H (12.9 MB/s into the SDRAM, measured in vgafpga) a 60th of a second carries about 215,000 bytes, as long as nothing is drawn. Beside a drawing it is much less, as the
+PC is the last at the memory: 53,000 to 70,000 bytes beside a frame of `lagoon` (simulation). That is enough for every one of its frames to be a new one (`hostlink.py live`, `graphics-api.md`).
+
+Over the serial line it is the link that limits submission. At 3 Mbaud a 60th of a second carries 5,000
 bytes. The demo's frame of 24 triangles is 1,350 words (662 of them the fixed part and the
 lists): 2,700 bytes, where the old format's two records a triangle were 4,600. A frame of
 4,050 triangles that share their vertices is 77,000 bytes; in records it was 777,600. So
@@ -186,7 +192,7 @@ A frame as bytes, with its words already in memory at `0x200000`:
 
 Two rules keep the two ends in step:
 
-- **No flow control.** The board cannot tell the PC to wait; what it has not taken yet sits
+- **No flow control on the serial line.** (Over the FT232H there is: a write waits until there is room.) The board cannot tell the PC to wait; what it has not taken yet sits
   in a FIFO of 4,096 bytes, and a byte that finds it full is lost (`STATUS` bit 0 says so).
   A reply proves that everything sent before it has been taken. So the sender never has more
   than about 4,000 bytes out without a reply, and asks for one (a read of `ID`) when it
@@ -208,7 +214,7 @@ clipping and the sorting into tiles.
 ```python
 from hostlink import *
 
-with HostLink() as link:                 # /dev/ttyUSB0 at 3 Mbaud; syncs with the bridge
+with HostLink() as link:                 # /dev/ttyUSB0 at 3 Mbaud; syncs with the bridge. HostLink(link="ft245"): the FT232H
     assert link.read(ID) == ID_VALUE
 ```
 
@@ -270,12 +276,13 @@ build/ref/pvr_ref frames stroll 0 2292 -o build/stroll.pvrm        # a walk thro
 python sw/host/hostlink.py play build/stroll.pvrm --forward        # not there and back; --loops 5 for five rounds
 build/ref/pvr_ref frames lagoon 0 600 -o build/lagoon.pvrm          # the showcase and benchmark, 10 s, a closed loop
 python sw/host/hostlink.py play build/lagoon.pvrm --forward --loops 5 --csv build/lagoon.csv
+make live && python sw/host/hostlink.py --link ft245 live           # the same, each frame made and sent as it is drawn
 ```
 
 `stroll` is not for regular runs: play it to measure a level with light maps under a moving camera.
 
 `lagoon` uses two textures, vertex alpha, colour in perspective and every combine mode in one scene. Loading takes 100 s. Seeds
-from 1000, 2000 ... 7000 on are the same frames with one feature left out (the list is at the top of `sim/ref_model/lagoon.cpp`).
+from 1000, 2000 ... 7000 on are the same frames with one feature left out (the list is at the top of `sw/pvr/lagoon.cpp`).
 
 `play` prints the drawing time of a frame (average, median, 99%, longest, from the board's `CLOCKS`), how many were longer than the
 display's 16.8 ms, and whether the counts of quads and the first and last image are the model's. `--csv` writes the time of every frame.
