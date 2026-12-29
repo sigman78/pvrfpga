@@ -1,18 +1,23 @@
 """A level of Quake 2 drawn by the tile renderer, through sw/host/gl.py.
 
-    python sw/host/quake.py PAK --out build/view.png                          # where the player starts
-    python sw/host/quake.py PAK --at 128 -320 60 --yaw 90 --out build/view.png
-    python sw/host/quake.py PAK --survey                                      # what frames all over the level take
+    python sw/host/quake.py PAK                                               # fly through it, on the board
+    python sw/host/quake.py PAK --compare                                     # one picture, on the board and on the model
+    python sw/host/quake.py PAK --bench 40                                    # what frames take at 40 places
+    python sw/host/quake.py PAK --model --at 128 -320 60 --yaw 90 --out build/view.png     # no board
+    python sw/host/quake.py PAK --survey                                      # no board: what frames all over the level hold
+
+Click into the window; then W A S D and the mouse or the arrows, space and C for up and down, shift for fast; O: the next frame made while this one is drawn,
+or not (liveboard.py); P: print the place; Esc.
 
 PAK is the game's pak0.pak: the free demo's will do. It is not in this
 repository, and neither may be a picture made of it: its licence does not allow that.
 
 The level's reader (bsp.py) and View here are the sibling's: vgafpga f4b7eb2, sw/host/bsp.py and walk.py.
-
-So far it draws on the reference model, a picture at a time.
 """
 
 import argparse
+import collections
+import signal
 import sys
 import time
 
@@ -20,6 +25,8 @@ import numpy as np
 
 import gl
 from bsp import CLEAR, PLAIN, SKY, Level, Pak
+from hostlink import FB_STATUS, STATUS, BytesTaken, HostLinkError, add_link_options, frame_format, open_link
+from liveboard import REFRESH, LiveBoard
 from refmodel import ModelBoard
 
 NEAR = 4.0
@@ -169,45 +176,300 @@ def survey(view, level):
         print(f"{name:12}" + "".join(f"{value:9.{digits}f}" for value in (*np.percentile(column, (50, 95)), column.max())) + f"{gl.MAX.get(name, ''):>9}")
 
 
+# ---- on the board --------------------------------------------------------------------
+def inside_of(level):
+    """A function that says whether (x, y, z) is in the level, and not in a wall or outside: as level.cluster(), without numpy, which for one place at a
+    time takes seven times as long."""
+    planes = [(*map(float, normal), float(dist)) for normal, dist in zip(level.planes["normal"], level.planes["dist"])]
+    nodes = [(*planes[plane], int(front), int(back)) for plane, (front, back) in zip(level.nodes["plane"], level.nodes["children"])]
+    inside = [bool(cluster >= 0) for cluster in level.leaves["cluster"]]
+
+    def test(x, y, z):
+        node = 0
+        while node >= 0:
+            a, b, c, dist, front, back = nodes[node]
+            node = front if a * x + b * y + c * z >= dist else back
+        return inside[-1 - node]
+    return test
+
+
+class Flyer:
+    """Where the eye is and looks, and how the keys move it. With `inside` it stops at walls, and slides along them: behind them nothing says what
+    is hidden, and all of the level is too much for a frame. Doors and what else can move it goes through."""
+
+    SPEED, TURN = 320.0, 120.0          # units (the game's players run 300) and degrees a second
+    AWAY, STEP = 8.0, 4.0               # from a wall: more than the near plane's corners, which are 6.4 away, or one sees through it
+
+    def __init__(self, eye, yaw, pitch=0.0, inside=None):
+        self.eye, self.yaw, self.pitch, self.inside = np.array(eye, float), float(yaw), float(pitch), inside
+
+    def _free(self, place, away):
+        """Whether `place` is in the level, and what is `away` from it to each side."""
+        x, y, z = place.tolist()
+        inside = self.inside
+        return inside(x, y, z) and (not away or (inside(x + away, y, z) and inside(x - away, y, z) and inside(x, y + away, z) and inside(x, y - away, z)
+                                                 and inside(x, y, z + away) and inside(x, y, z - away)))
+
+    def _go(self, way):
+        if self.inside is None or not self._free(self.eye, 0):       # (from outside every way is open: one leads back)
+            self.eye += way
+            return
+        away = self.AWAY if self._free(self.eye, self.AWAY) else 0  # (put down close to a wall: not stuck there)
+        steps = int(np.ceil(np.linalg.norm(way) / self.STEP))
+        for _ in range(steps):
+            for part in (way, *np.diag(way)):                       # all of it, or else what of it is along an axis
+                if self._free(self.eye + part / steps, away):
+                    self.eye += part / steps
+                    if part is way:
+                        break
+
+    def turn(self, left, up):
+        self.yaw = (self.yaw + left) % 360
+        self.pitch = min(max(self.pitch + up, -89.0), 89.0)
+
+    def move(self, seconds, forward=0, right=0, up=0, fast=False):
+        """Each from -1 to 1: forward is where the eye looks, right is level, and up is straight up."""
+        turned = view_matrix(np.zeros(3), self.yaw, self.pitch)[:3, :3]
+        way = -forward * turned[2] + right * turned[0] + (0, 0, up)
+        length = np.linalg.norm(way)
+        if length:
+            self._go(way / max(length, 1) * self.SPEED * (3 if fast else 1) * seconds)
+
+
+# What is measured of a frame, and what it is called: the PC's part, the board's, all of it, how much it was.
+Row = collections.namedtuple("Row", "choose make send draw frame lag triangles vertices kB")
+CALLED = {"choose": "PC: choose faces", "make": "PC: make the frame", "send": "send it", "draw": "board draws", "frame": "a frame",
+          "lag": "keys to screen", "triangles": "triangles", "vertices": "vertices", "kB": "kB"}
+
+
+class Frames:
+    """Draws frames and gathers their Rows. With overlap a frame's times are known only when the next has been sent; each Row is of one frame all the same."""
+
+    def __init__(self, view, board):
+        self.view, self.board, self.made = view, board, {}
+
+    def draw(self, eye, yaw, pitch=0.0):
+        """Draw one. Returns the Rows, by frame number, of those that were finished meanwhile: none, one or two."""
+        number = self.board.count
+        stats, choose = self.view.draw(eye, yaw, pitch)
+        self.made[number] = stats, choose
+        return self.finished()
+
+    def finished(self):
+        rows = {}
+        for took in list(self.board.timings)[-2:]:
+            if took.number in self.made:
+                stats, choose = self.made.pop(took.number)
+                rows[took.number] = Row(1000 * choose, 1000 * stats.prepare, took.send, took.draw, took.frame, took.lag,
+                                        stats.triangles, stats.vertices, 2 * stats.words / 1000)
+        return rows
+
+
+class Health:
+    """Whether everything got there: what the board says of it, from here to wrong()."""
+
+    def __init__(self, link):
+        self.link, self.count = link, BytesTaken(link)
+        link.write(FB_STATUS, 1)          # forget an earlier late line
+        self.lost = link.read(STATUS) & 1
+
+    def wrong(self):
+        wrong = self.count.wrong()
+        if self.link.read(FB_STATUS) & 1:
+            print("a line of the display came too late")
+        if self.link.read(STATUS) & 1 and not self.lost:
+            print("a byte from the PC was lost")
+            wrong = True
+        return wrong
+
+
+def table(rows, percents=((50, "median"), (95, "95%"), (100, "most"))):
+    """Lines of text about these frames."""
+    numbers = np.percentile(np.array(rows), [percent for percent, _ in percents], axis=0)
+    lines = [f"{'':20}" + "".join(f"{name:>8}" for _, name in percents)]
+    for n, field in enumerate(Row._fields):
+        digits = 0 if field in ("triangles", "vertices") else 1
+        lines.append(f"{CALLED[field]:20}" + "".join(f"{number:8.{digits}f}" for number in numbers[:, n]))
+    return lines
+
+
+def fly(view, board, flyer, minutes=5.0):
+    """The window and its loop, until Esc or for so many minutes: others wait for the board. The picture is on the board's screen; the window has
+    the keys, and the numbers. It takes the mouse when it is clicked."""
+    import pygame
+
+    pygame.init()
+    window = pygame.display.set_mode((520, 300))
+    pygame.display.set_caption("quake: click here for keys and mouse")
+    font = pygame.font.SysFont("monospace", 16)
+    # Ctrl-C ends it between two frames: in the middle of one, the board would take what it is sent next for the rest of it.
+    stop = []
+    before = signal.signal(signal.SIGINT, lambda *_: stop.append(True))
+    frames, recent, every, then = Frames(view, board), collections.deque(maxlen=120), [], time.perf_counter()
+    end, taken, turns, missing = then + 60 * minutes, False, 0, ""
+    try:
+        while not stop and time.perf_counter() < end:
+            for event in pygame.event.get():
+                if event.type == pygame.QUIT or event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                    stop.append(True)
+                elif event.type == pygame.MOUSEBUTTONDOWN and not taken:
+                    pygame.event.set_grab(True)
+                    pygame.mouse.set_visible(False)
+                    pygame.mouse.get_rel()
+                    taken = True
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_o:
+                    board.overlap = not board.overlap
+                    recent.clear()
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_p:
+                    print("--at " + " ".join(f"{part:.0f}" for part in flyer.eye) + f" --yaw {flyer.yaw:.0f} --pitch {flyer.pitch:.0f}", flush=True)
+            now = board.input_at = time.perf_counter()
+            seconds, then = min(now - then, 0.1), now
+            keys, (across, down) = pygame.key.get_pressed(), pygame.mouse.get_rel()
+            held = lambda plus, minus: int(keys[plus]) - int(keys[minus])  # noqa: E731
+            if not taken:
+                across = down = 0
+            turn = flyer.TURN * seconds
+            flyer.turn(-0.15 * across + turn * held(pygame.K_LEFT, pygame.K_RIGHT), -0.15 * down + turn * held(pygame.K_UP, pygame.K_DOWN))
+            flyer.move(seconds, held(pygame.K_w, pygame.K_s), held(pygame.K_d, pygame.K_a), held(pygame.K_SPACE, pygame.K_c), keys[pygame.K_LSHIFT])
+            try:
+                rows = frames.draw(flyer.eye, flyer.yaw, flyer.pitch).values()
+            except gl.FrameTooLarge as error:
+                if not missing:
+                    print(f"not drawn, at {' '.join(f'{part:.0f}' for part in flyer.eye)}, yaw {flyer.yaw:.0f}: {error}", flush=True)
+                missing, rows = str(error), []
+                time.sleep(REFRESH)
+            else:
+                missing = ""
+            recent.extend(rows), every.extend(rows)
+            turns += 1
+            if recent and turns % 15 == 0:
+                window.fill((16, 16, 24))
+                lines = [f"{1000 / np.mean([row.frame for row in recent]):.0f} frames a second, " + ("overlapped" if board.overlap else "one at a time") + f" (O); {max(end - now, 0) / 60:.1f} min left"]
+                lines += ["NOT DRAWN, the picture stands still:", *missing.replace("a frame of ", "").split(", ")] if missing else table(recent)
+                for n, line in enumerate(lines):
+                    window.blit(font.render(line, True, (220, 220, 220)), (12, 10 + 24 * n))
+                pygame.display.flip()
+        board.finish()
+    finally:
+        signal.signal(signal.SIGINT, before)
+        pygame.quit()
+    if not stop:
+        print(f"{minutes:g} minutes are over")
+    if every:
+        print(f"{len(every)} frames")
+        print("\n".join(table(every)))
+
+
+def bench(view, board, count):
+    """At each of `count` places eight frames, turning by a degree each. The first two are not counted: a player does not jump."""
+    rng = np.random.default_rng(9)
+    spots = places(view.level)
+    chosen = [(spots[rng.integers(len(spots))], float(rng.integers(0, 360))) for _ in range(count)]
+    for board.overlap in (False, True):
+        frames, rows, counted = Frames(view, board), {}, set()
+        for eye, yaw in chosen:
+            for turn in range(8):
+                board.input_at = time.perf_counter()
+                if turn >= 2:
+                    counted.add(board.count)
+                try:
+                    rows |= frames.draw(eye, yaw + turn)
+                except gl.FrameTooLarge as error:
+                    print(f"not drawn, at {' '.join(f'{part:.0f}' for part in eye)}, yaw {yaw + turn:.0f}: {error}")
+        board.finish()
+        rows |= frames.finished()
+        rows = [row for number, row in rows.items() if number in counted]
+        frames = np.array([row.frame for row in rows])
+        print(f"{'overlapped' if board.overlap else 'one at a time'}, {len(rows)} frames: {1000 / frames.mean():.1f} a second, "
+              f"{(frames < 1500 * REFRESH).mean():.0%} of them one refresh of the screen after the one before")
+        print("\n".join("  " + line for line in table(rows)))
+
+
+def compare(view, board, eye, yaw, pitch, gamma):
+    """The same picture from the board and from the model."""
+    view.draw(eye, yaw, pitch)
+    got = board.picture()
+    model = ModelBoard()
+    View(gl.GL(model), view.level, gamma).draw(eye, yaw, pitch)
+    differ = int((got != model.image).any(axis=2).sum())
+    print(f"{differ} of {got.shape[0] * got.shape[1]} pixels DIFFER from the model's" if differ else "the model's picture, every pixel")
+    return got, differ
+
+
+def save(image, path):
+    from PIL import Image
+    Image.fromarray(image).save(path)
+    print(f"the picture: {path}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="A level of Quake 2, drawn by the tile renderer.")
+    add_link_options(parser)
+    parser.set_defaults(link="ft245")
     parser.add_argument("pak", help="the game's pak0.pak")
     parser.add_argument("--map", default="demo1", help="which level (default demo1)")
     parser.add_argument("--at", type=float, nargs=3, metavar=("X", "Y", "Z"), help="where the eye is (default: where the player starts)")
     parser.add_argument("--yaw", type=float, help="the direction, in degrees to the left from the x axis")
     parser.add_argument("--pitch", type=float, default=0.0, help="degrees up")
     parser.add_argument("--gamma", type=float, default=GAMMA, help=f"brighter dark parts (default {GAMMA}; 1: as the level's files have it)")
-    parser.add_argument("--out", metavar="FILE", help="save the picture")
+    parser.add_argument("--overlap", action="store_true", help="begin with the next frame made while this one is drawn")
+    parser.add_argument("--minutes", type=float, default=5.0, help="flying ends by itself after so many, as others may wait for the board (default 5)")
+    parser.add_argument("--compare", action="store_true", help="one picture, on the board and on the model")
+    parser.add_argument("--bench", type=int, metavar="N", help="what frames take on the board at N places")
+    parser.add_argument("--model", action="store_true", help="one picture, on the reference model: no board")
+    parser.add_argument("--out", metavar="FILE", help="with --model or --compare: save the picture")
     parser.add_argument("--survey", action="store_true", help="draw nothing: say what frames from all over the level hold")
     args = parser.parse_args()
 
     pak = Pak(args.pak)
     if f"maps/{args.map}.bsp" not in pak:
         parser.error("levels there: " + " ".join(name[5:-4] for name in pak.names(r"maps/.*\.bsp")))
-    started = time.perf_counter()
     level = Level(pak, args.map)
-    read = time.perf_counter()
-    board = Unsent() if args.survey else ModelBoard()
-    context = gl.GL(board)
-    view = View(context, level, args.gamma)
-    print(f"{args.map}: {len(level.counts)} faces, {len(view.textures)} textures, {len(view.pages)} pages of light maps; read in {read - started:.1f} s, "
-          f"made ready in {time.perf_counter() - read:.1f} s, {(context.next - gl.TEXTURES) / 1e6:.2f} million words of textures")
+    eye, yaw = level.start()
+    eye, yaw = args.at or eye, yaw if args.yaw is None else args.yaw
+
+    def ready(board):
+        started = time.perf_counter()
+        view = View(gl.GL(board), level, args.gamma)
+        print(f"{args.map}: {len(level.counts)} faces, {len(view.textures)} textures, {len(view.pages)} pages of light maps; "
+              f"{(view.gl.next - gl.TEXTURES) / 1e6:.2f} million words of textures, there in {time.perf_counter() - started:.1f} s")
+        return view
+
     if args.survey:
-        survey(view, level)
+        survey(ready(Unsent()), level)
+        return 0
+    if args.model:
+        board = ModelBoard()
+        stats, made = ready(board).draw(eye, yaw, args.pitch)
+        print(f"seen: {stats.polygons} polygons in {stats.calls} draw calls; in view {stats.drawn}, {stats.clipped} of them cut")
+        print("the frame: " + ", ".join(f"{getattr(stats, name)} of {most} {name}" for name, most in gl.MAX.items()) + f"; {2 * stats.words / 1000:.1f} kB")
+        print(f"PC: {1000 * made:.1f} ms to choose, {1000 * stats.prepare:.1f} ms to make the frame")
+        print("the model: " + ", ".join(f"{name} {value}" for name, value in board.counts.items()) + f"; drawn in {stats.send:.1f} s")
+        if args.out:
+            save(board.image, args.out)
         return 0
 
-    eye, yaw = level.start()
-    stats, made = view.draw(args.at or eye, yaw if args.yaw is None else args.yaw, args.pitch)
-    print(f"seen: {stats.polygons} polygons in {stats.calls} draw calls; in view {stats.drawn}, {stats.clipped} of them cut")
-    print("the frame: " + ", ".join(f"{getattr(stats, name)} of {most} {name}" for name, most in gl.MAX.items()) + f"; {2 * stats.words / 1000:.1f} kB")
-    print(f"PC: {1000 * made:.1f} ms to choose, {1000 * stats.prepare:.1f} ms to make the frame")
-    print("the model: " + ", ".join(f"{name} {value}" for name, value in board.counts.items()) + f"; drawn in {stats.send:.1f} s")
-    if args.out:
-        from PIL import Image
-        Image.fromarray(board.image).save(args.out)
-        print(f"the picture: {args.out}")
-    return 0
+    with open_link(args) as link:
+        if not frame_format(link):
+            return 1
+        board = LiveBoard(link, overlap=args.overlap)
+        health = Health(link)
+        view = ready(board)
+        failed = False
+        if args.compare:
+            image, differ = compare(view, board, eye, yaw, args.pitch, args.gamma)
+            if args.out:
+                save(image, args.out)
+            failed = differ != 0
+        elif args.bench:
+            bench(view, board, args.bench)
+        else:
+            fly(view, board, Flyer(eye, yaw, args.pitch, inside_of(level)), args.minutes)
+        return 1 if health.wrong() or failed else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except HostLinkError as error:
+        sys.exit(f"quake.py: {error}")

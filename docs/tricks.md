@@ -26,6 +26,7 @@ block RAM placement in general is in the sibling's `docs/timing-notes.md` and is
 | 20 | Take the input a stage earlier, and a register is free | the worst seed 81.36 to 86.01 MHz, no clock more | 2 registers more in all |
 | 11 | Make the simulation nastier than the chip | hidden dependences show at once | none |
 | 21 | A register stage on the request, and the bus answers a clock later | with a second master on the bus: 5 of 8 placements to 7 of 7, no RTL of the targets changed | two clocks an access, where the link takes 20 and more for one |
+| 22 | A stand-in is only as right as what it assumes: read the moments in the RTL | a picture could be lost, and every test passed | none |
 | 12 | The model says how much work, not only which picture | faults that change no pixel are caught | a counter each |
 
 ## Less work
@@ -135,6 +136,12 @@ where there is nothing to gain: a depth per block does nothing for `mesh`, and o
 have a colour each, and the question which colour comes out. A fixed MIP level had been two levels off
 in every frame since the PC's format changed, on the board too, and thirty lines of such a test would have shown it then. What did show it was 14: `live` should have
 stayed the same to the clock after a repair for perspective only, and did not (`hist/2026-12-22-fixed-level.md`).
+
+**22. A stand-in is only as right as what it assumes.** The board's stand-in had the display count a refresh and take the new picture in one moment. The hardware has 1.1 ms between, a picture can be lost in it, and every
+test passed. Read such moments in the RTL, both of them, before writing the stand-in (`hist/2026-12-29-quake-level-by-keyboard.md`).
+
+**23. A clock from a counter.** When something slow to ask only counts, the PC still gets its time: an answer `n` says that count `n` lies before the answer and count `n + 1` after the question. The narrowest of
+all these, let out by the crystals' drift, is within half a round trip. Ask just around the count: other answers say nothing new (`DisplayClock` in `sw/host/liveboard.py`).
 
 ## What looked good and was not
 

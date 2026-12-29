@@ -98,6 +98,8 @@ The block diagram is in `README.md` beside this file.
 | --- | --- |
 | Leaves that cost less | Pixels hidden by a leaf are left out before shading (`hist/2026-12-22-look-before-shading.md`). A leaf's own holes are still shaded: their alpha is known only then |
 | How 4,095 triangles a frame reach the board | The 3 Mbaud UART carries 5,000 bytes in a 60th of a second: about 100 triangles as vertices and lists, so larger moving scenes are loaded whole and played from the board's memory. Ways out: the ESP32 over SPI, a soft processor |
+| Sharper textures (the user, 2026-12-29: later) | Notes in `texture-sharpness.md`: the LOD with trilinear filtering is 0.41 of a level too high; a bias of -7/16 takes it back; then anisotropic filtering |
+| `live` and `play` may leave pictures unseen | They hand over the next one as soon as `FRAMES` counts, 1.1 ms before the display takes the last (`hist/2026-12-29-quake-level-by-keyboard.md`). `liveboard.py` waits; or the hardware swaps, next line |
 | Double buffering: front and back buffer swapped at vsync by the hardware | The PC swaps now |
 | 100 MHz with the renderer in | Decision 1 |
 | How Pass 2A walks a triangle | By blocks of 8 x 8 pixels since 2026-12-21: a block is left out if the triangle has no pixel in it or cannot win one (`step5-walk.md`). Still to try, with their counts there: first and last quad of a row from the edges; a tile's triangles nearest first; the exact farthest depth of a block |
