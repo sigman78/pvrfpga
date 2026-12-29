@@ -6,6 +6,7 @@
 | `gpu-spec.md` | The specification: every capability in a graphics API's terms (limits, vertices, depth, shading, texturing, blending, frames) and whether it is done, planned, a gap, or deliberately not supported |
 | `submission.md` | How graphics gets to the renderer: what a frame consists of in the SDRAM, the renderer's registers, the command stream, and the Python API in `sw/host/hostlink.py` |
 | `graphics-api.md` | How a program draws: the C++ API in `sw/pvr/gpu.hpp` (textures once, then pipelines and indexed batches each frame), and live frames over the FT232H |
+| `hist/2026-12-29-quake-level-on-the-model.md` | A level of Quake 2 through a small part of OpenGL in Python (`sw/host/gl.py`, `quake.py`): step 1 of a demo to walk through; what its frames take |
 | `goal-10k-tri.md` | Running record of the performance discussion towards 10,000 triangles a frame: where the time goes, the ideas, the proposed order, what is open |
 | `step5-walk.md` | Step 5, built: a hidden-surface walk that skips 8x8 blocks by the edges and by depth; what was counted in the model, what was built, and the decisions still open |
 | `multitexture.md` | Plan, and a prototype, measured and placed: two textures on a pixel for light maps, detail and decals, three ways compared; alpha at the vertex; the texture cache in two ways, measured |

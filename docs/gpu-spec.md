@@ -226,7 +226,7 @@ Mode word:
 | TEX-9 | Separate min and mag filters | none | `?` |
 | TEX-10 | MIP filter | none, NEAREST level, or LINEAR between two levels. LINEAR takes no clock more: both levels are looked up and filtered in one (`hist/2026-12-22-two-levels-a-clock.md`) | `OK` |
 | TEX-11 | Mipmapping | per material. **Enabled**, for a texture that has a mip chain: the level or levels are selected automatically, from the LOD plus the LOD bias (TEX-12). **Disabled**: a fixed level (TEX-13). A texture without a mip chain is sampled from level 0. The LOD: once a triangle from the planes' steps, then per pixel by 1/w | `OK` |
-| TEX-12 | LOD bias | per material, with mipmapping enabled: offsets the automatic LOD | `OK` |
+| TEX-12 | LOD bias | per material, with mipmapping enabled: offsets the automatic LOD. The LOD itself is 0.41 above the logarithm: right for the nearest level, blurrier than OpenGL with trilinear filtering; a bias of -7/16 takes it back | `OK`; whether the LOD should be OpenGL's with trilinear filtering: `?` |
 | TEX-13 | Fixed level | per material, with mipmapping disabled: every pixel is sampled from that level, by default the topmost, 0 (`hist/2026-12-22-fixed-level.md`) | `OK` |
 | TEX-14 | LOD clamp (min and max level) | implicit: level 0 to the last stored | `OK`, explicit clamp `?` |
 | TEX-15 | Wrap mode | REPEAT in s and t | `OK` |
@@ -310,7 +310,7 @@ Registers at `0x0400` (32 bits):
 | HST-5 | Preloaded frames | each started by three register writes | `OK` |
 | HST-6 | Transform, lighting, clipping, binning on the device | none | `NO?` |
 | HST-7 | 2D operations (fill, copy, outline) | none; OUT-13 covers fill | `NO` |
-| HST-8 | Host library | `sw/host/hostlink.py` for registers, memory and files of frames; `sw/pvr/gpu.hpp`, a graphics API: textures once, then pipelines and indexed batches each frame (`graphics-api.md`) | `OK` |
+| HST-8 | Host library | `sw/host/hostlink.py` for registers, memory and files of frames; `sw/pvr/gpu.hpp`, a graphics API: textures once, then pipelines and indexed batches each frame (`graphics-api.md`); `sw/host/gl.py`, a small part of OpenGL 1.1 in Python, so far on the reference model only | `OK` |
 
 ## 13. Errors and undefined behaviour
 

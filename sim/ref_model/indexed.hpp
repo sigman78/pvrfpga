@@ -200,6 +200,9 @@ IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, 
 // The same from the triangles themselves, for who has them (sw/pvr/gpu.cpp).
 IndexedFrame build_indexed(const std::vector<const Source*>& triangles, const BuildOptions& options = {});
 
+// The tiles' lists of a frame that has its vertices, triangles and materials. `translucent`: for each triangle.
+void make_lists(IndexedFrame& frame, const std::vector<bool>& translucent, bool exact);
+
 // How many of `pb`'s first triangles a frame can hold: the scenes that give every triangle vertices of its own
 // have more vertices than the format.
 size_t fitting(const std::vector<Record>& pb, const SourceLog& log);

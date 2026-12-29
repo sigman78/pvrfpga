@@ -187,7 +187,8 @@ view:
 # passed (sim/cocotb/conftest.py keeps the list); FRESH=1 runs them all.
 FRESH ?=
 
-test:
+# (test_gl.py draws on the reference model.)
+test: $(BUILD)/ref/pvr_ref
 	pytest -n $(JOBS) $(if $(FRESH),--fresh)
 
 # One proof job per .sby file, JOBS at a time; sby runs the tasks inside a file

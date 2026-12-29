@@ -433,7 +433,8 @@ IndexedVertex indexed_vertex(const FixedVertex& p, const Material& look, bool wi
     return v;
 }
 
-// The tiles' lists, once vertices, triangles and materials are there.
+}  // namespace
+
 void make_lists(IndexedFrame& f, const std::vector<bool>& translucent, bool exact) {
     // The board's own set-up says where a triangle is.
     std::array<std::vector<uint16_t>, TILES> lists;
@@ -454,8 +455,6 @@ void make_lists(IndexedFrame& f, const std::vector<bool>& translucent, bool exac
     }
     f.offset[TILES] = uint32_t(f.entries.size());
 }
-
-}  // namespace
 
 IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, const BuildOptions& options) {
     std::vector<const Source*> sources;

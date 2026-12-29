@@ -485,3 +485,6 @@ Not needed at this size: 14-bit tags (9), the compressed framebuffer (12), a sec
 - 2026-12-29: The fast link is in the main design and the lagoon can be drawn live over it (`graphics-api.md`; on the board 59.5 frames a second, the upload 6.7 ms on average and 10.1 at most). A frame of 1,015 triangles is 48.5 KB: 2.0 ms on
   the PC, and on the link 8 to 12 ms while the board draws the frame before (simulation), 4.3 when it does not: the PC is the last at the memory. It costs the drawing 0.6% at most. So the link's 11 to 13 MB/s
   are not there while the renderer is busy: beside `lagoon` 25,000 to 35,000 words get in a frame, some 1,100 to 1,500 triangles of this kind. For the format's 4,095 at 60 a second the PC would need a better place at the memory.
+- 2026-12-29: What a game asks for: 1,812 views of three levels of Quake 2 (`hist/2026-12-29-quake-level-on-the-model.md`), light maps as the second texture. Triangles 286 in the middle, 1,167 at 95%, 1,969 at most;
+  vertices up to 3,334 of 4,096, as only 0.1% of them are shared; 19, 67 and 106 kB a frame. So for such levels the vertices and the link come first, not the triangles. Smaller vertices would help both (idea: a wall lit by a
+  light map needs no vertex colour and no alpha, 4 bytes of 24).

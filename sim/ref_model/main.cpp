@@ -370,6 +370,62 @@ int export_frames(const Scene& scene, unsigned first, unsigned count, const std:
     return out ? 0 : 1;
 }
 
+// A frame that another program made (sw/host/refmodel.py), as the board would draw it. The file, little-endian:
+//   "PVRF", u32 version (1)
+//   u32 background, address of the textures, texture words, words of the frame
+//   u16 x texture words, u16 x words of the frame
+// The frame is held to what this side would have made of its triangles: every word means something, and each tile's
+// list is the one make_lists() gives. A triangle missing from a list would else be a hole in the picture and no more.
+int draw_file(const std::string& path, const std::string& image_path) {
+    std::ifstream in(path, std::ios::binary);
+    const std::string data{std::istreambuf_iterator<char>(in), {}};
+    size_t at = 4;
+    auto take = [&](size_t bytes) {
+        if (at + bytes > data.size()) throw std::invalid_argument("the file ends too soon");
+        uint32_t v = 0;
+        for (size_t i = 0; i < bytes; i++) v |= uint32_t(uint8_t(data[at++])) << (8 * i);
+        return v;
+    };
+    if (data.compare(0, 4, "PVRF") || take(4) != 1) throw std::invalid_argument("no frame file of version 1");
+    World world;
+    world.background = uint16_t(take(4));
+    const uint32_t base = take(4), texture_words = take(4), frame_words = take(4);
+    if (base > 1u << 24 || texture_words > (1u << 24) - base) throw std::invalid_argument("textures beyond the memory");
+    world.mem.resize(base + texture_words);
+    for (uint32_t i = 0; i < texture_words; i++) world.mem[base + i] = uint16_t(take(2));
+    std::vector<uint16_t> words;
+    for (uint32_t i = 0; i < frame_words; i++) words.push_back(uint16_t(take(2)));
+    if (at != data.size()) throw std::invalid_argument("bytes behind the frame");
+
+    const IndexedFrame frame = IndexedFrame::unpack(words);
+    for (const IndexedTriangle& t : frame.triangles) {
+        if (t.material >= frame.materials.size()) throw std::invalid_argument("a triangle of a material that is not there");
+        for (uint16_t v : t.v)
+            if (v >= frame.vertices.size()) throw std::invalid_argument("a triangle of a vertex that is not there");
+    }
+    if (frame.pack() != words) throw std::invalid_argument("words that mean nothing");       // pack() looks at the limits, too
+    std::vector<bool> translucent(frame.triangles.size());
+    for (uint16_t e : frame.entries) {
+        if (size_t(e & 0xFFF) >= translucent.size()) throw std::invalid_argument("a list entry of a triangle that is not there");
+        if (e & ENTRY_TRANSLUCENT) translucent[e & 0xFFF] = true;
+    }
+    IndexedFrame own = frame;
+    make_lists(own, translucent, true);
+    int wrong = 0;
+    for (size_t tile = 0; tile < size_t(TILES); tile++) {
+        if (frame.offset[tile] > frame.offset[tile + 1] || frame.offset[tile + 1] > frame.entries.size()) throw std::invalid_argument("the lists' offsets");
+        wrong += !std::equal(frame.entries.begin() + frame.offset[tile], frame.entries.begin() + frame.offset[tile + 1],
+                             own.entries.begin() + own.offset[tile], own.entries.begin() + own.offset[tile + 1]);
+    }
+    IndexedStats s;
+    const Frame image = render_indexed(frame, world, &s);
+    if (!image_path.empty()) write_ppm(image_path, image);
+    std::printf("lists_wrong %d\nquads %llu\nsetups %llu\nblocks %llu\ntextured %llu\nbackground %llu\n", wrong, (unsigned long long)s.passes.hsr.quads,
+                (unsigned long long)s.shade_setups, (unsigned long long)s.passes.shade.caches.front().fetched,
+                (unsigned long long)s.passes.shade.textured_pixels, (unsigned long long)s.passes.pixels_background);
+    return wrong ? 1 : 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -386,6 +442,14 @@ int main(int argc, char** argv) {
             return 2;
         }
         return export_frames(*scene, unsigned(std::strtoul(argv[3], nullptr, 0)), unsigned(std::strtoul(argv[4], nullptr, 0)), argv[6]);
+    }
+    if (cmd == "draw" && (argc == 3 || (argc == 5 && std::string(argv[3]) == "-o"))) {
+        try {
+            return draw_file(argv[2], argc == 5 ? argv[4] : "");
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "draw: %s: %s\n", argv[2], e.what());
+            return 2;
+        }
     }
     if (cmd == "export" && argc > 2) {
         unsigned seed = 1;
@@ -419,6 +483,6 @@ int main(int argc, char** argv) {
         }
         return failed;
     }
-    std::fprintf(stderr, "usage: pvr_ref list | run SCENE|all [-s SEED] [-o FILE.ppm] | indexed SCENE|all [-s SEED] [-o FILE.ppm] | export SCENE [-s SEED] -o FILE | frames SCENE FIRST COUNT -o FILE | test\n");
+    std::fprintf(stderr, "usage: pvr_ref list | run SCENE|all [-s SEED] [-o FILE.ppm] | indexed SCENE|all [-s SEED] [-o FILE.ppm] | export SCENE [-s SEED] -o FILE | frames SCENE FIRST COUNT -o FILE | draw FILE [-o FILE.ppm] | test\n");
     return 2;
 }
