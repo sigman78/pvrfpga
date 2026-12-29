@@ -11,6 +11,7 @@ namespace pvr {
 
 std::vector<Record> scene_halls(unsigned seed, World& world);     // halls.cpp
 std::vector<Record> scene_stroll(unsigned seed, World& world);    // stroll.cpp
+std::vector<Record> scene_lagoon(unsigned seed, World& world);    // lagoon.cpp
 
 namespace {
 
@@ -1460,6 +1461,7 @@ const std::vector<Scene>& scenes() {
         {"street", "the town with twelve wall textures, more than the texture cache holds: 64 x 64, with an even seed 128 x 128", scene_street},
         {"halls", "a level of corridors with a light map on every surface, packed as GLQuake does; the seed says from where (1 to 8), +10 without light maps, +20 bilinear", scene_halls},
         {"stroll", "a walk through the level of halls with a head that bobs and looks around, in a closed loop; the seed is the frame, in 60ths of a second", scene_stroll, true},
+        {"lagoon", "a jungle island with a ruined temple: what the renderer can do to a pixel, 600 frames in a closed loop, for show and to be timed; the seed is the frame, +1000 to +7000 with something left out", scene_lagoon, true},
         {"random", "1,500 triangles up to 120 pixels across, anywhere", scene_random},
         {"small", "4,000 triangles up to 24 pixels across", scene_small},
         {"mesh", "4,050 triangles of one surface that share 2,116 vertices, a colour at each", scene_mesh},
