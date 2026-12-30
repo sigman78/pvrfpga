@@ -1,8 +1,8 @@
 // Framebuffer registers, a target on the register bus.
 //
-//   +0x00 FB_CTRL    read/write  [0] 1: show the framebuffer, 0: show the test pattern
+//   +0x00 FB_CTRL    read/write  [0] 1: show the framebuffer, 0: show the test pattern; after a reset SHOW_AT_START
 //   +0x04 FB_BASE    read/write  [23:0] memory word address of the top left pixel;
-//                                takes effect at the start of the next frame
+//                                takes effect at the start of the next frame; after a reset BASE_AT_START
 //   +0x08 FB_STATUS  read        [0] a line arrived too late since this was last cleared
 //                    write       [0] 1: clear it
 //   +0x0C FB_SIZE    read only   [31:16] height, [15:0] width, in pixels
@@ -17,7 +17,9 @@ module fb_regs #(
     parameter int unsigned WIDTH  = 640,
     parameter int unsigned HEIGHT = 480,
     parameter int unsigned STRIDE = WIDTH,
-    parameter int unsigned AW     = 24
+    parameter int unsigned AW     = 24,
+    parameter bit            SHOW_AT_START = 1'b0,
+    parameter logic [AW-1:0] BASE_AT_START = '0
 ) (
     input  logic          clk,
     input  logic          rst,        // synchronous, active high
@@ -43,8 +45,8 @@ module fb_regs #(
 
     always_ff @(posedge clk) begin
         if (rst) begin
-            show <= 1'b0;
-            base <= '0;
+            show <= SHOW_AT_START;
+            base <= BASE_AT_START;
             late <= 1'b0;
         end else begin
             if (bus_valid && bus_write) begin

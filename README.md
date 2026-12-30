@@ -40,16 +40,17 @@ make prog        # load it into the board (volatile); `make flash` writes the SP
 
 `make help` lists all targets. To call the tools directly, `source scripts/env.sh`.
 
-With the bitstream loaded:
+With the bitstream loaded the screen shows the project's name, from the framebuffer: so the SDRAM and the display work, without the PC. Then:
 
 ```bash
 python sw/host/hostlink.py info          # show the system registers
 python sw/host/hostlink.py test          # exercise the link
-python sw/host/hostlink.py bist          # in-FPGA self-test of all 32 MB
+python sw/host/hostlink.py bist          # in-FPGA self-test of all 32 MB (it overwrites the start screen, as memtest does in places)
 python sw/host/hostlink.py fb pattern    # test image in the 640x480 framebuffer
 python sw/host/hostlink.py fb image cat.png
 python sw/host/hostlink.py fb fill --colour 0x204080   # one colour, drawn by the renderer
-python sw/host/hostlink.py fb off        # back to the built-in test pattern
+python sw/host/hostlink.py fb off        # the built-in test pattern, which needs no memory
+python sw/host/hostlink.py fb on --base 0xF80000       # back to the start screen
 
 build/ref/pvr_ref export town -o build/town.scene    # a scene from the reference model (make ref)
 python sw/host/hostlink.py render build/town.scene   # drawn by the board, compared with the model

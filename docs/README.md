@@ -12,6 +12,7 @@
 | `hist/2026-12-29-monsters-counted.md` | How many vertices a frame has with monsters, things and the gun; what one monster costs; what is behind walls; how many vertices the board should have |
 | `hist/2026-12-30-gamepad.md` | The Quake demo flown with a gamepad (`sw/host/pad.py`, the sibling's): the layout, what was checked |
 | `hist/2026-12-30-walking-and-doors.md` | Walking and jumping in the Quake demo (`player.py`), doors that open and are drawn moving, a sign for what limits the frame rate; walls for the games of many are gone |
+| `hist/2026-12-30-start-screen.md` | What the screen shows after the bitstream's start: the project's name, written into the framebuffer by the board itself (`rtl/video/start_screen.sv`) |
 | `hist/2026-12-30-sending-thread.md` | Making, sending and drawing at the same time in the Quake demo: a thread for the link, a third place for frames, and when to begin a picture; on the board, 48.5 a second in the fullest view, 30 to 32 with 8,000 triangles |
 | `hist/2026-12-30-batches-of-tiles.md` | Pictures that are too much for one frame, 8,000 triangles and more, drawn in batches of tiles: how, what it takes, what it did to the clock |
 | `hist/2026-12-29-monsters-drawn.md` | Monsters, things and the gun in the demo (`sw/host/things.py`, `md2.py`): how often a frame is too large for them, which are drawn, what it takes on the PC |

@@ -298,6 +298,7 @@ Registers at `0x0400` (32 bits):
 | CTL-7 | Floor: 4.6 ms a frame for the framebuffer write | `OK` |
 | CTL-8 | Interrupts | `NO?` |
 | CTL-9 | Reading a register that does not exist returns 0 | `OK` |
+| CTL-10 | After a reset the framebuffer is shown, at word `0xF80000`, with a start screen that the board draws itself (`rtl/video/start_screen.sv`), about 8 ms later | `OK` |
 | CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words; 2: translucent triangles are drawn; 3: textures with alpha; 4: an alpha test; 5: the prototype on branch `multitexture`; 6: blend functions 4 and 5; 7: mipmapping is enabled or disabled by one bit; 8: a second texture; 9: vertex alpha, colour combine modes; 10: vertex colour and vertex alpha in perspective). A device without it reads as 0 | `OK` |
 | CTL-11 | A frame in batches: each is a frame description of its own, in the same format, drawn into the same colour buffer for one run of the 300 tiles (`CTRL` bit 2, `TILES`). The other tiles keep what they show. The frame's counters are then the batch's. A device without `TILES` reads 0 there: that is how the PC finds out, `ID` is the same. A run that ends before it begins goes on to the last tile | `OK`, on the board with up to ten batches a frame |
 
