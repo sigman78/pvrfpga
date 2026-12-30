@@ -33,7 +33,8 @@ One at a time, but what waits for the USB does not count. *Measured* with the re
 - One at a time, the control: 42.9 and 23.3 a second in the first two views, 40.7 and 22.1 the time before.
 - 40 places in `demo1` (`--bench 40`): 58.9 a second overlapped, 98% of the pictures one refresh after the one before; 52.9 and 92% one at a time. From the keys to the screen 25 ms in the middle and 45 at 95%.
 - **Right in every pixel**: doors shut, half open and open, 12 of 12; the last picture of an overlapped run in each of four large views, two and three batches; and 12 overlapped runs that end at a picture by chance, 320 pictures, light maps written in 80 of them. The pictures in between are not compared: that they arrived is known from the board's counts (no byte lost, no late line, no list entry passed over).
-- Not done: a walk by the user with it. Whether it looks steady nobody has said yet.
+- The demo itself for 5 minutes, `demo1`, medium: 17,844 frames, 59.5 a second, none left out, no byte lost. A frame took 17.0 ms in the middle, 18.0 at 95%, 40.0 at most; from the keys to the screen 28.4, 30.0 and 83.3 (48.8 in the middle in the walk of the night before). The view stood nearly still most of the time (1,379 triangles in the middle, 1,390 at 95%), so this says little about walking.
+- Open: whether it looks steady while one walks and turns. Nobody has said yet.
 
 The goal of 30 to 40 a second at 8,000 triangles is just met. **The link is the limit in all large views.**
 
