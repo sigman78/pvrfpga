@@ -9,12 +9,13 @@
 Click into the window; then W A S D and the mouse or the arrows, space and C for up and down, shift for fast; O: the next frame made while this one is drawn,
 or not (liveboard.py); F: the next of FILTERS; P: print the place; Esc.
 
-Water ripples, and lights flicker and flash as the game has them (animated.py); --still: nothing moves.
+Water ripples, and lights flicker and flash as the game has them (animated.py); --still: nothing moves. Monsters and things stand where they do when the
+level begins (things.py), and a crosshair is in the middle; --gun: the gun in its place; --skill hard: more monsters; --empty: none of all that.
 
 PAK is the game's pak0.pak: the free demo's will do. It is not in this
 repository, and neither may be a picture made of it: its licence does not allow that.
 
-The level's reader (bsp.py) and View here are the sibling's: vgafpga, sw/host/bsp.py (aa073e3) and walk.py (f4b7eb2). joined.py and animated.py are not.
+The level's reader (bsp.py) and View here are the sibling's: vgafpga, sw/host/bsp.py (aa073e3) and walk.py (f4b7eb2). joined.py, animated.py, md2.py and things.py are not.
 """
 
 import argparse
@@ -32,11 +33,15 @@ from gl import runs
 from joined import JoinedLevel, light_of
 from hostlink import FB_STATUS, STATUS, BytesTaken, HostLinkError, add_link_options, frame_format, open_link
 from liveboard import REFRESH, LiveBoard
+from md2 import skin
 from refmodel import ModelBoard
+from things import GUN, SKILLS, Things
 
 NEAR = 4.0
 GAMMA = 1.7            # the game is dark, and was made for monitors set brighter
 FAR_AWAY = 1e6         # the sky: so far that its depth is the farthest there is
+GUN_DEPTHS = 0.0, 0.3  # the gun's part of the depths, as in the game: it does not go into walls
+CROSSHAIR = np.array([(-6, 1), (6, 1), (6, -1), (-6, -1), (-1, 6), (1, 6), (1, -6), (-1, -6)], float)     # two bars, in pixels from the middle
 
 # The sky's six sides: which of (across, up, away) x, y and z are, and with which sign, counted from 1 (the game's own table).
 SKY_SIDES = {"rt": (3, -1, 2), "lf": (-3, 1, 2), "bk": (1, 3, 2), "ft": (-1, -3, 2), "up": (-2, -1, 3), "dn": (2, -1, -3)}
@@ -62,13 +67,17 @@ FILTERS = {"game": ("linear_mipmap_nearest", 0),               # the game's own 
 
 
 class View:
-    """A level in the board's memory, and how it is drawn. `seconds`: the time in the level, to be set before a picture; it counts for an AnimatedLevel."""
+    """A level in the board's memory, and how it is drawn. `seconds`: the time in the level, to be set before a picture; it counts for an AnimatedLevel.
+    `things`: a things.Things, or None. `models`: how many of them are in the last picture, and `left_out`: how many are not, the farthest, as it would
+    have been too large for a frame."""
 
-    def __init__(self, context, level, gamma=1.0):
+    def __init__(self, context, level, gamma=1.0, things=None):
         """`gamma`: every colour c of the picture, 0 to 1, is c ** (1 / gamma): above 1 the dark parts are
         brighter. It is done to the textures and light maps, whose products the colours are, so it costs nothing
         later; the light maps make up for the doubling (tex_env) not being raised to that power."""
-        self.gl, self.level = context, level
+        self.gl, self.level, self.things, self.power = context, level, things, 1 / gamma
+        self.models = self.left_out = 0
+        self.crosshair = things is not None and not things.gun
 
         def bright(picture):
             return (picture / 255.0) ** (1 / gamma)
@@ -78,6 +87,8 @@ class View:
         self.sky = {side: context.tex_image_2d(bright(picture), mipmap=False, clamp=True) for side, picture in (level.sky() or {}).items()}
         self.light = bright(np.arange(256)) * 2 ** (1 / gamma) / 2     # what each value of a light map is as a colour
         self.pages = [context.tex_image_2d(self.light[page], mipmap=False, second=True) for page in level.pages]
+        # Skins are made twice as bright, as the game does; walls are too, but by tex_env.
+        self.skins = {name: context.tex_image_2d(bright(np.minimum(2.0 * skin(level.pak, name), 255))) for name in (things.skins if things else ())}
         self.projection = gl.perspective(90, gl.WIDTH / gl.HEIGHT, NEAR)
         self.seconds = 0.0
 
@@ -111,8 +122,9 @@ class View:
         started = time.perf_counter()
         gl, level = self.gl, self.level
         eye = np.asarray(eye, float)
+        look = view_matrix(eye, yaw, pitch)
         gl.load_matrix("projection", self.projection)
-        gl.load_matrix("modelview", view_matrix(eye, yaw, pitch))
+        gl.load_matrix("modelview", look)
         gl.clear()
         faces = self.faces(eye)
         if self.moves:
@@ -129,6 +141,7 @@ class View:
         if self.sky and (kinds == SKY).any():
             gl.depth_func("lequal")                  # where nothing is: at the farthest depth
             self._draw_sky(eye)
+        first, vertices = len(gl.calls), self._draw_things(eye, look) if self.things else []
         clear = faces[kinds == CLEAR]
         if len(clear):
             away = ((level.middles[clear] - eye) ** 2).sum(axis=1)
@@ -137,8 +150,61 @@ class View:
             gl.depth_mask(False)
             gl.depth_func("less")
             self._draw(clear[np.argsort(-away, kind="stable")])
-        made = time.perf_counter() - started
-        return gl.flush(), made
+        stats = self._flush(first, vertices)
+        return stats, time.perf_counter() - started - stats.prepare - stats.send
+
+    def _draw_things(self, eye, look):
+        """What stands in the level, the nearest first, and the gun: a draw call for each. Returns for each of the things which vertices its corners are."""
+        gl, things, seconds = self.gl, self.things, self.seconds if self.moves else 0.0
+        gl.depth_func("less")
+        gl.bind_texture(1, None)
+        vertices = []
+        for number in things.choose(eye, gl.planes @ self.projection @ look, seconds).tolist():
+            mesh = things.mesh(number, eye, seconds, self.power)
+            if len(mesh.ids):
+                self._draw_mesh(mesh, things.things[number].skin)
+                vertices.append(mesh.ids)
+        if things.gun:
+            gl.depth_range(*GUN_DEPTHS)
+            self._draw_mesh(things.gun_mesh(eye, np.stack([-look[2, :3], -look[0, :3], look[1, :3]]), seconds, self.power), things.gun_model.skins[0])
+            gl.depth_range(0, 1)
+        if self.crosshair:
+            self._draw_crosshair()
+        return vertices
+
+    def _draw_crosshair(self):
+        """In front of all, with 8 vertices; the gun has 145 and as many triangles."""
+        gl, kept = self.gl, self.gl.matrices
+        # Far away, but for its depth: the nearest vertex of a frame is what the texture coordinates of all others are scaled by.
+        gl.load_matrix("projection", FAR_AWAY * np.eye(4))
+        gl.load_matrix("modelview", np.eye(4))
+        gl.depth_range(0, 0)
+        gl.bind_texture(0, None)
+        gl.multi_draw_arrays([4, 4], np.c_[CROSSHAIR * (2 / gl.width, 2 / gl.height), np.zeros(8)], None, None, np.tile((0.4, 1.0, 0.4, 1.0), (8, 1)))
+        gl.depth_range(0, 1)
+        gl.matrices = kept
+
+    def _draw_mesh(self, mesh, name):
+        self.gl.bind_texture(0, self.skins[name])
+        self.gl.multi_draw_arrays(np.full(len(mesh.ids) // 3, 3), mesh.points, mesh.tex_coords, None, mesh.colors)
+
+    def _flush(self, first, vertices):
+        """Have the frame made and drawn. If it is too large, again without the farthest things, as many as it takes. Theirs are the calls from number `first` on.
+        (A thing that the picture's side cuts can have more vertices than are reckoned here; then one too many may go.)"""
+        calls, self.models, self.left_out = self.gl.calls, len(vertices), 0
+        while True:
+            self.gl.calls = calls[:first + self.models] + calls[first + len(vertices):]
+            try:
+                return self.gl.flush()
+            except gl.FrameTooLarge as error:
+                if not self.models:
+                    raise
+                beyond = [error.counts[name] - gl.MAX[name] for name in ("vertices", "triangles")]
+                gone = np.zeros(2)
+                while self.models and (not gone.any() or (gone < beyond).any()):
+                    self.models -= 1
+                    gone += len(np.unique(vertices[self.models])), len(vertices[self.models]) // 3
+                self.left_out = len(vertices) - self.models
 
     def _move(self, faces):
         """What moves, of these faces, to where it is at this time. Light maps are written anew when they are seen and not before, as in the game."""
@@ -214,10 +280,16 @@ def places(level):
     return out
 
 
+def left_out(counts):
+    """In words: in how many frames, of which this is said for each, models were left out."""
+    fewer = sum(count > 0 for count in counts)
+    return f"models left out, the farthest, in {fewer} of {len(counts)}" + (f", {max(counts)} at most" if fewer else "")
+
+
 def survey(view, level):
     """Four directions from each of those places: what the frames hold."""
     names = ("triangles", "vertices", "materials", "entries", "words")
-    rows, beyond = [], 0
+    rows, beyond, fewer = [], 0, []
     for eye in places(level):
         for yaw in (0, 90, 180, 270):
             try:
@@ -227,7 +299,8 @@ def survey(view, level):
                 view.gl.calls, beyond = [], beyond + 1
                 continue
             rows.append([getattr(stats, name) for name in names] + [2 * stats.words / 1000, 1000 * (made + stats.prepare)])
-    print(f"{len(rows) + beyond} views, {beyond} of them beyond a frame's limits")
+            fewer.append(view.left_out)
+    print(f"{len(rows) + beyond} views, {beyond} of them beyond a frame's limits; {left_out(fewer)}")
     print(f"{'':12}{'median':>9}{'95%':>9}{'most':>9}{'limit':>9}")
     for name, column in zip(names + ("kB", "PC, ms"), np.array(rows).T):
         digits = 1 if name in ("kB", "PC, ms") else 0
@@ -295,10 +368,11 @@ class Flyer:
 
 
 # What is measured of a frame, and what it is called: the PC's part, the board's, all of it, how much it was.
-Row = collections.namedtuple("Row", "choose make send draw frame lag triangles vertices kB light")
-CALLED = {"choose": "PC: choose faces", "make": "PC: make the frame", "send": "send it", "draw": "board draws", "frame": "a frame",
+Row = collections.namedtuple("Row", "choose make send draw frame lag triangles vertices kB light models left_out")
+CALLED = {"choose": "PC: what to draw", "make": "PC: make the frame", "send": "send it", "draw": "board draws", "frame": "a frame",
           "lag": "keys to screen", "triangles": "triangles", "vertices": "vertices", "kB": "kB",
-          "light": "kB of light maps"}
+          "light": "kB of light maps", "models": "models", "left_out": "models left out"}
+WHOLE = "triangles", "vertices", "models", "left_out"                  # (numbers without a part behind the point)
 
 
 class Frames:
@@ -311,16 +385,16 @@ class Frames:
         """Draw one. Returns the Rows, by frame number, of those that were finished meanwhile: none, one or two."""
         number = self.board.count
         stats, choose = self.view.draw(eye, yaw, pitch)
-        self.made[number] = stats, choose
+        self.made[number] = stats, choose, self.view.models, self.view.left_out
         return self.finished()
 
     def finished(self):
         rows = {}
         for took in list(self.board.timings)[-2:]:
             if took.number in self.made:
-                stats, choose = self.made.pop(took.number)
+                stats, choose, *models = self.made.pop(took.number)
                 rows[took.number] = Row(1000 * choose, 1000 * stats.prepare, took.send, took.draw, took.frame, took.lag,
-                                        stats.triangles, stats.vertices, 2 * stats.words / 1000, 2 * stats.texels / 1000)
+                                        stats.triangles, stats.vertices, 2 * stats.words / 1000, 2 * stats.texels / 1000, *models)
         return rows
 
 
@@ -347,7 +421,7 @@ def table(rows, percents=((50, "median"), (95, "95%"), (100, "most"))):
     numbers = np.percentile(np.array(rows), [percent for percent, _ in percents], axis=0)
     lines = [f"{'':20}" + "".join(f"{name:>8}" for _, name in percents)]
     for n, field in enumerate(Row._fields):
-        digits = 0 if field in ("triangles", "vertices") else 1
+        digits = 0 if field in WHOLE else 1
         lines.append(f"{CALLED[field]:20}" + "".join(f"{number:8.{digits}f}" for number in numbers[:, n]))
     return lines
 
@@ -358,7 +432,7 @@ def fly(view, board, flyer, minutes=5.0, filter="game"):
     import pygame
 
     pygame.init()
-    window = pygame.display.set_mode((520, 344))
+    window = pygame.display.set_mode((520, 392))
     pygame.display.set_caption("quake: click here for keys and mouse")
     font = pygame.font.SysFont("monospace", 16)
     # Ctrl-C ends it between two frames: in the middle of one, the board would take what it is sent next for the rest of it.
@@ -422,7 +496,7 @@ def fly(view, board, flyer, minutes=5.0, filter="game"):
     if not stop:
         print(f"{minutes:g} minutes are over")
     if every:
-        print(f"{len(every)} frames")
+        print(f"{len(every)} frames; {left_out([row.left_out for row in every])}")
         print("\n".join(table(every)))
         for name, rows in by_filter.items():
             if rows:
@@ -453,7 +527,7 @@ def bench(view, board, count):
         rows = [row for number, row in rows.items() if number in counted]
         frames = np.array([row.frame for row in rows])
         print(f"{'overlapped' if board.overlap else 'one at a time'}, {len(rows)} frames: {1000 / frames.mean():.1f} a second, "
-              f"{(frames < 1500 * REFRESH).mean():.0%} of them one refresh of the screen after the one before")
+              f"{(frames < 1500 * REFRESH).mean():.0%} of them one refresh of the screen after the one before; {left_out([row.left_out for row in rows])}")
         print("\n".join("  " + line for line in table(rows)))
 
 
@@ -465,7 +539,7 @@ def compare(view, board, eye, yaw, pitch, gamma, filter="game", seconds=0.0):
         view.draw(eye, yaw, pitch)
     got = board.picture()
     model = ModelBoard()
-    right = View(gl.GL(model), view.level, gamma)
+    right = View(gl.GL(model), view.level, gamma, view.things)
     right.filter(filter)
     right.seconds = seconds
     right.draw(eye, yaw, pitch)
@@ -493,7 +567,10 @@ def main():
     parser.add_argument("--filter", choices=FILTERS, default="game", help="how the textures are looked up, to begin with (default game)")
     parser.add_argument("--join", type=int, default=4, metavar="LIGHT", help="faces of one flat surface share corners, and so are fewer vertices, where their light maps "
                         "differ by no more than this, of 255 and before --gamma (default 4; 0: only where they are the same; 255: all; -1: none)")
-    parser.add_argument("--still", action="store_true", help="nothing moves: no waves in the water, and the lights as at the level's start")
+    parser.add_argument("--still", action="store_true", help="nothing moves: no waves in the water, and lights and monsters as at the level's start")
+    parser.add_argument("--skill", choices=SKILLS, default="medium", help="which monsters and things are there (default medium, as in the game; hard: more monsters)")
+    parser.add_argument("--gun", action="store_true", help="the gun in the player's hand, and no crosshair: 145 vertices and 140 triangles more in each frame")
+    parser.add_argument("--empty", action="store_true", help="no monsters, no things, no gun and no crosshair")
     parser.add_argument("--time", type=float, default=1.0, metavar="SECONDS", help="with --model or --compare: how long the level has been going on (default 1)")
     parser.add_argument("--overlap", action="store_true", help="begin with the next frame made while this one is drawn")
     parser.add_argument("--minutes", type=float, default=5.0, help="flying ends by itself after so many, as others may wait for the board (default 5)")
@@ -508,14 +585,18 @@ def main():
     if f"maps/{args.map}.bsp" not in pak:
         parser.error("levels there: " + " ".join(name[5:-4] for name in pak.names(r"maps/.*\.bsp")))
     level = (JoinedLevel if args.still else AnimatedLevel)(pak, args.map, args.join)
+    things = None if args.empty else Things(pak, level, args.skill, gun=GUN if args.gun else None)
     eye, yaw = level.start()
     eye, yaw = args.at or eye, yaw if args.yaw is None else args.yaw
 
     def ready(board):
         started = time.perf_counter()
-        view = View(gl.GL(board), level, args.gamma)
+        view = View(gl.GL(board), level, args.gamma, things)
         print(f"{args.map}: {len(level.counts)} faces, {len(view.textures)} textures, {len(view.pages)} pages of light maps; "
               f"{(view.gl.next - gl.TEXTURES) / 1e6:.2f} million words of textures, there in {time.perf_counter() - started:.1f} s; {args.filter}")
+        if things:
+            print(f"{len(things.things)} monsters and things, {args.skill}, {len(things.skins)} skins"
+                  + (": not known: " + ", ".join(f"{count} {name}" for name, count in things.unknown.items()) if things.unknown else ""))
         view.filter(args.filter)
         return view
 
@@ -528,6 +609,8 @@ def main():
         view.seconds = args.time
         stats, made = view.draw(eye, yaw, args.pitch)
         print(f"seen: {stats.polygons} polygons in {stats.calls} draw calls; in view {stats.drawn}, {stats.clipped} of them cut")
+        if things:
+            print("things: " + ", ".join(f"{count} {what}" for what, count in things.counts.items()) + f"; {view.models} drawn, {view.left_out} left out")
         print("the frame: " + ", ".join(f"{getattr(stats, name)} of {most} {name}" for name, most in gl.MAX.items()) + f"; {2 * stats.words / 1000:.1f} kB")
         print(f"PC: {1000 * made:.1f} ms to choose, {1000 * stats.prepare:.1f} ms to make the frame")
         print("the model: " + ", ".join(f"{name} {value}" for name, value in board.counts.items()) + f"; drawn in {stats.send:.1f} s")

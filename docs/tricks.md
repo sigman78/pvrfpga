@@ -153,7 +153,7 @@ between them, as it knows what is in those. The program need not know the order 
 (`tex_sub_image_2d` in `sw/host/gl.py`). *Applies* to anything that is written again and again over a link where each write has a price.
 
 **26. Where a table says maybe, ask a second time.** What a level's table lets through is all that may be seen from anywhere near by; for a model it is worth a dozen or more straight lines from the eye to its corners, through the level's own tree. 58 to 64% of the models went, none that showed a pixel in 288 tries, for about 1 ms with
-all lines in one call (`hist/2026-12-29-monsters-counted.md`; counted, not in the demo yet). *Applies* to what is dear to draw and cheap to test: not to single walls.
+all lines in one call (`hist/2026-12-29-monsters-counted.md`; in the demo since `hist/2026-12-29-monsters-drawn.md`). Three things to get right: begin the lines at the near plane, not at the eye; rock that a line begins in hides nothing, since it has no inside that is drawn; and spread the ends over the surface, always the point farthest from those taken, so that more lines can only find more. *Applies* to what is dear to draw and cheap to test: not to single walls.
 
 ## What looked good and was not
 

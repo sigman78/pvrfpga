@@ -55,7 +55,7 @@ coverage -> depth test -> [visible triangle per pixel] -> colour and S,T,Q plane
 | LIM-4 | Colour buffer with alpha, or 8 bits a channel | the memory word is 16 bits. Within a tile the colours have 8 bits a channel (OUT-15) | `NO?` |
 | LIM-5 | `MAX_TRIANGLES` | 4,095 a frame (12-bit tag, `0xFFF` reserved) | `OK` |
 | LIM-6 | 14-bit tags (16,383 triangles) | `goal-10k-tri.md`, idea 9 | `PLAN` |
-| LIM-7 | `MAX_VERTICES` | 4,096 a frame (12-bit index). With monsters too few for about 1% of the views of a level of Quake 2, 6,361 at most on foot (`hist/2026-12-29-monsters-counted.md`). 6,144 would take about 30 of 40 free block RAMs, 8,192 do not fit | `OK`; more: `?` |
+| LIM-7 | `MAX_VERTICES` | 4,096 a frame (12-bit index). With monsters too few for about 1% of the views of a level of Quake 2, 6,361 at most on foot (`hist/2026-12-29-monsters-counted.md`); enough for nearly all, 8 of 89,824 frames are beyond, if the PC leaves out models behind walls and nobody moves (`hist/2026-12-29-monsters-drawn.md`). 6,144 would take about 30 of 40 free block RAMs, 8,192 do not fit | `OK`; more: `?` |
 | LIM-8 | `MAX_MATERIALS` | 256 a frame | `OK` |
 | LIM-9 | `MAX_ENTRIES` (tile list entries, summed over tiles) | 16,384; no limit per tile | `OK` |
 | LIM-10 | Tile size | 32 x 32 pixels | `OK` |

@@ -60,7 +60,7 @@ class FrameTooLarge(ValueError):
 
 
 # The state that a draw call is made in. (Not the matrices: those are kept beside it.)
-State = collections.namedtuple("State", "texture0 texture1 combine blend blend_func depth_test depth_mask depth_func color")
+State = collections.namedtuple("State", "texture0 texture1 combine blend blend_func depth_test depth_mask depth_func color depth_range", defaults=((0.0, 1.0),))
 TextureImage = collections.namedtuple("TextureImage", "base width height mipmap clamp")
 Stats = collections.namedtuple("Stats", "calls polygons drawn clipped triangles vertices materials entries words prepare send texels")
 Stats.__doc__ = """What a flush() did. `calls` and `polygons`: given to it. `drawn`: the polygons of them that were in
@@ -291,6 +291,10 @@ class GL:
     def depth_mask(self, on):
         self._set(depth_mask=bool(on))
 
+    def depth_range(self, near, far):
+        """glDepthRange: which part of the depths, 0 to 1, what is drawn takes up. What gets a part of its own, before the others', is in front of them all."""
+        self._set(depth_range=(min(max(float(near), 0.0), 1.0), min(max(float(far), 0.0), 1.0)))
+
     def color(self, red, green, blue, alpha=1.0):
         """The colour, 0 to 1, of what is drawn without an array of colours."""
         self._set(color=(red, green, blue, alpha))
@@ -459,7 +463,12 @@ class GL:
             shift = np.where(far & ~clamps[call_of], sizes[call_of] * np.floor((low + high) / 2 / sizes[call_of] + 0.5), 0)
             texels -= np.repeat(shift, counts, axis=0)
         corners, texels, xy = corners[used], texels[used], xy[used]
-        z = np.clip(np.rint(1 + (corners[:, 2] / corners[:, 3] + 1) / 2 * 65533), 1, 65534)
+        depth = (corners[:, 2] / corners[:, 3] + 1) / 2
+        ranges = [state.depth_range for state, *_ in calls]
+        if any(part != (0.0, 1.0) for part in ranges):
+            near, far = np.array(ranges)[np.repeat(call_of, counts)[used]].T
+            depth = near + np.clip(depth, 0, 1) * (far - near)
+        z = np.clip(np.rint(1 + depth * 65533), 1, 65534)
 
         # 1/w as 24 bits, the first of them 1, and how often it was doubled for that; 1/2 to 1 for the vertex nearest the eye.
         over_w = 1 / corners[:, 3]

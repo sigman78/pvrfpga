@@ -23,12 +23,12 @@ import refmodel  # noqa: E402
 SKY_COLOURS = {"rt": (255, 0, 0), "lf": (0, 255, 0), "bk": (255, 255, 0), "ft": (0, 255, 255), "up": (0, 0, 255), "dn": (255, 0, 255)}
 
 
-def small_level(more="", floor=((0,), (128,)), pools=False):
+def small_level(more="", floor=((0,), (128,)), pools=False, others=None):
     """A .pak with a level of two rooms side by side, open to each other: A, x from -64 to 64, and B, from 64 to 192. Both are 128
     wide and high. B has sky for a ceiling and glass across it. From A only A is seen (so the file says), from B both. In A there is a door, whose place is
     given by its origin, and a trigger; and a light that is switched off lights A's floor.
 
-    For test_animated.py: `more` things; the styles and light of B's `floor`; and `pools`: water across A, 13, which shows what is behind, and across B, 14, which does not."""
+    For test_animated.py: `more` things; the styles and light of B's `floor`; and `pools`: water across A, 13, which shows what is behind, and across B, 14, which does not. For test_things.py: `others`, more files by name."""
     planes, points, edges, surf_edges, faces, lighting = [], [], [(0, 0)], [], [], bytearray()
     texinfo = [("wall", 0), ("sky", bsp.SURF_SKY | bsp.SURF_NODRAW), ("glass", bsp.SURF_TRANS33), ("hidden", bsp.SURF_NODRAW),
                ("water", bsp.SURF_WARP | bsp.SURF_TRANS33), ("slime", bsp.SURF_WARP)]
@@ -88,7 +88,10 @@ def small_level(more="", floor=((0,), (128,)), pools=False):
 
     walls = [plane((1, 0, 0), -64), plane((-1, 0, 0), -192), plane((0, 1, 0), -64), plane((0, -1, 0), -64), plane((0, 0, 1), 0), plane((0, 0, -1), -128)]
     middle = plane((1, 0, 0), 64)
-    nodes = [struct.pack("<3i6h2H", wall, n + 1, -1, *[0] * 6, 0, 0) for n, wall in enumerate(walls)] + [struct.pack("<3i6h2H", middle, -3, -2, *[0] * 6, 0, 0)]
+    # First between the rooms, and then each room's six walls; at the floors, 5 and 11, are their faces.
+    nodes = [struct.pack("<3i6h2H", middle, 7, 1, *[0] * 6, 0, 0)]
+    for room, floor_face in ((-2, 3), (-3, 8)):
+        nodes += [struct.pack("<3i6h2H", wall, len(nodes) + n + 1 if n < 5 else room, -1, *[0] * 6, *((floor_face, 1) if n == 4 else (0, 0))) for n, wall in enumerate(walls)]
     leaves = [(1, -1, 0, 0), (0, 0, 0, 6), (0, 1, 6, 7)] if pools else [(1, -1, 0, 0), (0, 0, 0, 5), (0, 1, 5, 6)]              # rock, A, B
     # 26 clusters, of which only two are somewhere. A row has four bytes, and two of them that are 0 are packed: a 0 and how many.
     vis = struct.pack("<i52i", 26, 212, 212, *[216, 216] * 25) + bytes([1, 0, 2, 2, 3, 0, 2, 2])
@@ -124,7 +127,7 @@ def small_level(more="", floor=((0,), (128,)), pools=False):
     palette = bytearray(768)
     palette[3:6], palette[6:9] = bytes([200, 100, 50]), bytes([0, 255, 0])
     files = {"maps/small.bsp": head + body, "textures/wall.wal": wal("wall", 1), "textures/glass.wal": wal("glass", 2), "pics/colormap.pcx": bytes(palette)}
-    files.update({f"env/s_{side}.tga": sky.getvalue() for side, sky in skies.items()})
+    files.update({f"env/s_{side}.tga": sky.getvalue() for side, sky in skies.items()} | (others or {}))
     data, table = b"", b""
     for name, content in files.items():
         table += struct.pack("<56s2i", name.encode(), 12 + len(data), len(content))

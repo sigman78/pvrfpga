@@ -1,13 +1,13 @@
 # What Quake 2 needs: slow, and missing
 
-Step 3 of the demo to walk through (steps 1 and 2: `hist/2026-12-29-quake-level-on-the-model.md`, `hist/2026-12-29-quake-level-by-keyboard.md`). It is for deciding what comes next. Built since: shared corners (`hist/2026-12-29-shared-corners.md`), water and lights that move (`hist/2026-12-29-water-and-lights.md`).
+Step 3 of the demo to walk through (steps 1 and 2: `hist/2026-12-29-quake-level-on-the-model.md`, `hist/2026-12-29-quake-level-by-keyboard.md`). It is for deciding what comes next. Built since: shared corners (`hist/2026-12-29-shared-corners.md`), water and lights that move (`hist/2026-12-29-water-and-lights.md`), monsters, things and the gun as they stand at the start (`hist/2026-12-29-monsters-drawn.md`).
 *Board*: measured there. *Counted*: from the game's files, on the PC or the model. *Estimate*: arithmetic. 2026-12-29.
 
 ## In short
 
 - **The board is fast enough** for the levels: 6.9 ms of drawing in the middle and 9.4 at most with the game's own filter (`--bench`), of 16.8. (With trilinear filtering 8.1 and 11.7, and 15.2 at most in a flight.)
 - **No drawing function of the game is missing in the gateware.** What is missing is in `gl.py`, or is a limit.
-- **The first wall is the number of vertices**, 4,096 a frame. One level went beyond it by itself in one place, until faces shared their corners: 3,508 at most then, and 3,742 with water that moves. With monsters all three do, in about one view of 100 before a shot is fired.
+- **The first wall is the number of vertices**, 4,096 a frame. One level went beyond it by itself in one place, until faces shared their corners: 3,508 at most then, and 3,742 with water that moves. With monsters all three do, in about one view of 100 before a shot is fired; without the monsters behind walls, 8 of 89,824 frames. The most that one view needs then: 5,026 vertices and 4,069 triangles.
 
 ## Limits
 
@@ -29,7 +29,7 @@ What helps:
 | --- | --- | --- | --- |
 | **Faces of one flat surface share their corners: done.** Their light maps lie together where they agree (`hist/2026-12-29-shared-corners.md`) | the level's down by 16 to 17%, and by 24 to 27% if they are joined where they do not agree too (*counted*, whole frames). | PC | no |
 | Triangles turned away left out (counted in the table above already) | a model's down by about a third, its triangles by half; without it 4 to 6% of the views on hard are beyond | PC | no |
-| **Models behind walls left out**: a straight line from the eye to some of its corners | about 60% of the models sent. One of 10,941 random views is beyond then, but the fullest places still, with up to 4,873 on foot and 5,253 flying (and 4,002 and 4,256 triangles); in a fight 2 to 5% of the views (*estimate*). About 1 ms of the PC | PC | no |
+| **Models behind walls left out: done.** 48 straight lines from the near plane to points all over it | about 60% of the models sent. One of 10,941 random views is beyond then, but the fullest places still, with up to 4,873 on foot and 5,253 flying (and 4,002 and 4,256 triangles); in a fight 2 to 5% of the views (*estimate*). As built: 8 of 89,824 frames, *counted*. 1.2 ms of the PC in the middle, 2.6 to 3.7 at 95% | PC | no |
 | Things behind a shut door left out, as the game does | in one of the three fullest places more than half of the things' vertices, in the others a tenth and none; and what of the level is there | PC | no |
 | **6,144 vertices** | enough for all that was counted, and for the fight in all random views, if models behind walls are left out; not for a fight at the fullest place of `demo1` (about 6,400, *estimate*) | frame format, 30 of the 40 block RAMs that are free, *estimate*. As many triangles as well: 43, do not fit as they are laid out | yes |
 | 8,192 vertices | more than needed | 56 block RAMs: do not fit | yes |
@@ -50,9 +50,9 @@ Against the source of the game's own renderer (`ref_gl`, published by id Softwar
 
 | In the game | The board | `gl.py`, `quake.py` |
 | --- | --- | --- |
-| Monsters, things, the gun: triangles with a skin, a colour at each vertex, a pose between two | has it | the reader of the models and their poses |
+| Monsters, things, the gun: triangles with a skin, a colour at each vertex, a pose between two | has it | **done**, as they stand at the start (`md2.py`, `things.py`). Walking, shooting and dying are the game's logic |
 | Skins of 308 x 194 and the like | powers of two (TEX-25) | made smaller, as the game itself does |
-| The gun in front of walls (`glDepthRange`) | has it | depth scaled on the PC |
+| The gun in front of walls (`glDepthRange`) | has it | **done** (`depth_range`, `--gun`): depth scaled on the PC. By default a crosshair, 137 vertices less |
 | Particles | as triangles, their alpha at the vertices | as for monsters; 3 vertices each |
 | Pictures with holes: numbers, crosshair, sprites (`glAlphaFunc`) | has it (TEX-2, DEP-10) | textures with alpha, the alpha test |
 | Red when hit, blue under water: a translucent sheet over all | has it | has it |
@@ -68,5 +68,4 @@ Needed for nothing by default: `GL_GEQUAL` (only with `gl_ztrick`, which is off)
 
 ## What I would do next
 
-**Draw the monsters, things and the gun with the 4,096 vertices there are**, as they stand at the start: the reader of the models in the demo, turned-away triangles and models behind walls left out, and where a frame is still too large the farthest models left out, with a count of how often.
-That is all on the PC. Then 6,144 vertices, if that count says so: it is a new frame format and a fuller chip, and should rest on frames that were played. The pace (begin later) after that or in between; it changes nothing else.
+**The pace** (begin later): it changes nothing else, and takes off lag. The monsters are on the board: overlapped they cost no frames, one at a time up to 5 a second. **6,144 vertices I would leave for now** (open: the user's to decide): with everybody standing still 8 of 89,824 frames are too large (`hist/2026-12-29-monsters-drawn.md`). It is a new frame format and a fuller chip, and should wait for monsters that move and shoot, or for frames that were played.

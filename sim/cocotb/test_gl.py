@@ -478,6 +478,29 @@ def test_without_the_depth_test_no_depth_is_left(gl):
     assert middle(picture(gl)) == (0, 255, 0)
 
 
+def test_a_part_of_the_depths(gl):
+    """What has the front three tenths is in front of what is nearer and has all; and it takes no material of its own, nor another colour."""
+    red, green = np.tile((1.0, 0, 0, 1), (4, 1)), np.tile((0, 1.0, 0, 1), (4, 1))
+    gl.enable("depth_test")
+    for part, front in (((0, 0.3), [255, 0, 0]), ((0, 1), [0, 255, 0]), ((-1, 0.6), [0, 255, 0]), ((0.9, 7), [0, 255, 0]), ((0.95, 1), [0, 255, 0])):
+        gl.clear()
+        draw(gl, flat(0.0, right=-0.99999), colors=red)               # (too narrow for a pixel: its vertices are not sent)
+        gl.depth_range(*part)
+        draw(gl, flat(0.6, right=0.0), colors=red)
+        gl.depth_range(0, 1)
+        draw(gl, flat(-0.2), colors=green)
+        stats = gl.flush()
+        assert stats.materials == 1 and gl.board.image[240, 100].tolist() == front and gl.board.image[240, 500].tolist() == [0, 255, 0], part
+    for other, front in ((0.19, [0, 255, 0]), (0.21, [255, 0, 0])):    # 0.4 is 0.7 of the way, and that in the middle half is 0.6 of all: 0.2
+        gl.clear()
+        gl.depth_range(0.25, 0.75)
+        draw(gl, flat(0.4), colors=red)
+        gl.depth_range(0, 1)
+        draw(gl, flat(other), colors=green)
+        gl.flush()
+        assert gl.board.image[240, 100].tolist() == front
+
+
 def test_at_the_same_depth_lequal_draws_and_less_does_not(gl):
     for func, want in (("less", (255, 0, 0)), ("lequal", (0, 255, 0))):
         gl.depth_func("less")

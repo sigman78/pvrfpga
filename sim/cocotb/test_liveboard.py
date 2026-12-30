@@ -199,6 +199,8 @@ def test_the_display_s_clock_from_what_it_says():
 class Room:
     """What quake.View does, for a level that is one wall."""
 
+    models = left_out = 0
+
     def __init__(self, board):
         self.gl, self.eyes, self.board, self.overlaps, self.filters, self.times = gl.GL(board), [], board, [], [], []
 
@@ -363,7 +365,7 @@ def test_a_picture_that_stands_still_is_said_in_the_window(clock, monkeypatch, c
     still = {n for n, text in written if "NOT DRAWN" in text}
     assert room.filters == [(0, "game")] and still == {45, 60, 75, 90} and any("triangles (at most 4095)" in text for _, text in written)
     said = capsys.readouterr().out
-    assert said.count("not drawn") == 1 and "101 frames\n" in said and len(link.drawn) == 101
+    assert said.count("not drawn") == 1 and "101 frames; models left out, the farthest, in 0 of 101\n" in said and len(link.drawn) == 101
 
 
 def test_inside_is_what_the_level_s_own_lookup_says():
@@ -454,10 +456,11 @@ class MovingLevel(StillLevel):
 class SmallView:
     """A picture on the wall, larger or smaller with the direction; and with the time a corner of it is another."""
 
-    times = []
+    times, with_things, models, left_out = [], [], 3, 0
 
-    def __init__(self, context, level, gamma=1.0):
-        self.gl, self.level, self.pages, self.seconds = context, level, [], 0.0
+    def __init__(self, context, level, gamma=1.0, things=None):
+        self.gl, self.level, self.pages, self.seconds, self.things = context, level, [], 0.0, things
+        self.with_things.append(things)
         self.textures = {0: context.tex_image_2d(np.random.default_rng(8).random((64, 64, 3)))}
         self.corner = context.tex_image_2d(np.zeros((16, 16, 3)), mipmap=False)
         self.times.append([])
@@ -477,6 +480,13 @@ class SmallView:
         return self.gl.flush(), 0.001
 
 
+class SomeThings:
+    things, skins, unknown, counts = [1, 2], ["a"], {"misc_z": 3}, {"sent": 2, "reached": 1}
+
+    def __init__(self, _pak, level, skill, gun):
+        self.level, self.skill, self.gun = level, skill, gun
+
+
 @pytest.fixture
 def started(monkeypatch):
     test_hostlink.Chip.board = board = DrawsAsTheModel()
@@ -487,6 +497,7 @@ def started(monkeypatch):
     monkeypatch.setattr(quake, "AnimatedLevel", MovingLevel)
     monkeypatch.setattr(quake, "JoinedLevel", StillLevel)
     monkeypatch.setattr(quake, "View", SmallView)
+    monkeypatch.setattr(quake, "Things", SomeThings)
     monkeypatch.setattr(quake, "Pak", lambda path: ["maps/demo1.bsp"])
 
     def start(*args):
@@ -523,6 +534,17 @@ def test_compare_draws_the_moments_before_on_the_board_only(started, capsys):
 def test_which_level_it_is_and_which_faces_are_joined(started, args, want):
     _board, start = started
     assert start("--survey", *args) == 0 and StillLevel.made[-1] == want
+
+
+def test_who_is_there_and_the_same_on_both_sides_of_compare(started, capsys):
+    _board, start = started
+    for args, want in (((), "medium"), (("--skill", "hard", "--gun"), "hard"), (("--empty",), None)):
+        del SmallView.with_things[:]
+        assert start("--compare", *args) == 0
+        on_board, on_model = SmallView.with_things
+        assert on_board is on_model and (on_board and on_board.skill) == want and (not on_board or (on_board.gun is not None) == ("--gun" in args))
+        assert ("2 monsters and things" in capsys.readouterr().out) == (want is not None)
+    assert start("--model") == 0 and "2 sent, 1 reached; 3 drawn, 0 left out" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("name", quake.FILTERS)
@@ -572,10 +594,12 @@ def test_a_row_is_of_one_frame(clock, overlap):
         """As many walls as `yaw` says."""
 
         def __init__(self):
+            self.models = self.left_out = 0
             self.gl = gl.GL(board)
 
         def draw(self, eye, yaw, pitch=0.0):
             self.gl.multi_draw_arrays([4] * yaw, np.array([(-1, 1, 0), (1, 1, 0), (1, -1, 0), (-1, -1, 0)] * yaw, float))
+            self.models, self.left_out = yaw + 5, yaw + 7
             return self.gl.flush(), 0.001
     frames, rows = quake.Frames(Walls(), board), {}
     for n in range(20):
@@ -584,7 +608,7 @@ def test_a_row_is_of_one_frame(clock, overlap):
         rows |= frames.draw(None, n + 1)
     board.finish()
     rows |= frames.finished()
-    assert [rows[n].triangles for n in range(20)] == [2 * (n + 1) for n in range(20)] and not frames.made
+    assert [(rows[n].triangles, rows[n].models, rows[n].left_out) for n in range(20)] == [(2 * (n + 1), n + 6, n + 8) for n in range(20)] and not frames.made
     assert all(np.isclose(2 * timing.words / 1000, rows[timing.number].kB) for timing in board.timings)
 
 
