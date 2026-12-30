@@ -10,6 +10,8 @@
 | `hist/2026-12-29-water-and-lights.md` | What moves in that level by itself: water, flickering lights, lamps on timers (`sw/host/animated.py`); what it takes, and how light maps are written anew |
 | `texture-sharpness.md` | Why textures look soft: what is the game's, what is a mistake of ours in the MIP level, and what each setting is worth, measured |
 | `hist/2026-12-29-monsters-counted.md` | How many vertices a frame has with monsters, things and the gun; what one monster costs; what is behind walls; how many vertices the board should have |
+| `hist/2026-12-30-gamepad.md` | The Quake demo flown with a gamepad (`sw/host/pad.py`, the sibling's): the layout, what was checked |
+| `hist/2026-12-30-walking-and-doors.md` | Walking and jumping in the Quake demo (`player.py`), doors that open and are drawn moving, a sign for what limits the frame rate; walls for the games of many are gone |
 | `hist/2026-12-30-batches-of-tiles.md` | Pictures that are too much for one frame, 8,000 triangles and more, drawn in batches of tiles: how, what it takes, what it did to the clock |
 | `hist/2026-12-29-monsters-drawn.md` | Monsters, things and the gun in the demo (`sw/host/things.py`, `md2.py`): how often a frame is too large for them, which are drawn, what it takes on the PC |
 | `quake2-list.md` | What Quake 2 needs from this board: what is slow, what is missing, which limits are too low. For deciding what comes next |

@@ -18,7 +18,7 @@ Step 3 of the demo to walk through (steps 1 and 2: `hist/2026-12-29-quake-level-
 | materials | 202 | 122 to 159 | 185 | 256 |
 | list entries | 6,789 | 5,487 to 6,170 | 9,393 | 16,384 |
 
-*Counted*, all of it (`hist/2026-12-29-monsters-counted.md`). The level: 190,000 views, the best of them followed uphill, so there may be a little more still. The place is in `demo1` at about 110 515 13, looking to 130 degrees: **the picture stood still there**, and is drawn since faces share corners.
+*Counted*, all of it (`hist/2026-12-29-monsters-counted.md`), and before 2026-12-30 with walls in `demo2` and `demo3` that are only there in the games of many: views there have up to 318 vertices less now (`hist/2026-12-30-walking-and-doors.md`). The largest numbers are `demo1`'s, which has none, and stand. The level: 190,000 views, the best of them followed uphill, so there may be a little more still. The place is in `demo1` at about 110 515 13, looking to 130 degrees: **the picture stood still there**, and is drawn since faces share corners.
 
 The other columns are real frames with the game's models where the level's file puts them, on medium and hard; triangles turned away left out by the PC. **0.5 to 1.2% of the views are beyond the vertices**, mostly where the level is full by itself. In play monsters come together, the dead stay, and an explosion is some 880 vertices: with three
 soldiers and one explosion more it is 7 to 13% of the views, *estimate*. Not in it: pictures on the screen (numbers, crosshair), which take a material each.
@@ -58,7 +58,7 @@ Against the source of the game's own renderer (`ref_gl`, published by id Softwar
 | Red when hit, blue under water: a translucent sheet over all | has it | has it |
 | Lights that flicker, flashes of shots: parts of the light maps anew (`glTexSubImage2D`) | has it: memory is written | **patterns and timers done** (`animated.py`): 3.3 kB in the middle when something changes, 9.5 at most, *counted*. Flashes of shots: not yet, but the way to write a part is there (`tex_sub_image_2d`). In `demo1` 154 faces flicker by a pattern (styles 4 and 6), and 272 have lamps on timers that flash for 0.1 s every 3 to 7 s (`func_timer`, `trigger_relay`). In `demo2` and `demo3` lamps also wait for doors, buttons, monsters: that is the game's logic |
 | Water that moves, belts that run | has it | **water done** (`animated.py`): texture coordinates each frame, water in pieces of 64 units. *Counted*: near water 26 to 55 vertices more in the middle, 355 at most; the fullest view of `demo1` 3,742. No belts in the three levels |
-| Doors and lifts that move | has it | a matrix for each |
+| Doors and lifts that move | has it | **doors and buttons done** (`player.py`, `View.follow`): their corners are moved on the PC, no matrix and no draw call more. Lifts, trains and doors that swing: not yet (`hist/2026-12-30-walking-and-doors.md`) |
 | What is behind closed doors left out | | not there; the sibling counted 3% |
 | Sky in front of what is behind it | has it | a sky face hides nothing: in 13 of 900 views of the sibling's something showed that should be sky |
 

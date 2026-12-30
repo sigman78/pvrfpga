@@ -166,6 +166,7 @@ all lines in one call (`hist/2026-12-29-monsters-counted.md`; in the demo since 
 
 ## What looked good and was not
 
+- **Faults put in on purpose, and every one found.** All 36 copies failed because a program was missing in them, and no test had looked at a fault. Run one copy without a fault too, and see it pass; then 34 were found, and the other two said something (`hist/2026-12-30-walking-and-doors.md`).
 - **A test that could not fail.** The board's picture was right after textures had changed, so the cache forgets? It was right without forgetting too: the frame was large enough to push everything old out. Break on purpose what a test is for, and see it fail, before
   believing it; here it took a view of 68 texture blocks (`hist/2026-12-29-water-and-lights.md`).
 - **A saving counted by a part of what has to be equal.** Corners at the same place: 24 to 26%. Corners with the same light too: 16 to 17%. Count with the whole condition, or call it the most there can be.

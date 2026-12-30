@@ -5,6 +5,8 @@ Are 4,096 vertices a frame enough for a level of Quake 2 with what stands in it?
 **In short.** For nearly every view yes, for the fullest places no: 0.5 to 1.2% of the views are beyond, and the fullest frame found for a player on foot has 6,361 vertices (6,522 for the demo's flyer). About 60% of the monsters and things that would be sent are behind walls.
 If the PC leaves those out, one of the 10,941 random views is beyond, and the fullest places still are: 4,873 on foot. In a fight it is one view in 20 to 50, by an estimate. **6,144 vertices would do for all of that but a fight at the very fullest place; 8,192 do not fit on the chip as it is.**
 
+(Later, 2026-12-30: in `demo2` and `demo3` walls were drawn, and counted here, that are only there in the games of many. Without them views there have up to 318 vertices less, *counted*; what is said of `demo1` stands. `2026-12-30-walking-and-doors.md`.)
+
 ## What was counted
 
 Real frames of `gl.py`: the level as the demo draws it (`AnimatedLevel`, joined within 4), and each model's triangles by the same draw calls, with a colour at each vertex and each skin a texture.

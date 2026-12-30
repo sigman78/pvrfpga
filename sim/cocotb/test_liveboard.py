@@ -5,6 +5,7 @@ drawn, a register of the renderer written then, a picture drawn into that is on 
 on with every call, and here the program's clock is the same.
 """
 
+import collections
 import os
 import random
 import re
@@ -24,10 +25,13 @@ import ft232h  # noqa: E402
 import gl  # noqa: E402
 import hostlink  # noqa: E402
 import liveboard  # noqa: E402
+import pad  # noqa: E402
 import quake  # noqa: E402
 import refmodel  # noqa: E402
 import test_hostlink  # noqa: E402
+import test_player  # noqa: E402
 from liveboard import REFRESH, DisplayClock, LiveBoard  # noqa: E402
+from player import Player  # noqa: E402
 from test_hostlink import DrawingBoard  # noqa: E402
 
 
@@ -265,9 +269,13 @@ class Room:
     """What quake.View does, for a level that is one wall."""
 
     models = left_out = 0
+    level = test_player.Boxes([])
 
     def __init__(self, board):
         self.gl, self.eyes, self.board, self.overlaps, self.filters, self.times = gl.GL(board), [], board, [], [], []
+
+    def follow(self, solids):
+        self.solids = solids
 
     def filter(self, name):
         self.filters.append((len(self.eyes), name))
@@ -283,7 +291,102 @@ class Room:
         return self.gl.flush(), 0.001
 
 
-def test_flying_by_the_keys(clock, monkeypatch, capsys):
+def in_flight(room, eye, yaw):
+    return quake.Visit(room, eye, yaw, flying=True)
+
+
+class FakeController:
+    """Stands in for pygame's module of gamepads, and for the one gamepad that it has (the sibling's, sim/cocotb/test_walk.py)."""
+
+    def __init__(self):
+        self.there, self.known, self.axes, self.buttons, self.name = False, True, {}, set(), "a pad"
+
+    def init(self):
+        pass
+
+    def get_count(self):
+        return int(self.there)
+
+    def is_controller(self, n):
+        return self.known
+
+    def Controller(self, n):  # noqa: N802
+        return self
+
+    def attached(self):
+        return self.there
+
+    def get_axis(self, n):
+        return self.axes.get(n, 0)
+
+    def get_button(self, n):
+        return n in self.buttons
+
+
+@pytest.fixture
+def gamepad(monkeypatch):
+    pytest.importorskip("pygame")
+    import pygame._sdl2
+
+    fake = FakeController()
+    monkeypatch.setitem(sys.modules, "pygame._sdl2.controller", fake)
+    monkeypatch.setattr(pygame._sdl2, "controller", fake, raising=False)
+    return fake
+
+
+def test_a_stick():
+    assert pad.stick(0.1, -0.1) == (0, 0)                                 # at rest it is never quite in the middle
+    assert np.allclose(pad.stick(0, -0.96), (0, -1)) and np.allclose(pad.stick(1, 1), (0.5 ** 0.5,) * 2)
+    x, y = pad.stick(0.3, 0.4)
+    assert np.isclose(y / x, 4 / 3) and np.isclose(np.hypot(x, y), (0.5 - pad.DEAD) / (pad.FULL - pad.DEAD))
+    assert np.isclose(np.hypot(*pad.stick(0.3, 0.4, power=2)), np.hypot(x, y) ** 2)
+    assert np.hypot(*pad.stick(pad.DEAD + 0.001, 0)) < 0.01               # no jump where it begins
+
+
+def test_flying_by_the_gamepad(clock, gamepad, monkeypatch, capsys):
+    """It comes when the program runs already, does what the keys do, and when it goes nobody flies on."""
+    monkeypatch.setitem(os.environ, "SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+    link = Link(7, 0.5)
+    clock.append(link)
+    monkeypatch.setattr(quake, "time", liveboard.time)
+    board = LiveBoard(link)
+    room = Room(board)
+    monkeypatch.setattr(pygame.key, "get_pressed", lambda: collections.defaultdict(bool))
+    monkeypatch.setattr(pygame.mouse, "get_rel", lambda: (0, 0))
+    full, press = pad.FULL_SCALE, lambda button: pygame.event.Event(pygame.CONTROLLERBUTTONDOWN, button=button)
+    came, went = (pygame.event.Event(kind) for kind in (pygame.CONTROLLERDEVICEADDED, pygame.CONTROLLERDEVICEREMOVED))
+    once = {8: came, 70: press(pygame.CONTROLLER_BUTTON_START), 75: press(pygame.CONTROLLER_BUTTON_X), 80: press(pygame.CONTROLLER_BUTTON_BACK), 90: went,
+            100: pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)}
+
+    def events():
+        n = len(room.eyes)
+        gamepad.there = 8 <= n < 90
+        gamepad.axes = ({pygame.CONTROLLER_AXIS_LEFTY: -full} if n < 20 else {pygame.CONTROLLER_AXIS_LEFTY: -full // 2} if n < 30 else
+                        {pygame.CONTROLLER_AXIS_LEFTY: -full, pygame.CONTROLLER_AXIS_TRIGGERRIGHT: full} if n < 40 else
+                        {pygame.CONTROLLER_AXIS_RIGHTX: -full} if n < 50 else {pygame.CONTROLLER_AXIS_RIGHTY: -full} if n < 54 else
+                        {pygame.CONTROLLER_AXIS_LEFTX: full} if n < 60 else
+                        {pygame.CONTROLLER_AXIS_LEFTY: -full} if n >= 85 else {})
+        gamepad.buttons = {pygame.CONTROLLER_BUTTON_A} if 60 <= n < 65 else {pygame.CONTROLLER_BUTTON_B} if 65 <= n < 68 else set()
+        return [once.pop(n)] if n in once else []
+    monkeypatch.setattr(pygame.event, "get", events)
+    quake.fly(room, board, in_flight(room, (10, 20, 30), 90))
+    eyes, seconds = np.array(room.eyes), np.diff(room.times)
+    way = np.diff(eyes, axis=0) / seconds[:, None]                        # from picture n to n + 1, a second
+    speed, (aside, up) = quake.Flyer.SPEED, quake.Flyer.STICK
+    assert (eyes[:8] == eyes[0]).all() and eyes[8, 1] > eyes[0, 1]        # not there yet, and then at once
+    assert np.allclose(way[10:18, 1], speed) and np.allclose(way[31:38, 1], 3 * speed)                 # yaw 90: along y
+    assert np.allclose(way[21:28, 1], speed * (0.5 - pad.DEAD) / (pad.FULL - pad.DEAD), rtol=1e-3)     # half way out
+    assert np.allclose(way[41:48, 3], aside) and np.allclose(way[51:52, 4], up)                        # to the left, and up
+    yaw = np.radians(eyes[55, 3])
+    assert np.allclose(way[54:58, :3], speed * np.array([np.sin(yaw), -np.cos(yaw), 0]))               # to the right, and level
+    assert np.allclose(way[61:63, 2], speed) and np.allclose(way[66, 2], -speed)
+    assert (eyes[91:] == eyes[91]).all() and (way[86:88, 1] != 0).all()                                # it is gone, though the stick was out
+    assert not any(room.overlaps[:70]) and all(room.overlaps[70:]) and [name for _, name in room.filters] == ["game", list(quake.FILTERS)[1]]
+    assert f"--yaw {eyes[80, 3]:.0f} --pitch {eyes[80, 4]:.0f}" in capsys.readouterr().out
+
+
+def test_flying_by_the_keys(clock, gamepad, monkeypatch, capsys):
     monkeypatch.setitem(os.environ, "SDL_VIDEODRIVER", "dummy")
     pygame = pytest.importorskip("pygame")
     link = Link(7, 0.5)
@@ -305,7 +408,7 @@ def test_flying_by_the_keys(clock, monkeypatch, capsys):
         return [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)] if n >= 100 else []
     turns = []
     monkeypatch.setattr(pygame.event, "get", events)
-    quake.fly(room, board, quake.Flyer((10, 20, 30), 90))
+    quake.fly(room, board, in_flight(room, (10, 20, 30), 90))
     eyes = np.array(room.eyes)
     assert np.allclose(eyes[:10], (10, 20, 30, 90, 0))
     assert (np.diff(eyes[10:30, 1]) > 0).all() and np.allclose(eyes[:, [0, 2]], (10, 30), atol=1e-6)       # yaw 90: along y
@@ -316,6 +419,184 @@ def test_flying_by_the_keys(clock, monkeypatch, capsys):
     assert room.times[0] < 0.1 and (np.diff(room.times) > 0).all() and 50 * REFRESH < room.times[-1] < 300 * REFRESH
     said = capsys.readouterr().out
     assert "not drawn" in said and "4200 triangles" in said and "keys to screen" in said
+
+
+# ---- on foot and in flight -----------------------------------------------------------
+WALL, DOOR = test_player.box((-1000, 200, 0), (1000, 220, 200)), ({"classname": "func_door", "angle": "-1"}, (100, -50, 0), (108, 50, 100))
+
+
+class Hall(Room):
+    """A floor, a wall at y 200, and a door that goes up across x 100."""
+
+    level = test_player.Boxes([test_player.FLOOR, WALL], [DOOR])
+
+
+def test_walking_and_flying_go_on_from_each_other(clock):
+    clock.append(Link(7, 0.5))
+    room = Hall(LiveBoard(clock[-1]))
+    somebody = quake.Visit(room, (-50, 0, 46.5), 0)
+    assert not somebody.flying and np.allclose(somebody.eye, (-50, 0, 46.5))
+    for _ in range(12):
+        somebody.move(1 / 60, forward=1)
+    walked = somebody.eye.copy()
+    assert walked[0] > -30 and np.isclose(walked[2], 46, atol=0.6) and not room.solids.offsets.any()
+    somebody.change()
+    assert somebody.flying and np.allclose(somebody.eye, walked)
+    for _ in range(12):
+        somebody.move(1 / 60, forward=1, up=1)
+    assert np.allclose(somebody.eye - walked, np.array([1, 0, 1]) / 2 ** 0.5 * 0.2 * quake.Flyer.SPEED)
+    for _ in range(12):
+        somebody.move(1 / 60, forward=1, fast=True)
+    assert somebody.eye[0] > 100 and room.solids.offsets[0, 2] > 10          # the door opens for who flies, too, and the view has it
+    somebody.change()
+    flown = somebody.eye.copy()
+    assert not somebody.flying and np.allclose(flown, somebody.flyer.eye)
+    for _ in range(40):
+        somebody.move(1 / 60)
+    assert np.isclose(somebody.eye[2], 46, atol=0.6) and somebody.player.ground   # down on the floor again
+    somebody.move(1 / 60, up=1)
+    assert somebody.player.speed[2] > 200
+    for _ in range(60):
+        somebody.move(1 / 60, up=-1)
+    assert somebody.player.crouched and somebody.eye[2] < 24
+
+
+@pytest.mark.parametrize("eye, stands", [((0, 0, 5), True), ((0, 0, 60), True), ((0, 192, 60), True), ((0, 195, 3), True), ((0, 0, 100), False), ((-300, 0, 88), False)])
+def test_landing_where_there_is_room(clock, eye, stands):
+    """Close to the floor, a wall or the ceiling a body is put where it is in nothing, about the eye: it does not fall through. In a gap that is too low it crouches."""
+    clock.append(Link(7, 0.5))
+    room = Hall(LiveBoard(clock[-1]))
+    room.level = test_player.Boxes([test_player.FLOOR, WALL, test_player.box((-100, -100, 98), (100, 100, 130)), test_player.box((-400, -100, 58), (-200, 100, 80)),
+                                    test_player.box((-400, -100, 110), (-200, 100, 130))])
+    somebody = quake.Visit(room, eye, 0, flying=True)
+    somebody.change()
+    if eye == (0, 0, 100):                                                      # in the rock itself: there is no room
+        assert somebody.flying and np.allclose(somebody.eye, eye)
+        return
+    player = somebody.player
+    near = somebody.solids.near(player.place - 300, player.place + 300)
+    assert not somebody.flying and player.crouched == (not stands) and not len(near.touching(player.place, Player.LOW, player.high))
+    assert (player.place + Player.LOW <= eye).all() and (player.place + player.high >= eye).all()
+    assert np.linalg.norm(somebody.eye - eye) < 47
+    for _ in range(60):
+        somebody.move(1 / 60)
+    assert somebody.player.ground and somebody.player.place[2] > 23.9
+
+
+def test_who_begins_in_rock_begins_in_flight(clock):
+    clock.append(Link(7, 0.5))
+    room = Hall(LiveBoard(clock[-1]))
+    room.level = test_player.Boxes([test_player.box((-500, -500, -500), (500, 500, 500))])
+    somebody = quake.Visit(room, (0, 0, 0), 0)
+    somebody.move(1 / 60, forward=1)
+    assert somebody.flying and somebody.eye[0] > 0
+
+
+def test_walking_by_the_gamepad_and_the_keys(clock, gamepad, monkeypatch, capsys):
+    """On foot from the start; A jumps, B crouches, Y and N fly and walk again, and the place that Back prints says which."""
+    monkeypatch.setitem(os.environ, "SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+    link = Link(7, 0.5)
+    clock.append(link)
+    monkeypatch.setattr(quake, "time", liveboard.time)
+    board = LiveBoard(link)
+    room = Hall(board)
+    monkeypatch.setattr(pygame.key, "get_pressed", lambda: collections.defaultdict(bool))
+    monkeypatch.setattr(pygame.mouse, "get_rel", lambda: (0, 0))
+    full, press = pad.FULL_SCALE, lambda button: pygame.event.Event(pygame.CONTROLLERBUTTONDOWN, button=button)
+    key = lambda name: pygame.event.Event(pygame.KEYDOWN, key=name)  # noqa: E731
+    once = {0: pygame.event.Event(pygame.CONTROLLERDEVICEADDED), 139: press(pygame.CONTROLLER_BUTTON_BACK), 140: press(pygame.CONTROLLER_BUTTON_Y), 160: press(pygame.CONTROLLER_BUTTON_BACK),
+            161: key(pygame.K_n), 230: key(pygame.K_ESCAPE)}
+    gamepad.there = True
+
+    def events():
+        n = len(room.eyes)
+        gamepad.axes = {pygame.CONTROLLER_AXIS_LEFTY: -full} if n < 60 else {}
+        gamepad.buttons = {pygame.CONTROLLER_BUTTON_A} if 65 <= n < 70 or 140 <= n < 160 else {pygame.CONTROLLER_BUTTON_B} if 110 <= n < 125 else set()
+        return [once.pop(n)] if n in once else []
+    monkeypatch.setattr(pygame.event, "get", events)
+    somebody = quake.Visit(room, (-50, 0, 46.03), 0)
+    quake.fly(room, board, somebody)
+    eyes = np.array(room.eyes)
+    assert eyes[64, 0] > 120 and np.allclose(eyes[5:65, 2], 46, atol=0.1)                                    # through the door, on the floor
+    assert 80 < eyes[65:105, 2].max() < 95 and np.isclose(eyes[109, 2], 46, atol=0.1)                        # a jump
+    assert eyes[124, 2] < 25 and np.isclose(eyes[139, 2], 46, atol=1)                                        # down, and up again
+    assert eyes[159, 2] > 130 and np.isclose(eyes[229, 2], 46, atol=0.1) and not somebody.flying             # up in flight, and it falls when that is over
+    walked, flown = [line for line in capsys.readouterr().out.splitlines() if line.startswith("--at")]
+    assert "--fly" not in walked and flown.endswith("--fly")
+
+
+# ---- what the frame rate is limited by -----------------------------------------------
+def a_row(**what):
+    return quake.Row(*[0.0] * len(quake.Row._fields))._replace(**what)
+
+
+@pytest.mark.parametrize("overlap, frame, pc, link, draw, want", [
+    (True, 16.8, 5, 5, 9, None), (True, 17.2, 5, 11, 15, None), (True, 17.6, 5, 11, 15, "LINK"),
+    (True, 30, 18, 12, 14, "PC"), (True, 30, 12, 18, 14, "LINK"), (True, 30, 12, 13, 29, "FPGA"),
+    (True, 20, 11, 8, 18, "PC"),                                       # (the PC's way is the longer one, though no part of it is as long as the drawing)
+    (True, 39, 16, 15, 12, "PC + LINK"), (True, 39, 15, 16, 12, "PC + LINK"), (False, 45, 16, 15, 12, "PC + LINK"), (True, 39, 16, 13, 12, "PC"),
+    (False, 40, 10, 9, 18, "FPGA"), (False, 40, 10, 19, 11, "LINK"), (False, 40, 19, 10, 11, "PC")])
+def test_what_the_limit_is(overlap, frame, pc, link, draw, want):
+    rows = [a_row(frame=frame + more, pc=pc - more, link=link, draw=draw) for more in (-1, 1)]
+    limit = quake.limit(rows, overlap, 1 / REFRESH)
+    assert limit.what == want and np.allclose(limit[1:], (frame, pc, link, draw, max(frame - pc - link, 0)))
+    assert quake.limit(rows, overlap, 1000 / frame).what is None        # a lower target is met
+
+
+@pytest.mark.parametrize("overlap", [False, True])
+@pytest.mark.parametrize("what, slow, thinks, kilobytes, says", [("FPGA", 3.0, 0.2, 1, "LIMIT: FPGA"), ("PC", 0.3, 2.0, 1, "LIMIT: PC"), ("LINK", 0.3, 0.2, 60, "LIMIT: LINK"),
+                                                                 (None, 0.2, 0.2, 1, "ON TARGET")])
+def test_the_sign_in_the_window(clock, monkeypatch, overlap, what, slow, thinks, kilobytes, says):
+    """A board that is slow, a program that thinks long, much to send, and none of it: the sign names it, and the four parts of each frame's time are all of it."""
+    monkeypatch.setitem(os.environ, "SDL_VIDEODRIVER", "dummy")
+    pygame = pytest.importorskip("pygame")
+
+    class Quick(Link):
+        """It answers at once, but takes 30 kB a refresh."""
+
+        def _pass(self, most=0.01):
+            super()._pass(most)
+
+        def mem_write(self, addr, data):
+            super().mem_write(addr, data)
+            liveboard.time.sleep(len(data) / 30000 * REFRESH)
+    link = Quick(12, slow, quick=9)
+    clock.append(link)
+    monkeypatch.setattr(quake, "time", liveboard.time)
+    board, written, drawn = LiveBoard(link, overlap=overlap), [], []
+
+    class Font:
+        def render(self, text, *_):
+            written.append(text)
+            return pygame.Surface((8, 8))
+
+    class Slow(Room):
+        def draw(self, eye, yaw, pitch=0.0):
+            self.eyes.append(eye)
+            liveboard.time.sleep(thinks * REFRESH)
+            board.draw_frame(np.zeros(500 * kilobytes, np.uint16))
+            return gl.Stats(*[0] * len(gl.Stats._fields)), 0.001
+    room = Slow(board)
+    monkeypatch.setattr(pygame.font, "SysFont", lambda *_: Font())
+    rect = pygame.draw.rect
+    monkeypatch.setattr(pygame.draw, "rect", lambda window, colour, place: (drawn.append((colour, place)), rect(window, colour, place)))
+    monkeypatch.setattr(pygame.event, "get", lambda: [pygame.event.Event(pygame.QUIT)] if len(room.eyes) == 60 else [])
+    monkeypatch.setattr(LiveBoard, "clock_mhz", property(lambda self: 1000 / (slow * REFRESH * 1e6), lambda self, _: None), raising=False)
+    quake.fly(room, board, in_flight(room, (0, 0, 0), 0))
+    signs = [text for text in written if text.startswith(("LIMIT", "ON"))]
+    assert len(signs) == 4 and all(sign.startswith(says) for sign in signs)
+    for timing in board.timings:
+        assert np.isclose(timing.pc + timing.link + timing.fpga + timing.screen, timing.frame) and min(timing[6:]) >= 0
+    later = np.array([timing[6:] for timing in list(board.timings)[5:]]).mean(axis=0) / 1000 / REFRESH            # in refreshes
+    pc, sending, fpga, screen = later
+    assert np.isclose(pc, thinks, atol=0.1) and np.isclose(sending, kilobytes / 30 + 0.22, atol=0.09)       # (DrawingBoard takes up to 0.4 more for each)
+    assert (fpga > 1.2 if what == "FPGA" else fpga < slow + 0.2) and (screen > 0.1 if what is None else screen < 0.6)
+    # The bars: where the FPGA's begins, and that all of it is in the window.
+    ends = [(place[0], place[0] + place[2]) for colour, place in drawn if colour in quake.PARTS.values()]
+    assert ends and all(12 <= start <= end <= 549 for start, end in ends)
+    of_fpga, of_link = ([place for colour, place in drawn if colour == quake.PARTS[name]][-1] for name in ("FPGA", "LINK"))
+    assert of_fpga[0] == 12 if overlap else abs(of_fpga[0] - of_link[0] - of_link[2]) < 2.5
 
 
 # ---- the program as it is started, on a board that draws ---------------------------------
@@ -386,7 +667,7 @@ def test_the_key_f_takes_the_next_filter(clock, monkeypatch, capsys):
     room = Room(board)
     keys = {10: pygame.K_f, 20: pygame.K_f, 30: pygame.K_f, 40: pygame.K_f, 50: pygame.K_ESCAPE}
     monkeypatch.setattr(pygame.event, "get", lambda: [pygame.event.Event(pygame.KEYDOWN, key=keys.pop(len(room.eyes)))] if len(room.eyes) in keys else [])
-    quake.fly(room, board, quake.Flyer((0, 0, 0), 0), filter="game")
+    quake.fly(room, board, in_flight(room, (0, 0, 0), 0), filter="game")
     assert room.filters == [(0, "game"), (10, "sharper"), (20, "trilinear"), (30, "squares"), (40, "game")]
     said = capsys.readouterr().out
     assert all(f"textures {name}: {count} frames" in said for name, count in (("squares", 10), ("trilinear", 10), ("sharper", 10), ("game", 20)))
@@ -405,7 +686,7 @@ def test_flying_ends_by_itself_and_takes_the_mouse_only_when_clicked(clock, monk
     monkeypatch.setattr(pygame.mouse, "get_rel", lambda: (-10, 0))
     monkeypatch.setattr(pygame.event, "get", lambda: [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(5, 5))] if len(room.eyes) in (50, 60) else [])
     began = link.time
-    quake.fly(room, board, quake.Flyer((10, 20, 30), 90), minutes=0.05)
+    quake.fly(room, board, in_flight(room, (10, 20, 30), 90), minutes=0.05)
     assert 3 <= (link.time - began) * REFRESH < 3.1
     yaws = np.array(room.eyes)[:, 3]
     assert (yaws[:50] == 90).all() and (np.diff(yaws[49:]) != 0).all() and grabs == [True]
@@ -434,7 +715,7 @@ def test_a_picture_that_stands_still_is_said_in_the_window(clock, monkeypatch, c
     room = TooMuch(board)
     monkeypatch.setattr(pygame.font, "SysFont", lambda *_: Font())
     monkeypatch.setattr(pygame.event, "get", lambda: [pygame.event.Event(pygame.QUIT)] if len(room.eyes) == 150 else [])
-    quake.fly(room, board, quake.Flyer((0, 0, 0), 0))
+    quake.fly(room, board, in_flight(room, (0, 0, 0), 0))
     still = {n for n, text in written if "NOT DRAWN" in text}
     assert room.filters == [(0, "game")] and still == {45, 60, 75, 90} and any("triangles (at most 4095)" in text for _, text in written)
     said = capsys.readouterr().out
@@ -644,6 +925,18 @@ def test_bench_counts_each_frame_once_with_its_own_numbers(started, capsys):
     assert (np.diff(SmallView.times[-1]) > 0).all() and 0 <= SmallView.times[-1][0] < 0.5
     assert said.count("kB of light maps") == 2 and all(re.search(r"kB of light maps +0\.[0-5] +0\.5 +0\.5\n", half) for half in said.split("overlapped, "))
     assert board.drawn == 16 and said.count("6 frames") == 2 and "overlapped, 6" in said and "one at a time, 6" in said
+
+
+@pytest.mark.parametrize("args, overlap, flying, target", [((), True, False, 1 / REFRESH), (("--no-overlap", "--fly"), False, True, 1 / REFRESH), (("--overlap", "--target", "40"), True, False, 40),
+                                                           (("--target", "100"), True, False, 1 / REFRESH)])
+def test_how_it_begins(started, monkeypatch, args, overlap, flying, target):
+    """On foot, and with pictures that overlap, if nothing else is said; and no target is higher than the screen's."""
+    _board, start = started
+    seen = []
+    monkeypatch.setattr(quake, "Visit", lambda view, eye, yaw, pitch, flying, inside: flying)
+    monkeypatch.setattr(quake, "inside_of", lambda level: None)
+    monkeypatch.setattr(quake, "fly", lambda view, board, *how: seen.append((board.overlap, *how)))
+    assert start(*args) == 0 and seen == [(overlap, flying, 5, "game", target)]
 
 
 def test_an_older_bitstream_and_lost_bytes_are_said(started, capsys):

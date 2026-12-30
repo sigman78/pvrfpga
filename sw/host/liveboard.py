@@ -44,9 +44,11 @@ TAKES = 34 * LINE                            # after FRAMES has counted (line 49
 TOP = 35 * LINE                              #   and the first line of the picture is on its way to the screen
 TILES_X, TILES = 20, 300
 
-Timing = collections.namedtuple("Timing", "number send draw frame lag words")
+Timing = collections.namedtuple("Timing", "number send draw frame lag words pc link fpga screen")
 Timing.__doc__ = """Of one picture, in ms. `number`: which, from 0. `send`: until its words had gone (of batches: the sum). `draw`: the board's time, by its own count (the sum). `frame`: since the one before was
-handed over (the first: since input_at). `lag`: from input_at to when its first line went to the screen (the last one goes 16 ms later). `words`: of 16 bits."""
+handed over (the first: since input_at). `lag`: from input_at to when its first line went to the screen (the last one goes 16 ms later). `words`: of 16 bits.
+`pc`, `link`, `fpga`, `screen`: where the program was in the time of `frame`, which is their sum: outside of here; sending and asking; waiting for the drawing; waiting for a
+refresh of the screen. (If pictures overlap it is the next one that is made and sent in that time.)"""
 
 
 Drawing = collections.namedtuple("Drawing", "number page input_at send words last")
@@ -96,6 +98,7 @@ class LiveBoard:
         self.drawing = None            # a Drawing
         self.seen_in = None            # the refresh in which the picture handed over last is, or will be, seen
         self.before = None             # when the one before was handed over
+        self.spent, self.since = dict.fromkeys(("pc", "link", "fpga", "screen"), 0.0), self.input_at      # Timing's last four, so far, and until when
         self.link.write(PVR_TARGET, 0)
         # Whether the bitstream has batches: one from before 2026-12-30 has no such register, and reads 0 there.
         run = tiles_register(TILES - 1, 21, True)
@@ -109,10 +112,19 @@ class LiveBoard:
     def mem_write(self, addr, words):
         if addr < END:
             raise ValueError("the framebuffers and frames are there")
+        self._was("pc")
         if self.drawing:
             self._complete()
         self.link.mem_write(addr, np.asarray(words).astype("<u2").tobytes())
         self.forget = True
+        self._was("link")
+
+    def _was(self, where):
+        """The time since this was last called went there. Returns the time now."""
+        now = time.perf_counter()
+        self.spent[where] += now - self.since
+        self.since = now
+        return now
 
     def draw_frame(self, words, background=0):
         """Send a frame and have it drawn; when this returns the next one may begin."""
@@ -126,12 +138,15 @@ class LiveBoard:
 
     def _draw(self, batches, background):
         input_at, page, send, sent = self.input_at, PAGES[self.count % 3], 0.0, 0
+        if not self.count:                                  # (what was before the first picture, its textures for one, is not a part of it)
+            self.spent, self.since = dict.fromkeys(self.spent, 0.0), input_at
+        self._was("pc")
         for n, (first, last, columns, words) in enumerate(batches, 1):
             started = time.perf_counter()
             slot = SLOTS[self.sent % 2]
             self.link.mem_write(slot, np.asarray(words).astype("<u2").tobytes())
             self.link.flush()
-            send += time.perf_counter() - started
+            send += self._was("link") - started
             sent += len(words)
             if self.drawing:
                 self._complete()
@@ -142,6 +157,7 @@ class LiveBoard:
                 some = 1 << 2
             self.link.write_many(writes + [(PVR_CTRL, some | (3 if self.forget else 1))])
             self.link.flush()
+            self._was("link")
             self.drawing, self.forget = Drawing(self.count, page, input_at, send, sent, n == len(batches)), False
             self.sent += 1
         self.count += 1
@@ -152,6 +168,7 @@ class LiveBoard:
 
     def finish(self):
         """Have the last picture on the screen."""
+        self._was("pc")
         if self.drawing:
             self._complete()
         self._wait_until_shown()
@@ -172,8 +189,9 @@ class LiveBoard:
         while True:
             left = self.display.counted(self.seen_in) + TAKES + self.display.unsure() - time.perf_counter()
             if left <= 0:
-                return
+                break
             time.sleep(min(left, REFRESH))
+        self._was("screen")
 
     def _complete(self):
         """Wait for what is drawn, and if that is the end of a picture hand it to the display."""
@@ -185,6 +203,7 @@ class LiveBoard:
                 break
             if time.monotonic() > until:
                 raise HostLinkError(f"a frame did not finish in {self.TIMEOUT:.0f} s")
+        self._was("fpga")
         self.drawing = None
         if passed != self.passed:
             raise HostLinkError("the board passed over a list entry: the frame did not arrive as it was sent")
@@ -196,13 +215,13 @@ class LiveBoard:
         self._wait_until_shown()
         self.link.write_many([(FB_BASE, page)] + ([(FB_CTRL, 1)] if self.seen_in is None else []))
         count = self._frames()
-        now = time.perf_counter()
+        now = self._was("link")
         # It is seen in the next refresh. Handed over within TAKES of the count (one time in fifteen, if at any time) it is seen in this one
         # already; but whether it was within cannot be told, as an answer takes as long as that. Then the lag is said a refresh too long.
         self.seen_in = count + 1
         self.timings.append(Timing(number, 1000 * send, clocks / self.clock_mhz / 1000, 1000 * (now - (self.before or input_at)),
-                                   1000 * (self.display.counted(self.seen_in) + TOP - input_at), words))
-        self.before = now
+                                   1000 * (self.display.counted(self.seen_in) + TOP - input_at), words, **{where: 1000 * spent for where, spent in self.spent.items()}))
+        self.before, self.spent = now, dict.fromkeys(self.spent, 0.0)
 
     def picture(self):
         """What is on the screen, height x width x 3 bytes as refmodel.ModelBoard.image."""

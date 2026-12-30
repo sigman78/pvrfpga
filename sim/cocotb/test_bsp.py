@@ -1,5 +1,5 @@
 """sw/host/bsp.py, the reader of Quake 2's levels, on a level of two rooms that is made here. (No data of the game: it does not
-belong in this repository.) The level and all tests but the last are the sibling's, as the reader is: vgafpga aa073e3, sim/cocotb/test_walk.py;
+belong in this repository.) The level and most tests are the sibling's, as the reader is: vgafpga aa073e3 and, of the parts that move, 67ae232, sim/cocotb/test_walk.py;
 but a plane is in the level only once here."""
 
 import io
@@ -17,18 +17,21 @@ import bsp  # noqa: E402
 import gl  # noqa: E402
 import quake  # noqa: E402
 import refmodel  # noqa: E402
+from animated import AnimatedLevel  # noqa: E402
+from player import Solids  # noqa: E402
 
 
 # ---- a level -----------------------------------------------------------------------
 SKY_COLOURS = {"rt": (255, 0, 0), "lf": (0, 255, 0), "bk": (255, 255, 0), "ft": (0, 255, 255), "up": (0, 0, 255), "dn": (255, 0, 255)}
 
 
-def small_level(more="", floor=((0,), (128,)), pools=False, others=None):
+def small_level(more="", floor=((0,), (128,)), pools=False, others=None, door='"origin" "-40 0 8"'):
     """A .pak with a level of two rooms side by side, open to each other: A, x from -64 to 64, and B, from 64 to 192. Both are 128
     wide and high. B has sky for a ceiling and glass across it. From A only A is seen (so the file says), from B both. In A there is a door, whose place is
     given by its origin, and a trigger; and a light that is switched off lights A's floor.
 
-    For test_animated.py: `more` things; the styles and light of B's `floor`; and `pools`: water across A, 13, which shows what is behind, and across B, 14, which does not. For test_things.py: `others`, more files by name."""
+    For test_animated.py: `more` things; the styles and light of B's `floor`; and `pools`: water across A, 13, which shows what is behind, and across B, 14, which does not. For test_things.py: `others`, more files by name.
+    `door`: the door's keys. It is 8 thick, and 32 wide and high; as it is here, it stays shut."""
     planes, points, edges, surf_edges, faces, lighting = [], [], [(0, 0)], [], [], bytearray()
     texinfo = [("wall", 0), ("sky", bsp.SURF_SKY | bsp.SURF_NODRAW), ("glass", bsp.SURF_TRANS33), ("hidden", bsp.SURF_NODRAW),
                ("water", bsp.SURF_WARP | bsp.SURF_TRANS33), ("slime", bsp.SURF_WARP)]
@@ -92,23 +95,31 @@ def small_level(more="", floor=((0,), (128,)), pools=False, others=None):
     nodes = [struct.pack("<3i6h2H", middle, 7, 1, *[0] * 6, 0, 0)]
     for room, floor_face in ((-2, 3), (-3, 8)):
         nodes += [struct.pack("<3i6h2H", wall, len(nodes) + n + 1 if n < 5 else room, -1, *[0] * 6, *((floor_face, 1) if n == 4 else (0, 0))) for n, wall in enumerate(walls)]
-    leaves = [(1, -1, 0, 0), (0, 0, 0, 6), (0, 1, 6, 7)] if pools else [(1, -1, 0, 0), (0, 0, 0, 5), (0, 1, 5, 6)]              # rock, A, B
+    leaves = [(1, -1, 0, 0, 0, 1), (0, 0, 0, 6, 0, 0), (0, 1, 6, 7, 0, 0)] if pools else [(1, -1, 0, 0, 0, 1), (0, 0, 0, 5, 0, 0), (0, 1, 5, 6, 0, 0)]      # rock, A, B
+    leaves += [(1, -1, 0, 0, 1, 1), (1, -1, 0, 0, 2, 1)]                                                                       # what the door and the trigger are
+    # Brushes: the rock under the floor, the door, and the trigger.
+    brushes, sides = [], []
+    for low, high in (((-64, -64, -40), (192, 64, 0)), ((-8, -16, 0), (0, 16, 32)), ((-8, -16, 0), (0, 16, 32))):
+        brushes.append((len(sides), 6, bsp.CONTENTS_SOLID))
+        sides += [plane([sign * (n == axis) for n in range(3)], high[axis] if sign > 0 else -low[axis]) for axis in range(3) for sign in (1, -1)]
     # 26 clusters, of which only two are somewhere. A row has four bytes, and two of them that are 0 are packed: a 0 and how many.
     vis = struct.pack("<i52i", 26, 212, 212, *[216, 216] * 25) + bytes([1, 0, 2, 2, 3, 0, 2, 2])
     things = """{ "classname" "worldspawn" "sky" "s_" } { "classname" "info_player_start" "origin" "0 0 24" "angle" "180" }
         { "classname" "info_player_start" "origin" "128 0 24" "targetname" "back" }
         { "classname" "light" "origin" "0 0 90" "style" "32" "spawnflags" "1" "targetname" "lamp" }
-        { "classname" "func_door" "model" "*1" "origin" "-40 0 8" } { "classname" "trigger_once" "model" "*2" }""" + more
+        { "classname" "func_door" "model" "*1" DOOR } { "classname" "trigger_once" "model" "*2" }""".replace("DOOR", door) + more
     axes = [((0, 1, 0, 0), (0, 0, -1, 0)), ((1, 0, 0, 0), (0, 0, -1, 0)), ((1, 0, 0, 0), (0, -1, 0, 0))]
     lumps = {
         "entities": things.encode(), "planes": b"".join(planes), "vertices": b"".join(struct.pack("<3f", *p) for p in points), "visibility": vis,
         "nodes": b"".join(nodes), "faces": b"".join(faces), "lighting": bytes(lighting),
         "texinfo": b"".join(struct.pack("<8f2i32si", *s, *t, what, 0, name.encode(), -1) for s, t in axes for name, what in texinfo),
-        "leaves": b"".join(struct.pack("<i2h6h4H", contents, cluster, 0, *[0] * 6, first, count, 0, 0) for contents, cluster, first, count in leaves),
+        "leaves": b"".join(struct.pack("<i2h6h4H", contents, cluster, 0, *[0] * 6, *rest) for contents, cluster, *rest in leaves),
+        "leaf_brushes": struct.pack("<3H", 0, 1, 2), "brushes": b"".join(struct.pack("<3i", *brush) for brush in brushes),
+        "brush_sides": b"".join(struct.pack("<Hh", side, 0) for side in sides),
         "leaf_faces": struct.pack(f"<{len(of_leaves)}H", *of_leaves), "edges": b"".join(struct.pack("<2H", *edge) for edge in edges),
         "surf_edges": struct.pack(f"<{len(surf_edges)}i", *surf_edges),
-        "models": b"".join(struct.pack("<9f3i", *box, 0, 0, 0, 0, first, count)
-                           for box, first, count in (((-64, -64, 0, 192, 64, 128), 0, 11), ((0, -16, 0, 0, 16, 32), 11, 1), ((0, -16, 0, 0, 16, 32), 12, 1))),
+        "models": b"".join(struct.pack("<9f3i", *box, 0, 0, 0, head, first, count)
+                           for box, head, first, count in (((-64, -64, 0, 192, 64, 128), 0, 0, 11), ((-8, -16, 0, 0, 16, 32), -4, 11, 1), ((-8, -16, 0, 0, 16, 32), -5, 12, 1))),
     }
     head, body = b"IBSP" + struct.pack("<i", 38), b""
     for name in bsp.LUMPS:
@@ -161,8 +172,10 @@ def test_what_is_seen_from_where(level):
     assert numbers(level, level.visible(1)) == list(range(11)) + [door]
     assert numbers(level, level.visible(0, 1)) == list(range(11)) + [door]
     assert (np.diff(level.visible(1)) > 0).all()
-    ((faces, clusters),) = level.things
-    assert numbers(level, faces) == [door] and clusters.tolist() == [0]
+    (thing,) = level.things
+    assert numbers(level, thing.faces) == [door] and thing.places.tolist() == [0] and thing.number == 1
+    assert (thing.low.tolist(), thing.high.tolist()) == ([-48, -16, 8], [-40, 16, 40])
+    assert numbers(level, np.flatnonzero(level.thing_of == 0)) == [door] and (level.thing_of >= -1).all() and (level.thing_of >= 0).sum() == 1
 
 
 def test_an_eye_near_water_looks_from_both_sides(level):
@@ -244,3 +257,90 @@ def test_no_pixel_is_left_out_and_the_sky_is_where_its_faces_are(level):
             assert board.counts["background"] == 0, (eye, yaw, pitch)
     view.draw(np.array((160, 0, 50.0)), 0, 89)
     assert (np.abs(board.image[200:280, 280:360].astype(int) - SKY_COLOURS["up"]) <= 8).all()
+
+
+# ---- doors, and what else can move -----------------------------------------------------
+def other_level(tmp_path, kind=bsp.Level, **how):
+    (tmp_path / "other.pak").write_bytes(small_level(**how))
+    return kind(bsp.Pak(tmp_path / "other.pak"), "small")
+
+
+def test_where_a_door_goes():
+    size = np.zeros(3), np.array([8.0, 32, 30])
+    assert np.allclose(bsp.travel({"classname": "func_door", "angle": "90", "lip": "4"}, *size), (0, 28, 0))
+    assert np.allclose(bsp.travel({"classname": "func_door", "angle": "-1"}, *size), (0, 0, 22))                # its height, less a lip of 8
+    assert np.allclose(bsp.travel({"classname": "func_door", "angle": "-2"}, *size), (0, 0, -22))
+    assert np.allclose(bsp.travel({"classname": "func_button", "angle": "180"}, *size), (-4, 0, 0))             # (a button's is 4)
+    assert not bsp.travel({"classname": "func_wall", "angle": "90"}, *size).any() and not bsp.travel({"classname": "func_door", "lip": "9"}, *size).any()
+
+
+def test_a_door_is_seen_from_where_it_goes(tmp_path):
+    """It stands in A, and opens into B."""
+    level = other_level(tmp_path, door='"origin" "50 0 8" "angle" "0" "lip" "-40"')
+    assert level.things[0].places.tolist() == [0, 1]
+
+
+def test_brushes_of_the_level_and_its_parts(level):
+    solids = Solids(level)
+    assert solids.there.tolist() == [True, True, False] and solids.owner.tolist() == [-1, 0, -1]                # what only triggers is not in the way
+    assert solids.low[1].tolist() == [-48, -16, 8] and solids.high[1].tolist() == [-40, 16, 40]                 # the door, at its origin
+    assert solids.low[0].tolist() == [-64, -64, -40] and solids.high[0].tolist() == [192, 64, 0]
+
+
+@pytest.mark.parametrize("flags, there", [(0, True), (0x700, False), (0xF00, False), (0x200, True), (0x800, True)])
+def test_a_wall_for_the_games_of_many_is_not_there(tmp_path, flags, there):
+    level = other_level(tmp_path, more=' { "classname" "func_wall" "model" "*2" "origin" "20 0 8" "spawnflags" "%d" }' % flags)
+    assert [thing.entity["classname"] for thing in level.things] == ["func_door"] + ["func_wall"] * there
+    assert level.thing_of[level.place_of[[10, 11, 12]]].tolist() == [-1, 0, 1 if there else -1]
+
+
+@pytest.mark.parametrize("reader", [bsp.Level, AnimatedLevel])
+@pytest.mark.parametrize("kind", [bsp.LIT, bsp.CLEAR])
+def test_a_door_is_drawn_where_it_is_now(tmp_path, kind, reader):
+    """The same picture as of a level whose door is there from the start; and none when it is gone."""
+    here, there = (other_level(tmp_path, reader, door=f'"origin" "{at}"') for at in ("-40 0 8", "-20 10 28"))
+    pictures = []
+    for level, offset in ((there, None), (here, (20, 10, 20)), (here, None), (here, "gone")):
+        faces = level.things[0].faces
+        level.texture[faces] = level.texture_names.index("glass")          # another colour than the wall behind it
+        level.kind[faces], level.alpha[faces] = kind, 0.66 if kind == bsp.CLEAR else 1
+        board, solids = refmodel.ModelBoard(), Solids(level)
+        view = quake.View(gl.GL(board), level)
+        if offset == "gone":
+            solids.remove(0)
+        elif offset:
+            solids.place(0, offset)
+        view.follow(solids)
+        view.draw(np.array([20.0, 0, 40]), 180)
+        pictures.append(board.image.tobytes())
+    assert pictures[0] == pictures[1] != pictures[2] != pictures[3] != pictures[0]
+
+
+def test_a_door_that_moved_past_the_eye_turns_its_back(level):
+    """Which side of a face the eye is on is that of where it is now."""
+    view, solids = quake.View(gl.GL(refmodel.ModelBoard()), level), Solids(level)
+    eye, door = np.array([-30.0, 0, 40]), level.things[0].faces[0]
+    assert door in view.faces(eye)
+    solids.place(0, (20, 0, 0))
+    view.follow(solids)
+    assert door not in view.faces(eye) and len(view.faces(eye)) == 5       # (A's own)
+    solids.place(0, (0, 0, 0))
+    view.follow(solids)
+    assert door in view.faces(eye)
+
+
+def test_clear_things_are_sorted_by_where_they_are_now(tmp_path, monkeypatch):
+    """From far to near: the glass across B, at 128, and a door of glass, which moves from before it to behind it."""
+    level = other_level(tmp_path, door='"origin" "100 0 8"')
+    door, glass = level.things[0].faces[0], int(np.flatnonzero(level.kind == bsp.CLEAR)[0])
+    level.kind[door] = bsp.CLEAR
+    view, solids, drawn = quake.View(gl.GL(refmodel.ModelBoard()), level), Solids(level), []
+    level.normals[glass] *= -1                                              # (it is seen from B's far side here, and the door too)
+    level.dists[glass] *= -1
+    draw = view._draw
+    monkeypatch.setattr(view, "_draw", lambda faces: (drawn.append(faces.tolist()), draw(faces)))
+    for offset, want in (((0, 0, 0), [door, glass]), ((60, 0, 0), [glass, door])):
+        solids.place(0, offset)
+        view.follow(solids)
+        view.draw(np.array([185.0, 0, 40]), 180)
+        assert drawn[-1] == want
