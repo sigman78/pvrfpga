@@ -1,6 +1,6 @@
 # A frame in batches of tiles (2026-12-30)
 
-Idea 24 of `goal-10k-tri.md`, built: a picture that is too much for one frame description is sent as several, each for a run of the 300 tiles. **8,000 triangles are 13 to 18 ms a frame in simulation, with the block RAMs and the frame format of before.** Not on the board yet.
+Idea 24 of `goal-10k-tri.md`, built: a picture that is too much for one frame description is sent as several, each for a run of the 300 tiles. **8,000 triangles are 13 to 18 ms a frame in simulation, with the block RAMs and the frame format of before, and the board draws them in the same time. All pictures there are the model's too.** With the PC's part it is 17 to 18 frames a second for a whole level of Quake 2 in view, as making and sending a frame take turns.
 
 ## What it is
 
@@ -30,7 +30,7 @@ Columns are a little quicker in the game's frames and 5% slower in the hills. Th
 
 ## Checks
 
-All in simulation or on the PC.
+In simulation or on the PC; the board has a section of its own.
 
 - **Nothing changes without the bit**: 63 scenes, every log with its counts equal to the version before.
 - **Cut small on purpose**, at 700 vertices a batch: 62 scenes by columns (200 batches) and by rows (245), each the uncut picture in every pixel, with the next batch written while one is drawn. `odd` is not among them: its lists are broken on purpose, so it cannot be cut. The clocks are 1.019 and 1.030 times those of the whole frames. `make sim-render` has eleven of the scenes both ways.
@@ -60,8 +60,35 @@ Middle of 35 frames, `gl.py` alone:
 
 What to draw (which faces are seen, where the monsters are) is not in it, nor is the sending: 160 to 325 kB for these four.
 
+## On the board
+
+2026-12-30, `build/batches2/top_ulx3s.bit` (seed 3, 88.60 MHz, all four clocks met; SRAM only). `build/batches/` is the slow first version, never loaded.
+
+**What there was before is as it was.** The 30 steps of `2026-12-29-one-copy.md`, all right: both links, `memtest`, 17 scenes of 100 frames, five views of Quake. `--bench 50`, overlapped: 59.4 and 59.5 frames a second (59.5 and 59.3 with one copy), the board draws 6.9 and 6.6 ms in the middle (6.9 and 6.6). 400 frames of each of ten scenes: the middle within 0.2%.
+
+**The large frames**, 60 pictures each way, the view turning by half a degree and all that moves moving; the last one read back: **the model's in every pixel, in each of the ten lines.** With the last batch left out on purpose 64,082 pixels differ.
+
+| | batches | kB | the board draws | sending | `gl.py` | frames a second, one at a time | overlapped |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| the fullest view of `demo1` | 2 | 161 | 12.3 ms | 15.3 ms | 8.0 ms | 23.4 | 25.4 |
+| the same, models behind walls sent too | 2 | 190 | 12.9 | 17.6 | 9.8 | 24.9 | 27.9 |
+| all, `demo1` | 3 | 309 | 14.5 | 27.4 | 16.7 | 17.4 | 17.3 |
+| all, `demo2` | 3 | 311 | 12.8 | 24.2 | 18.3 | 16.8 | 17.9 |
+| all, `demo3` | 3 | 332 | 13.3 | 25.4 | 16.9 | 16.5 | 18.3 |
+| hills | 2 | 128 | 15.2 | 10.7 | 10.0 | 26.4 | 36.2 |
+| finer hills | 3 | 161 | 17.8 | 13.4 | 19.7 | 18.7 | 21.3 |
+| the fullest view, at most 700 vertices a batch | 10 | 216 | 13.1 | 20.8 | 8.6 | 20.8 | 22.0 |
+| `demo3`, 1984 912 -442, at most 700 | 4 | 86 | 8.9 | 10.7 | 4.9 | 37.5 | 42.7 |
+| `demo2`, -96 -160 22, at most 500 | 1 | 19 | 6.1 | 3.6 | 1.5 | 55.6 | 59.5 |
+
+(Middle of each; the times are of the overlapped ones. The views turn, so they are not quite those of the table above.)
+
+- **The board draws as fast as in simulation**, and 8,000 triangles in 13 to 18 ms are 55 to 77 a second for it alone.
+- **The PC is what is slow.** Of the 55 to 58 ms of a whole level it chooses what to draw for 7 (*measured* without the board), makes the frame for 17 to 18 and sends it for 24 to 27, one after the other; the rest goes for the end of the drawing and the wait for the display.
+- I had said about 20 frames a second for it as it is (*estimate*): it is 17 to 18.
+- The fullest view of `demo1` had to leave out the farthest models before. Now all are there, at 25 a second.
+
 ## Open
 
-- The board: nothing of this has been loaded. The bitstream for it is `build/batches2/top_ulx3s.bit` (seed 3, 88.60 MHz, all four clocks met); `build/batches/` is the slow first version.
-- Making a frame and sending it are still one after the other on the PC; a thread of its own for the sending is the next step towards 30 to 40 frames a second (*estimate* in the entry of the same day). A queue on the board (idea 25) would take the PC's answer between batches out.
+- **Sending in a thread of its own** on the PC, while the next frame is made: 23 to 25 ms of the PC and 24 to 27 of the link would lie beside each other, some 30 to 35 frames a second (*estimate*, a little less than the 35 said before). For more than that fewer bytes (ideas 29 to 31 and 35) and less work in `gl.py`, both. A queue on the board (idea 25) would take the PC's answer between batches out.
 - The C++ API (`sw/pvr/gpu.hpp`) does not cut; it refuses a frame that is too large, as before.
