@@ -985,6 +985,33 @@ def test_a_row_is_of_one_frame(clock, overlap):
     assert all(np.isclose(2 * timing.words / 1000, rows[timing.number].kB) for timing in board.timings)
 
 
+@pytest.mark.parametrize("overlap", [False, True])
+def test_waiting_to_write_a_light_map_is_not_choosing(clock, overlap):
+    """The PC thinks for a fifth of a refresh; that it has to wait for the drawing then, before it may write, is the FPGA's."""
+    link = Link(8, 2.0, quick=9)
+    clock.append(link)
+    board = LiveBoard(link, overlap=overlap)
+
+    class Flickers:
+        models = left_out = 0
+
+        def draw(self, eye, yaw, pitch=0.0):
+            started = liveboard.time.perf_counter()
+            liveboard.time.sleep(0.2 * REFRESH)
+            board.mem_write(liveboard.END, np.zeros(100, np.uint16))
+            choose = liveboard.time.perf_counter() - started
+            board.draw_frame(np.zeros(500, np.uint16))
+            return gl.Stats(*[0] * len(gl.Stats._fields)), choose
+    frames, rows = quake.Frames(Flickers(), board), {}
+    for _ in range(20):
+        board.input_at = liveboard.time.perf_counter()
+        rows |= frames.draw(None, 0)
+    board.finish()
+    rows |= frames.finished()
+    assert len(rows) == 20 and np.allclose([row.choose for row in rows.values()], 200 * REFRESH, atol=20 * REFRESH)
+    assert np.mean([row.fpga for row in rows.values()]) > 1500 * REFRESH
+
+
 def test_a_flyer_goes_no_faster_askew():
     for keys in ({"forward": 1}, {"forward": 1, "right": 1}, {"forward": -1, "right": 1, "up": 1}):
         flyer = quake.Flyer((0, 0, 0), 30, 40)

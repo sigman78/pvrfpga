@@ -100,6 +100,7 @@ class LiveBoard:
         self.before = None             # when the one before was handed over
         self.spent, self.since = dict.fromkeys(("pc", "link", "fpga", "screen"), 0.0), self.input_at      # Timing's last four, so far, and until when
         self.link.write(PVR_TARGET, 0)
+        self.writing = 0.0             # seconds in mem_write so far, most of them often waiting for the drawing
         # Whether the bitstream has batches: one from before 2026-12-30 has no such register, and reads 0 there.
         run = tiles_register(TILES - 1, 21, True)
         self.link.write(PVR_TILES, run)
@@ -112,12 +113,12 @@ class LiveBoard:
     def mem_write(self, addr, words):
         if addr < END:
             raise ValueError("the framebuffers and frames are there")
-        self._was("pc")
+        began = self._was("pc")
         if self.drawing:
             self._complete()
         self.link.mem_write(addr, np.asarray(words).astype("<u2").tobytes())
         self.forget = True
-        self._was("link")
+        self.writing += self._was("link") - began
 
     def _was(self, where):
         """The time since this was last called went there. Returns the time now."""

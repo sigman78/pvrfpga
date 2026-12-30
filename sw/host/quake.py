@@ -469,8 +469,9 @@ class Frames:
 
     def draw(self, eye, yaw, pitch=0.0):
         """Draw one. Returns the Rows, by frame number, of those that were finished meanwhile: none, one or two."""
-        number = self.board.count
+        number, writing = self.board.count, self.board.writing
         stats, choose = self.view.draw(eye, yaw, pitch)
+        choose -= self.board.writing - writing                         # (light maps: they are written on the way, when the board has drawn)
         self.made[number] = stats, choose, self.view.models, self.view.left_out
         return self.finished()
 

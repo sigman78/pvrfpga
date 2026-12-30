@@ -1,7 +1,7 @@
 # Walking, doors, and a sign for what is slow, in the Quake demo (2026-12-30)
 
-`quake.py` begins on foot now, doors open and are drawn moving, frames overlap by default, and the window says what keeps the frame rate from its target. All of it on the PC: the bitstream is the same.
-**Not on the board yet**: tested without one, with the model and with a made-up board.
+`quake.py` begins on foot now, doors open and are drawn moving, frames overlap by default, and the window says what keeps the frame rate from its target. All of it on the PC: the bitstream is the same,
+`build/batches2/top_ulx3s.bit`. Committed as `3bdc0fd`, and then run on the board (below).
 
 ## Walking
 
@@ -27,6 +27,24 @@ At the top of the window, large and in a colour of its own: `ON TARGET`, `LIMIT:
 - PC and link come one after the other, and the FPGA draws beside them if frames overlap. So the FPGA is the limit if it draws for longer than the other two take together (one at a time: than each of them); else it is the longer of the two, or both (`LIMIT: PC + LINK`) if they are within 15% of each other, as they are where the demo is slowest.
 
 Overlapped by default (`--no-overlap`, or O): more frames a second, but the picture comes later: 49 ms from the keys to the screen where one at a time has about 31, *board*, from before.
+
+## On the board
+
+*Measured*, 2026-12-30, monsters of `hard`. Two doors of `demo1` shut, half open and open, from both sides: the model's picture in every pixel, 12 of 12. Then 120 frames each, the view turning, ms a frame:
+
+| | | the sign | a second | PC | link | waits for the FPGA | for the screen | the FPGA draws | keys to screen |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| the level's start | overlapped | PC + LINK | 56.4 | 6.3 | 6.5 | 3.5 | 1.4 | 11.6 | 43 |
+| | one at a time | FPGA | 40.7 | 6.3 | 4.2 | 13.1 | 1.0 | 11.6 | 34 |
+| the fullest view of `demo1` | overlapped | PC + LINK | 23.7 | 16.5 | 14.7 | 10.0 | 1.0 | 14.7 | 73 |
+| | one at a time | PC + LINK | 22.1 | 16.6 | 14.7 | 13.0 | 1.0 | 14.7 | 54 |
+
+- **Overlapped, the PC still waits for the FPGA**: in the fullest view for 10 ms. Most likely that is the first of its two batches, as there are only two places for frames. It is not the screen.
+- A light map that changes is written when the board has drawn, so such a frame waits for the drawing as well, overlapped or not.
+
+**The user's walk**, `demo1`, medium, with overlap as it is by default, ended by hand after about seven and a half minutes: 26,242 frames, none left out, no late line and no byte lost. A frame took 17.0 ms in the middle and 23.0 at 95%, 44.1 at most; the board drew 8.1 and 11.4 of it; from input to screen 49 ms. All four filters were tried. How it feels is not known yet.
+
+That table said 18.6 ms for "what to draw" at 95%, more than all of the PC's part (11.2). It held the waiting before a light map is written: since then only the PC's own work is in it (`LiveBoard.writing`), with a test.
 
 ## Checked
 
