@@ -21,7 +21,8 @@ From the shell (after `source scripts/env.sh`):
     python sw/host/hostlink.py fb pattern        # a test image in the framebuffer
     python sw/host/hostlink.py fb image cat.png  # any image Pillow can open
     python sw/host/hostlink.py fb scroll         # move the image with FB_BASE
-    python sw/host/hostlink.py fb off            # back to the built-in test pattern
+    python sw/host/hostlink.py fb off            # the built-in test pattern
+    python sw/host/hostlink.py fb on --base 0xF80000    # back to the start screen, if nothing has overwritten it
     python sw/host/hostlink.py render build/scenes/town.pvrs   # the tile renderer draws a scene
     python sw/host/hostlink.py play build/scenes/demo600.pvrm  # frames of a moving scene, from the board's memory
     python sw/host/hostlink.py --link ft245 test   # any of them over the FT232H

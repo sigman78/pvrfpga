@@ -18,6 +18,7 @@ FT232H). In the second run come the tests of the two ports together.
 import os
 import random
 import re
+import sys
 from pathlib import Path
 
 import cocotb
@@ -31,6 +32,8 @@ from ft245_pc import Ft245Pc, idle
 from serial_pc import SerialPc
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "sim" / "models"))
+import start_screen_model  # noqa: E402
 LINK = os.environ.get("CORE_LINK", "uart")    # which of the two runs this is
 
 CLK_HZ = 100_000_000
@@ -643,6 +646,38 @@ async def replies_nobody_fetches(dut):
     no_model_errors(dut)
 
 
+START_BASE = 0xF80000
+
+
+@cocotb.test()
+async def start_screen_on_the_monitor(dut):
+    """After a reset the screen shows the start screen, without a word from the PC. The memory is the PC's meanwhile, too."""
+    pc = await start(dut)
+    assert await pc.read(FB_CTRL) == 1 and await pc.read(FB_BASE) == START_BASE
+    # It is not there yet: the test pattern is on, and not half a picture.
+    early = await capture_lines(dut, [0], wait_for_vsync=False)
+    assert len(set(early[0])) == 8, "not the bars of the test pattern"
+    block = [(0x6C8F * (i + 3)) & 0xFFFF for i in range(20)]
+    await mem_write(pc, 0x080000, block)
+    assert await mem_read(pc, 0x080000, len(block)) == block
+    assert cocotb.utils.get_sim_time("us") < 2000, "that was to be while the picture is written"
+    await RisingEdge(dut.video_vsync)
+
+    # From here on it is a framebuffer like any other: the PC reads it and writes into it, and the display shows both.
+    want = start_screen_model.picture()
+    row = START_BASE + 400 * FB_STRIDE + 100
+    assert await mem_read(pc, START_BASE + 200 * FB_STRIDE + 100, 20) == want[200, 100:120].tolist()
+    await mem_write(pc, row, block)
+    want[400, 100:120] = block
+    want = start_screen_model.rgb888(want).tolist()
+    lines = [0, 1, 4, 175, 176, 199, 271, 288, 295, 296, 303, 304, 400, 476, 479]
+    got = await capture_lines(dut, lines, wait_for_vsync=False)
+    for line in lines:
+        assert got[line] == [tuple(pixel) for pixel in want[line]], f"display line {line}"
+    assert await pc.read(FB_STATUS) == 0, "a line came too late"
+    no_model_errors(dut)
+
+
 # Which tests run together, by name. Each part has its own simulation.
 PARTS = {
     "registers": "registers_answer",
@@ -650,6 +685,7 @@ PARTS = {
     "framebuffer": "framebuffer_",
     "renderer": "renderer_draws_",
     "stream": "frames_sent_",
+    "start": "start_screen_",
     "ports": "link_counts_|two_ports_at_|one_port_waits_|replies_nobody_",
 }
 
@@ -662,7 +698,7 @@ def test_every_test_is_in_a_part():
 
 
 @pytest.mark.parametrize("link, part", [(link, part) for link in ("uart", "ft245") for part in PARTS
-                                        if link == "ft245" or part not in ("ports", "stream")])
+                                        if link == "ft245" or part not in ("ports", "stream", "start")])
 def test_core(link, part):
     build_dir = ROOT / "build" / "cocotb" / f"core_{link}_{part}"
     rtl = ROOT / "rtl"
@@ -705,12 +741,14 @@ def test_core(link, part):
             rtl / "mem" / "mem_same_row.sv",
             rtl / "video" / "video_timing.sv",
             rtl / "video" / "test_pattern.sv",
+            rtl / "video" / "start_screen.sv",
             rtl / "video" / "fb_regs.sv",
             rtl / "video" / "fb_scanout.sv",
             rtl / "video" / "fb_display.sv",
             rtl / "video" / "fb_fetch.sv",
         ],
         hdl_toplevel="tb_core",
+        parameters={"START_SCREEN": int(part == "start")},     # (only there: it takes 8 ms)
         build_args=["-Wall", "--timing", "--assert"],
         build_dir=build_dir,
         always=True,

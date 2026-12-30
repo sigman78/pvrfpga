@@ -13,7 +13,8 @@
 module tb_core #(
     parameter int unsigned CLK_HZ      = 100_000_000,
     parameter int unsigned UART_BAUD   = 3_000_000,  // 33 clocks a bit: 1 % faster than the PC end of the test
-    parameter int unsigned CAS_LATENCY = 2
+    parameter int unsigned CAS_LATENCY = 2,
+    parameter bit          START_SCREEN = 1'b0         // it takes 8 ms: for its own test only
 ) (
     input  logic        clk,
     input  logic        rst,
@@ -78,7 +79,8 @@ module tb_core #(
         .HOST_FIFO_DEPTH  (64),
         .FT_FIFO_DEPTH    (64),
         .SDRAM_CAS_LATENCY(CAS_LATENCY),
-        .SDRAM_READ_DELAY (CAS_LATENCY + 3)
+        .SDRAM_READ_DELAY (CAS_LATENCY + 3),
+        .START_SCREEN     (START_SCREEN)
     ) u_core (.*);
 
     // ---- the pin registers, as in sdram_pads.sv -------------------------------

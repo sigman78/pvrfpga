@@ -36,7 +36,8 @@ flowchart TB
             end
 
             fetch["fb_fetch<br/>reads one line<br/>of 640 pixels"]
-            arb["mem_arbiter<br/>6 users,<br/>display first"]
+            arb["mem_arbiter<br/>7 users,<br/>display first"]
+            start["start_screen<br/>writes a picture,<br/>once after a reset"]
             ctrl["sdram_ctrl<br/>a word per clock<br/>within a row"]
             sync["sync_ff<br/>synchronisers"]
         end
@@ -87,6 +88,7 @@ flowchart TB
     fbregs --> fetch
     memregs <-->|requests| arb
     bist <-->|requests| arb
+    start -->|"the start screen's words"| arb
     fetch <-->|requests| arb
     arb <--> ctrl
     fetch -->|pixels| linebuf
@@ -113,7 +115,7 @@ flowchart TB
     classDef board fill:#f1f5f9,stroke:#475569,color:#0f172a
     classDef ext fill:#ffffff,stroke:#334155,color:#0f172a
     classDef both fill:#e0f2f1,stroke:#0f766e,color:#0f172a
-    class host,hostft,harb,sysregs,memregs,bist,fbregs,fetch,arb,ctrl,sync sysd
+    class host,hostft,harb,sysregs,memregs,bist,fbregs,fetch,start,arb,ctrl,sync sysd
     class rregs,binner,setup,hsr,attr,shade,pipe,cache,flush rend
     class timing,pattern,display,enc pixd
     class ser,gpdi shiftd

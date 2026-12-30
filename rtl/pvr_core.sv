@@ -25,6 +25,9 @@
 // words open, and words within the open row move one per clock. With a stride
 // of two rows, a tile's 32 pixels of a line never cross a row boundary, and a
 // display line crosses exactly one, always at x = 512 - (base mod 512).
+//
+// After a reset the framebuffer is on and at START_BASE, where rtl/video/start_screen.sv puts a picture first (START_SCREEN). That takes about
+// 8 ms, and until then the test pattern is shown. Nobody waits for it: it is one more user of the memory, and then a framebuffer like any other.
 module pvr_core #(
     parameter int unsigned CLK_HZ            = 100_000_000,
     parameter int unsigned UART_BAUD         = 1_000_000,
@@ -34,6 +37,7 @@ module pvr_core #(
     parameter int unsigned FT_READ_CLOCKS    = 4,      // see rtl/host/ft245_bus.sv
     parameter int unsigned SDRAM_CAS_LATENCY = 2,
     parameter int unsigned SDRAM_READ_DELAY  = SDRAM_CAS_LATENCY,
+    parameter bit          START_SCREEN      = 1'b1,   // 0: nothing is written, and the test pattern is shown after a reset
     // Video mode, as in rtl/video/video_timing.sv: 640x480 @ 60 Hz. The
     // framebuffer has the same size.
     parameter int unsigned FB_STRIDE = 1024,
@@ -243,13 +247,15 @@ module pvr_core #(
         .led_override(led_override)
     );
 
-    // ---- memory: three users, one SDRAM controller -----------------------------
+    // ---- memory: seven users, one SDRAM controller -----------------------------
     // rtl/mem/mem_arbiter.sv shares the controller, lowest port first:
     //   0  the display, which must have each line in time
     //   1  the tile renderer's passes
     //   2  its texture cache
-    //   3  the self-test
-    //   4  the PC
+    //   3  its flush of finished tiles
+    //   4  the start screen, only after a reset
+    //   5  the self-test
+    //   6  the PC
     // Two pipeline registers, each registered in both directions, keep the
     // logic between flip-flops short enough for a 10 ns clock. One sits
     // between the PC's requests and the arbiter: those come out of the bus
@@ -298,20 +304,25 @@ module pvr_core #(
     logic [23:0] fl_req_addr;
     logic [15:0] fl_req_wdata;
 
+    logic        start_busy, start_req_valid, start_req_ready;
+    logic [23:0] start_req_addr;
+    logic [15:0] start_req_wdata;
+
     /* verilator lint_off UNUSEDSIGNAL */
-    logic [5:0]  arb_ready, arb_rsp_valid;     // (the flush only writes: no answers)
+    logic [6:0]  arb_ready, arb_rsp_valid;     // (the flush and the start screen only write: no answers)
     /* verilator lint_on UNUSEDSIGNAL */
     assign fb_req_ready   = arb_ready[0];
     assign pvr_req_ready  = arb_ready[1];
     assign tex_req_ready  = arb_ready[2];
     assign fl_req_ready   = arb_ready[3];
-    assign bist_req_ready = arb_ready[4];
-    assign pc_req_ready   = arb_ready[5];
+    assign start_req_ready = arb_ready[4];
+    assign bist_req_ready = arb_ready[5];
+    assign pc_req_ready   = arb_ready[6];
     assign fb_rsp_valid   = arb_rsp_valid[0];
     assign pvr_rsp_valid  = arb_rsp_valid[1];
     assign tex_rsp_valid  = arb_rsp_valid[2];
-    assign bist_rsp_valid = arb_rsp_valid[4];
-    assign mem_rsp_valid  = arb_rsp_valid[5];
+    assign bist_rsp_valid = arb_rsp_valid[5];
+    assign mem_rsp_valid  = arb_rsp_valid[6];
 
     wire pc_hold = bist_busy;
     assign mem_req_ready = mem_pipe_ready && !pc_hold;
@@ -327,14 +338,14 @@ module pvr_core #(
         .out_ready(pc_req_ready)
     );
 
-    mem_arbiter #(.PORTS(6), .AW(24)) u_arbiter (
+    mem_arbiter #(.PORTS(7), .AW(24)) u_arbiter (
         .clk         (clk),
         .rst         (rst),
-        .req_valid   ({pc_req_valid && !bist_busy, bist_req_valid, fl_req_valid, tex_req_valid, pvr_req_valid, fb_req_valid}),
+        .req_valid   ({pc_req_valid && !bist_busy, bist_req_valid, start_req_valid, fl_req_valid, tex_req_valid, pvr_req_valid, fb_req_valid}),
         .req_ready   (arb_ready),
-        .req_write   ({pc_req_write, bist_req_write, 1'b1, 1'b0, pvr_req_write, 1'b0}),
-        .req_addr    ({pc_req_addr, bist_req_addr, fl_req_addr, tex_req_addr, pvr_req_addr, fb_req_addr}),
-        .req_wdata   ({pc_req_wdata, bist_req_wdata, fl_req_wdata, 16'h0000, pvr_req_wdata, 16'h0000}),
+        .req_write   ({pc_req_write, bist_req_write, 1'b1, 1'b1, 1'b0, pvr_req_write, 1'b0}),
+        .req_addr    ({pc_req_addr, bist_req_addr, start_req_addr, fl_req_addr, tex_req_addr, pvr_req_addr, fb_req_addr}),
+        .req_wdata   ({pc_req_wdata, bist_req_wdata, start_req_wdata, fl_req_wdata, 16'h0000, pvr_req_wdata, 16'h0000}),
         .rsp_valid   (arb_rsp_valid),
         .rsp_rdata   (user_rdata),
         .out_valid   (sel_req_valid),
@@ -405,6 +416,23 @@ module pvr_core #(
         .rsp_rdata(user_rdata)
     );
 
+    // The start screen: a picture in a framebuffer, written once after a reset. It has the last 2^19 words of the memory, which programs come to last:
+    // textures begin at word 0, framebuffers at 0x080000 (sw/host/hostlink.py, liveboard.py). So the picture stays until a program moves FB_BASE.
+    // (A self-test over all of the memory that began in the first 8 ms after a reset would find the picture's words in place of its own.)
+    localparam logic [23:0] START_BASE = 24'hF80000;
+    if (START_SCREEN) begin : g_start
+        if (H_ACTIVE != 640 || V_ACTIVE != 480 || FB_STRIDE != 1024) begin : g_check
+            $error("pvr_core: the start screen is 640x480 pixels with 1024 words a line");
+        end
+        start_screen #(.AW(24), .BASE(START_BASE)) u_start_screen (
+            .clk, .rst, .busy(start_busy),
+            .req_valid(start_req_valid), .req_ready(start_req_ready), .req_addr(start_req_addr), .req_wdata(start_req_wdata)
+        );
+    end else begin : g_no_start
+        assign {start_busy, start_req_valid, start_req_addr, start_req_wdata} = '0;
+        wire _unused_start = &{1'b0, start_req_ready};
+    end
+
     // The controller's own reset, a clock after the others'. The reset is one register with a thousand
     // users all over the chip, and at the controller logic follows it, next to the pins; so that way gets a
     // clock of its own. At the reset's end the controller is still in it when the others start, and then waits
@@ -473,10 +501,13 @@ module pvr_core #(
     /* verilator lint_on PINCONNECTEMPTY */
 
     // ---- video: timing, test pattern, framebuffer -----------------------------
-    logic        fb_show, fb_overrun;
+    logic        fb_show, fb_shown, fb_overrun;
     logic [23:0] fb_base;
 
-    fb_regs #(.WIDTH(H_ACTIVE), .HEIGHT(V_ACTIVE), .STRIDE(FB_STRIDE), .AW(24)) u_fb_regs (
+    fb_regs #(
+        .WIDTH(H_ACTIVE), .HEIGHT(V_ACTIVE), .STRIDE(FB_STRIDE), .AW(24),
+        .SHOW_AT_START(START_SCREEN), .BASE_AT_START(START_SCREEN ? START_BASE : 24'd0)
+    ) u_fb_regs (
         .clk      (clk),
         .rst      (rst),
         .bus_valid(tgt_valid && sel_fb),
@@ -489,6 +520,10 @@ module pvr_core #(
         .base     (fb_base),
         .overrun  (fb_overrun)
     );
+
+    // Not before the start screen is there: the first lines would be asked for before the SDRAM has started, and count as late.
+    // (From a register, as it goes to the pixel clock.)
+    always_ff @(posedge clk) fb_shown <= fb_show && !start_busy && !rst;
 
     logic [XW-1:0] x;
     logic [YW-1:0] y;
@@ -512,7 +547,7 @@ module pvr_core #(
     ) u_scanout (
         .clk_sys  (clk),
         .rst_sys  (rst),
-        .show     (fb_show),
+        .show     (fb_shown),
         .base     (fb_base),
         .overrun  (fb_overrun),
         .req_valid(fb_req_valid),

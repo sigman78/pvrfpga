@@ -57,7 +57,7 @@ SDRAM_READ_DELAY ?= 6
 # reaches varies by several percent with the seed of that randomness. If a
 # build misses the clock frequency by a little, another seed may well meet it:
 #   make bit SEED=1
-# (With batches of tiles in, the first 16 all meet 83.33 MHz with the suite's tools, 84.9 to 93.6; 3 gives 88.6: docs/hist/2026-12-30-batches-of-tiles.md.
+# (With the start screen in, 15 of the first 16 meet 83.33 MHz with the suite's tools, 80.7 to 91.6; 3 gives 91.6: docs/hist/2026-12-30-start-screen.md.
 # Not placed with FAST=1 since; before, 7 of 8 did, and 4 did not.)
 SEED ?= 3
 
