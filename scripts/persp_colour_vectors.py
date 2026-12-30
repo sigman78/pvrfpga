@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Writes sim/ref_model/golden/persp_colour_vectors.txt: a colour channel in perspective as the Voodoo-class project's
-reference model (../vgafpga/sim/models/raster_model.py, perspective_colour) divides it, for the C++ model here to be
+"""Writes sim/ref_model/golden/persp_colour_vectors.txt: a colour channel in perspective as the sibling project's
+reference model (https://github.com/sigman78/fpga3d, sim/models/raster_model.py, perspective_colour) divides it, for the C++ model here to be
 held to (`pvr_ref test`). Only needed to make it again:
 
-    python scripts/persp_colour_vectors.py ../vgafpga
+    python scripts/persp_colour_vectors.py VGAFPGA      # a checkout of that project
 
 Lines (whole numbers):
     C c q channel     C, a colour times Q / 256; Q, 1 / w; the channel, 0 .. 255

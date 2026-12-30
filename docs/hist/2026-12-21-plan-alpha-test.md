@@ -1,5 +1,7 @@
 # The alpha test
 
+> Archived 2026-12-30, built. What holds now: `../design.md`, "Cut-outs".
+
 Planning document, 2026-12-21. **Decided (the user, 2026-12-21); built and run on
 the board: `hist/2026-12-22-alpha-test.md`, and step 4 `hist/2026-12-22-look-before-shading.md`.** Closes DEP-10 of `gpu-spec.md`. Numbers called estimates are estimates; the rest is counted or measured.
 

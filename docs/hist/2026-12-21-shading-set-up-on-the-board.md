@@ -1,6 +1,6 @@
 # Shading set-up on the board
 
-2026-12-21. Step 3 of "Order under the cap" in `goal-10k-tri.md`: Pass 2B no longer reads a
+2026-12-21. Step 3 of "Order under the cap" in `2026-12-30-performance-record.md`: Pass 2B no longer reads a
 shading record a triangle from the SDRAM. The board makes a triangle's colour and texture
 planes and its MIP word from the vertices, for the triangles that are visible, and starts
 on a triangle before its first pixel is due. The PC sends the frame and nothing else.

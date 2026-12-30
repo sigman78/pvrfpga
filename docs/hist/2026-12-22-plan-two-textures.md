@@ -1,5 +1,7 @@
 # Two textures on a pixel
 
+> Archived 2026-12-30, built as frame format 8 (`2026-12-22-two-textures.md`). What holds now: `../design.md`, "Two textures".
+
 **Built 2026-12-22 on branch `dual-texturing`, frame format 8: `hist/2026-12-22-two-textures.md`.** The vertex alpha and the "white" bit came with frame format 9, otherwise than planned below: the vertex alpha is one factor more and does not replace the material's, and "white" is one of six colour combine modes (`hist/2026-12-22-vertex-alpha.md`; `gpu-spec.md`, MAT-6 to MAT-8, OUT-18, is what holds). With the display's load `halls` with light maps takes 24% (bilinear) and 12% (trilinear)
 fewer clocks than with a second pass; on the board 27% (106.5 to 146.2 frames a second) and 15% (104.3 to 122.1). What follows is the planning document from before that. A prototype of the two-way cache and of both textures at each pixel is on
 the branch `multitexture`. It gave the frame times below in simulation and meets the clock in 13 of 16 placements; "The prototype" says what it is and is not.
@@ -218,7 +220,7 @@ registers, but no pixel uses it yet: the placement carries the cache and the add
 
 - **It takes no block RAM, and meets the clock once its RAMs have fixed places**: 16 of 16 seeds, 84.88 / 91.46 / 94.45 MHz, routing 2 to 5 minutes (`hist/2026-12-22-cache-floorplan.md`; one more seed hung in the placer). The table is from before that. The tag comparison is not the trouble. The routing is: 32 block RAMs give twice the words, and the placer spreads them. The slow registers are the block RAMs'
   output registers (`block_q`, slow in 15 of 15, 84.4 MHz the worst) and the second address path (`sv1_25b`, 83.2). The sibling had the same signs (slow and uneven routing) and cured them by giving its texture RAMs
-  fixed places (`../vgafpga/docs/timing-notes.md`). It took that here too, and the multipliers beside them held.
+  fixed places ([vgafpga's `docs/timing-notes.md`](https://github.com/sigman78/fpga3d/blob/main/docs/timing-notes.md)). It took that here too, and the multipliers beside them held.
 - **A first round of 16 placements was wrong.** It met the clock with every seed (85.95 the worst), but synthesis had removed the second word path, since nobody used the words. It showed only that the doubled tags are no trouble.
 - **The replacement rule is simpler.** Of a set's two blocks the one goes that was not *filled* last, one bit a set, in place of the one not *used* last. 2 to 3% more blocks in `halls` and `street`,
   none in the other scenes; 0.24% more clocks in `halls`. The old rule with two lookups was not placed.

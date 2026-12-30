@@ -1,7 +1,7 @@
 # Vertex alpha and colour combine modes (frame format 9)
 
 2026-12-22, branch `dual-texturing`. The user: alpha at the vertex next, with what the sibling can do in mixing the vertex colour and alpha with textures. Its design is
-`../vgafpga/docs/vertex-alpha.md` (ATT-06, TEX-26, TEX-37). What was built is in `../gpu-spec.md`: OUT-18, MAT-6, MAT-7, MAT-8; the bits in `sim/ref_model/indexed.hpp`.
+[vgafpga's `docs/vertex-alpha.md`](https://github.com/sigman78/fpga3d/blob/main/docs/vertex-alpha.md) (ATT-06, TEX-26, TEX-37). What was built is in `../gpu-spec.md`: OUT-18, MAT-6, MAT-7, MAT-8; the bits in `sim/ref_model/indexed.hpp`.
 
 **What there is of the sibling's, and where**
 

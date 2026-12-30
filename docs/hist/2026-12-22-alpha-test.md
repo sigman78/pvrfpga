@@ -1,7 +1,7 @@
 # The alpha test
 
 2026-12-21 and 22. The user: "lets do alpha test too - prepare a plan", then "agree, start spec and model" and
-"go ahead". The plan, with what must stay exact and why, is `../alpha-test.md`; this is what was built. In the
+"go ahead". The plan, with what must stay exact and why, is `2026-12-21-plan-alpha-test.md`; this is what was built. In the
 model, in the RTL and run on the board.
 
 ## How
@@ -76,4 +76,4 @@ held to the model in simulation only: no register counts them.
 
 ## Left
 
-- Looking at the depths before shading (`../alpha-test.md`, step 4): most of the last column.
+- Looking at the depths before shading (`2026-12-21-plan-alpha-test.md`, step 4): most of the last column.

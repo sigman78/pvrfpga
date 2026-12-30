@@ -1,7 +1,7 @@
 # Pass 2A walks by blocks
 
-2026-12-21. Step 5 of "Order under the cap" in `goal-10k-tri.md`, planned in
-`step5-walk.md`: Pass 2A no longer visits every quad of a triangle's bounding box. The
+2026-12-21. Step 5 of "Order under the cap" in `2026-12-30-performance-record.md`, planned in
+`2026-12-21-plan-walk-by-blocks.md`: Pass 2A no longer visits every quad of a triangle's bounding box. The
 tile is 4 x 4 blocks of 8 x 8 pixels, and a block is left out if the triangle has no pixel
 in it or cannot win one.
 
@@ -130,4 +130,4 @@ model's, frames 0 and 599 read back as the model's image.
 ## Left open
 
 Nearest-first order from the PC, the exact farthest depth of a block, first and last quad
-of a row: counted in `step5-walk.md`, none built. Only `large` would gain.
+of a row: counted in `2026-12-21-plan-walk-by-blocks.md`, none built. Only `large` would gain.

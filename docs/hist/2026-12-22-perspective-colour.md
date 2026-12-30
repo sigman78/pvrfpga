@@ -1,6 +1,6 @@
 # Vertex colour and alpha in perspective (frame format 10)
 
-2026-12-22, branch `perspective-colour`. The user: start it on a branch. The sibling had it on its board the same day (ATT-07; `../vgafpga/docs/perspective-colour.md`), and the arithmetic is its own.
+2026-12-22, branch `perspective-colour`. The user: start it on a branch. The sibling had it on its board the same day (ATT-07; [vgafpga's `docs/perspective-colour.md`](https://github.com/sigman78/fpga3d/blob/main/docs/perspective-colour.md)), and the arithmetic is its own.
 The specification is `../gpu-spec.md`, SHD-3.
 
 **What was wrong.** Texture coordinates were divided at each pixel, vertex colour and vertex alpha were not: halfway across the screen is not halfway across a floor. A floor of two triangles with

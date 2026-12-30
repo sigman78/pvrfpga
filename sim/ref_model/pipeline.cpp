@@ -52,7 +52,7 @@ int Hsr::triangle(const Record& r, uint16_t number, int tx, int ty, std::vector<
     int y0 = std::max(r.ymin() - TILE * ty, 0) & ~1, y1 = std::min(r.ymax() - TILE * ty, TILE - 1);
 
     // The walk goes by blocks of 8 x 8 pixels, and leaves a block out if the
-    // triangle has no pixel in it or cannot win one (docs/step5-walk.md).
+    // triangle has no pixel in it or cannot win one (docs/design.md, "The walk by blocks").
     // What that takes is worked out once a triangle: how far each edge
     // function and the depth are, from a block's first pixel, at the corner
     // pixel where they are largest and where they are smallest.

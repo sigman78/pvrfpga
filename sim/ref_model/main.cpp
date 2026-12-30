@@ -3,9 +3,13 @@
 //   pvr_ref list                         the scenes
 //   pvr_ref run SCENE [-s SEED] [-o FILE.ppm]
 //                                        draws the scene, prints what it cost
+//   pvr_ref indexed SCENE [-s SEED] [-o FILE.ppm]
+//                                        the same through the board's format (indexed.hpp), against the scene drawn
+//                                        from the PC's records: sizes, set-ups, counts, how far they are apart
+//   pvr_ref draw FILE [-o FILE.ppm]      draws frames that a program has written (sw/host/refmodel.py)
 //   pvr_ref export SCENE [-s SEED] -o FILE
 //                                        the scene as the board takes it (sw/host/hostlink.py render):
-//                                        textures, both records of each triangle, fog, and the image
+//                                        textures, the frame (indexed.hpp), fog, and the image
 //                                        and counters that are right
 //   pvr_ref frames SCENE FIRST COUNT -o FILE
 //                                        COUNT frames of a scene that moves with its seed (demo), seeds
@@ -154,7 +158,7 @@ int run_indexed(const Scene& scene, unsigned seed, const std::string& out) {
     std::printf("  the walk by blocks: %llu quads, %llu blocks looked at, %llu of them left out by depth\n",
                 (unsigned long long)s.passes.hsr.quads, (unsigned long long)s.passes.hsr.blocks,
                 (unsigned long long)s.passes.hsr.blocks_hidden);
-    // docs/step5-walk.md: quads a walk by blocks of 8 x 8 would visit (walk.hpp).
+    // Quads that other walks by blocks of 8 x 8 would visit (walk.hpp).
     for (const auto& [name, c] : {std::pair<const char*, const WalkCount&>{"as given", s.passes.walk.given},
                                   {"nearest first", s.passes.walk.sorted}}) {
         auto share = [&](uint64_t n) { return c.box ? 100.0 * double(n) / double(c.box) : 0.0; };

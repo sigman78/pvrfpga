@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Writes sim/ref_model/golden/combine_vectors.txt: how the Voodoo-class
-project's reference model (../vgafpga/sim/models/raster_model.py) mixes two
+"""Writes sim/ref_model/golden/combine_vectors.txt: how the sibling
+project's reference model (https://github.com/sigman78/fpga3d, sim/models/raster_model.py) mixes two
 textures, the vertex colour and the alphas, for the C++ model here to be held
 to (`pvr_ref test`). A file of its own beside pixel_vectors.txt: that one was
 made from an older state of the same model. Only needed to make it again:
 
-    python scripts/combine_vectors.py ../vgafpga
+    python scripts/combine_vectors.py VGAFPGA      # a checkout of that project
 
 Lines (whole numbers):
     V two mode first second r g b vertex constant leave   red green blue alpha

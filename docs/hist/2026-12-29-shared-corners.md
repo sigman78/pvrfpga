@@ -1,6 +1,6 @@
 # Faces that share their corners (2026-12-29)
 
-The first thing on the list of `quake2-list.md`: the number of vertices, 4,096 a frame, was the first wall, and one view of `demo1` went beyond it. On the PC only: no change in the frame's format or the gateware.
+The first thing on the list of `2026-12-29-quake2-list.md`: the number of vertices, 4,096 a frame, was the first wall, and one view of `demo1` went beyond it. On the PC only: no change in the frame's format or the gateware.
 On the board since the same day.
 
 ## What a corner needs to be one vertex
@@ -53,7 +53,7 @@ On the model, 24 views of each level:
 ## Found on the way
 
 - **Lights that are switched later**: whether two faces agree is judged with the lights as they are at the level's start. Faces with different lists of styles can disagree when one is switched. To be looked at when parts of the light maps are written anew
-  (`quake2-list.md`). Joining only faces with the same list is the simple way, and costs next to nothing: 19 to 63 groups of a level are cut, and 0.2 to 0.3 of the 16 to 17% are lost. **Done**, and each style compared by itself: `2026-12-29-water-and-lights.md`.
+  (`2026-12-29-quake2-list.md`). Joining only faces with the same list is the simple way, and costs next to nothing: 19 to 63 groups of a level are cut, and 0.2 to 0.3 of the 16 to 17% are lost. **Done**, and each style compared by itself: `2026-12-29-water-and-lights.md`.
 - Through the program itself (`quake.py --model --at 110 515 13 --yaw 130`): 3,411 vertices, and a picture. With `--join -1` the same view is 4,175 and an error.
 - `surfaces` in the sibling's reader says which faces are of one flat surface, but not whether they touch: the same floor can be at both ends of a level. A group here is what meets at corners.
 - `bsp.py` stays as the sibling has it. `joined.py` puts its own light maps in place of the reader's, in a class made from it.

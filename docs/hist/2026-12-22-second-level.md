@@ -1,6 +1,6 @@
 # The second MIP level only where it counts
 
-2026-12-22. Idea 19 of `../goal-10k-tri.md`, found by both reviews of dual texturing (`../multitexture.md`). The user: proceed.
+2026-12-22. Idea 19 of `../goal-10k-tri.md`, found by both reviews of dual texturing (`2026-12-22-plan-two-textures.md`). The user: proceed.
 
 ## What was wasted
 

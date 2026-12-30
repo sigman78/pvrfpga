@@ -1,11 +1,10 @@
-// A frame as vertices, triangles, materials and tile lists, and triangle
-// set-up as the board is to do it. (docs/goal-10k-tri.md, "A cap of 4,096
-// triangles and a fast link". A proposal being measured: no hardware reads
-// this format yet, and render() with records stays what the hardware is held
-// to.)
+// A frame as the board takes it, format FRAME_FORMAT below: vertices,
+// triangles, materials and tile lists; and a triangle's set-up as the board
+// does it. rtl/tile/ reads this format and nothing else, and is held to what
+// is here: the image, the set-ups and the counts (sim/verilator/tb_render.cpp).
+// How a frame gets there: docs/submission.md.
 //
-// The PC transforms, clips, rounds and culls as before, and then sends, in
-// place of two finished records a triangle:
+// The PC transforms, clips, rounds and culls, and sends:
 //
 //   vertices    each once, however many triangles share it
 //   triangles   three vertex numbers and a material number

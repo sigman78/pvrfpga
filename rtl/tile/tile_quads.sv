@@ -9,7 +9,7 @@
 // Pass 2A stops its walk while `room` is low. It has a few quads on their way
 // by then, so `room` goes low while there are still places for them.
 //
-// The look before shading (docs/alpha-test.md, step 4). Pass 2A does not know what a
+// The look before shading (docs/design.md, "Cut-outs"). Pass 2A does not know what a
 // triangle with an alpha test hides. The blender does, once its pixels have come
 // through: the depths it writes (`land`) are kept here a second time, in four
 // memories, so that a quad's four can be read at once. A pixel that is behind the

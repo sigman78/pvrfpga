@@ -1,6 +1,6 @@
 # The passes overlapped, and a fill by the renderer
 
-2026-12-21. Step 4 of "Order under the cap" in `goal-10k-tri.md`: Pass 2A works on the tile
+2026-12-21. Step 4 of "Order under the cap" in `2026-12-30-performance-record.md`: Pass 2A works on the tile
 after the one Pass 2B shades, so a tile costs the longer of the two passes and not their
 sum. And the PC fills the screen with a frame without triangles, not word by word.
 
@@ -117,7 +117,7 @@ With the display on, the floor is 485,000 clocks: the flush shares the memory wi
 `2026-12-21-block-rams-placed.md`.)
 
 - Timing has no margin (above). The vgafpga session has written down what worked there for
-  memories of many block RAMs (`../vgafpga/docs/timing-notes.md`: the choice among RAMs
+  memories of many block RAMs ([vgafpga's `docs/timing-notes.md`](https://github.com/sigman78/fpga3d/blob/main/docs/timing-notes.md): the choice among RAMs
   before the first register, and the RAMs of a memory placed next to each other); not
   tried here yet.
 - Pass 2B takes a tile only when the one before is wholly out of it; the tags of the next

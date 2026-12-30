@@ -1,6 +1,6 @@
 # The indexed frame in the reference model, and what it measured
 
-2026-12-21. Step 1 of "Order under the cap" in `goal-10k-tri.md`: the frame as vertices,
+2026-12-21. Step 1 of "Order under the cap" in `2026-12-30-performance-record.md`: the frame as vertices,
 triangles, materials and packed tile lists, with triangle set-up as the board is to do it,
 in the reference model only (`sim/ref_model/indexed.hpp`, `indexed.cpp`; `pvr_ref indexed
 SCENE`). No hardware reads the format; frames from records stay what the hardware is held to.

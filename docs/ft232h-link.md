@@ -1,30 +1,22 @@
-# A fast link: the Adafruit FT232H breakout in synchronous FIFO mode
+# The fast link: an FT232H breakout in synchronous FIFO mode
 
-2026-12-21. Instructions and plan. **The link runs on the board since 2026-12-28** (steps 1 to 4), tried there by the sibling project
-vgafpga, which shares the board and the breakout: every byte right in both directions, also with the worst patterns; 14.8 MB/s to the
-FPGA. For that the FPGA reads a byte in one clock of four: faster, the breakout loses bytes or hangs
-(`hist/2026-12-28-ft245-link-on-the-board.md`). The files here are the same. Since 2026-12-29 the link is in the main design too, beside the serial line, and runs on the board with it (`hist/2026-12-29-ft245-link-and-graphics-api.md`).
-What has not been run is marked "not
-tried". Facts come from the FT232H datasheet
-(DS_FT232H v2.0), FTDI's AN_130, Adafruit's guide and Eagle schematic, and this
-repository's `boards/ulx3s/ulx3s_v20.lpf`, `docs/board/ulx3s-manual.md` and
-`docs/board/ECP5U85-pinout.csv`.
+How the link to the PC is wired, set up, tested and timed. It is in the design beside the serial line (`FT_LINK`; `make bit FT_LINK=0` builds without) and has carried every live
+frame since 2026-12-29. Every command of `sw/host/hostlink.py` takes `--link ft245`.
 
-## Why
+| | Measured on the board |
+|---|---|
+| PC to the SDRAM, the board idle | 12.7 MB/s in blocks (`hostlink.py memtest`), 14.7 for a frame (`hist/2026-12-30-sending-thread.md`) |
+| PC to the SDRAM while the board draws | about 9 MB/s: the PC is last at the memory |
+| SDRAM to PC | 6.4 MB/s |
+| the bus alone (`make loop-prog`) | 14.8 MB/s to the FPGA, 9.8 each way at once |
+| for comparison, the serial line at 3 Mbaud | 0.3 MB/s |
 
-The host port is a UART at 3 Mbaud through the board's own USB chip: about 0.23 MB/s
-measured (`town`, 95 KB, loads in 0.42 s). A frame of 4,050 triangles is 77 KB, so 60 new
-frames a second need 5 to 6 MB/s. Of the FT232H's modes only one gets there:
+The FPGA takes a byte in one clock of four (`READ_CLOCKS`), which is what limits it: faster, this breakout loses bytes or drops off the USB. That and the clock's
+wire are the story of `hist/2026-12-28-ft245-link-on-the-board.md`. The plan that this page was is in `hist/2026-12-21-plan-ft232h-link.md`,
+with steps 3 and 5, which are not needed any more: the numbers of the steps here are the same.
 
-| mode | wires | speed (datasheet) |
-|---|---|---|
-| UART, 12 Mbaud | 2 | 1.2 MB/s |
-| asynchronous FIFO | 12 | up to 8 MB/s claimed; about 1 MB/s is what people report |
-| SPI through MPSSE | 4 | under 3.75 MB/s at 30 MHz |
-| **synchronous FIFO** | 14 | up to 40 MB/s; expect 20 to 35 (estimate) |
-
-In synchronous FIFO mode the FT232H gives a 60 MHz clock and moves one byte on each clock
-edge, in one direction at a time.
+Sources: the FT232H datasheet (DS_FT232H v2.0), FTDI's AN_130, Adafruit's guide and Eagle schematic, and this repository's
+`boards/ulx3s/ulx3s_v20.lpf`, `docs/board/ulx3s-manual.md` and `docs/board/ECP5U85-pinout.csv`.
 
 ## The breakout
 
@@ -111,16 +103,8 @@ Rules for the wires:
 
 ## Software to install
 
-pyftdi is in the project's environment (`pyproject.toml`) since 2026-12-21, and the udev
-rule below is in place as `/etc/udev/rules.d/81-ft232h.rules`. `ftdi_eeprom` and the C
-library are not installed and were not needed so far.
-
-```sh
-sudo apt install ftdi-eeprom libftdi1-dev        # only if the C library is wanted later
-.tools/bin/uv add pyftdi                         # done; `uv sync` installs it elsewhere
-```
-
-Access without root, in `/etc/udev/rules.d/99-ft232h.rules`:
+pyftdi is in the project's environment (`pyproject.toml`), so `make bootstrap` installs it. Access without root needs a rule, in
+`/etc/udev/rules.d/81-ft232h.rules`:
 
 ```text
 SUBSYSTEM=="usb", ATTR{idVendor}=="0403", ATTR{idProduct}=="6014", MODE="0660", GROUP="plugdev"
@@ -175,34 +159,9 @@ FT232H's "Hardware" entry, "245 FIFO", Program).
 
 To undo: `ftconf.py ftdi://ftdi:232h/1 -E -u` (erases everything; not tried).
 
-## Step 3: the clock, before any gateware
-
-The 60 MHz clock on C5 appears only while a program has the mode switched on. A few lines
-of Python do that and wait:
-
-```python
-import time
-from pyftdi.ftdi import Ftdi
-
-f = Ftdi()
-f.open_from_url("ftdi://ftdi:232h/1")
-f.set_bitmode(0xFF, Ftdi.BitMode.RESET)
-time.sleep(0.01)
-f.set_bitmode(0xFF, Ftdi.BitMode.SYNCFF)     # 0x40
-input("60 MHz on C5 now; Enter to stop")
-f.close()
-```
-
-With an oscilloscope: 60 MHz on C5. Without one, step 4's test design measures it.
-
-Done 2026-12-21 with nothing wired: the mode switches on without an error, 64 bytes
-written are accepted, nothing comes back (nothing gives any). The clock itself was not
-looked at.
-
 ## Step 4: loopback through the FPGA
 
-Done 2026-12-28, in vgafpga. The board is needed for this: ask
-first, and take the lease (`fpga-lease`), as for every use of it.
+For a new breakout or new wires. It loads a design of its own into the FPGA's SRAM.
 
 ```sh
 make loop-prog                              # the test design into the FPGA (SRAM only)
@@ -232,32 +191,8 @@ Pass: no wrong byte in 1 GB, and a rate above 6 MB/s. If bytes are wrong:
 - on the way back: the outputs. Shorter wires, then the PLL (see "Timing");
 - the clock test off 60 MHz: ringing on the clock's wire. Shorter, and the second ground.
 
-Settings on the PC, from AN_130:
-
-```python
-f.set_latency_timer(2)                 # ms; the default 16 makes short replies slow
-f.read_data_set_chunksize(16384)       # pyftdi's largest
-f.write_data_set_chunksize(65536)
-f.set_flowctrl("hw")
-f.purge_buffers()
-```
-
-pyftdi is Python over libusb. Measured: about 43 MB/s to the FT232H when the FPGA takes every byte at once, so at 14.8 the FPGA's
-reading is the limit and pyftdi is fast enough.
-
-## Step 5: the host port over it
-
-Loading the FPGA does not change: `make prog` over the ULX3S's own USB, as now. The
-FT232H carries only the host port's bytes.
-
-```sh
-python sw/host/hostlink.py --link ft245 test
-python sw/host/hostlink.py --link ft245 memtest
-python sw/host/hostlink.py --link ft245 render build/town.scene
-python sw/host/hostlink.py --link ft245 play build/demo600.frames
-```
-
-(`--link` is to be written.) The UART stays as it is, for bring-up and as the fallback.
+The settings on the PC are AN_130's and are in `sw/host/ft232h.py`. pyftdi, Python over libusb, moves about 43 MB/s to the FT232H when the FPGA takes every byte at once:
+it is not what limits the link.
 
 ## How the bus works
 
@@ -335,88 +270,26 @@ datasheet's `SCLK_ZEROHOLD` mode for the delay and sets it to 0; the number has 
 given. The one register that cannot go into a pin cell is the data pins' output enable (up
 to 4.9 ns to the pins in four seeds); it has a spare clock on both sides.
 
-## Gateware changes
-
-Built (order of work, 3):
+## The gateware
 
 | file | what |
 |---|---|
 | `rtl/common/fifo_async.sv` | a FIFO between two clocks (Gray-coded pointers), 2,048 bytes in one block RAM. Proved for all time, for any two clocks: `formal/fifo_async.sby` |
 | `rtl/host/ft245_bus.sv` | the pins' state machine on the FT232H's clock, with the registers for the pin cells. Proved against an FT232H that does anything: `formal/ft245_bus.sby` |
 | `rtl/host/ft245_sync.sv` | the two together: bytes in and out on the system clock, with valid and ready |
-| `rtl/host/ft245_loop.sv` | step 4's test design: loopback, counters, CRC, the clock's frequency |
-| `boards/ulx3s/ft245_pads.sv`, `ft245.lpf` | three-state pins and input delays; the pins by name (beside `ulx3s_v20.lpf`, not in it) |
-| `boards/ulx3s/top_ft245_loop.sv` | step 4's top; `make loop`, `make loop-prog` |
+| `rtl/host/host_ft245.sv` | that and a `host_bridge`: the same byte commands as over the serial line. When the bridge is busy the FIFO fills, RD# stays high, and the PC's write waits, so nothing is lost |
+| `rtl/host/host_arbiter.sv` | two links, one register bus |
+| `rtl/host/sys_regs.sv` | `LINKS`, `FT_TAKEN`, `FT_GIVEN`: whether the link is there, bytes in and out |
+| `boards/ulx3s/ft245_pads.sv`, `ft245.lpf` | three-state pins and input delays; the pins by name |
+| `rtl/host/ft245_loop.sv`, `boards/ulx3s/top_ft245_loop.sv` | step 4's test design; `make loop`, `make loop-prog` |
 | `sim/models/ft232h_model.sv`, `ft_wires.sv` | the FT232H's bus for the benches, with its rules and set-up times checked; the delays between it and the registers |
-
-To come:
-
-| file | what |
-|---|---|
-| `rtl/host/host_ft245.sv` | `ft245_sync` and a `host_bridge`, the counterpart of `host_uart.sv`. `host_bridge` already takes and gives bytes with valid and ready, so it is used unchanged, and the pause the UART never had comes for free: when the bridge is busy the FIFO fills, RD# stays high, and the PC's write waits |
-
-To change:
-
-| file | what |
-|---|---|
-| `rtl/pvr_core.sv` | a second host port on the register bus. Two bridges, one bus: whichever has a request gets it, the other waits (an arbiter of two; requests are short) |
-| `boards/ulx3s/top_ulx3s.sv` | the link's ports and `ft245_pads`, as in `top_ft245_loop.sv` |
-| `Makefile` | `ft245.lpf` and the pin check for the renderer too; the third clock in the timing check and in `make seeds`; a parameter to build without the port |
-| `sys_regs` | a bit that says the port is there; byte and error counters |
-
-Checks, as for everything else here (the first two and the faults are done, see
-`hist/2026-12-21-ft245-link-in-simulation.md`):
-
-- a model of the FT232H's bus in the Verilator bench (RXF#/TXE# that come and go at random,
-  bytes offered and taken, the rules above as assertions: no RD# without OE# a clock
-  before, never both directions, no data driven while OE# is low);
-- `fifo_async` proved (no byte lost, none twice, never read empty or written full);
-- a cocotb test of the register port through it, the same commands as the UART's test;
-- deliberate faults: OE# and RD# in the same clock, the byte at TXE# going high not given
-  again, data after RXF# high taken, the bus driven during a read.
-
-Open on the gateware side, to be measured before promising a rate:
-
-- how many system clocks `host_bridge` and a block write into the SDRAM take a byte. 6
-  MB/s is a byte every 14 clocks at 83.33 MHz. The link will not be faster than the
-  bridge.
-- the SDRAM is shared with the display and the renderer; a frame written while the one
-  before is drawn needs a second place in memory (the frame base is a register already).
-
-## Software changes
-
-`sw/host/hostlink.py`:
-
-- the serial port behind a small transport class with `read`, `write`, `flush`; two of
-  them, the UART as now and the FT232H (open by URL, mode on, the settings of step 4);
-- `--link uart|ft245`;
-- the count of unanswered bytes (`UNANSWERED_MAX`) is for the UART only: over the FT232H a
-  full FIFO makes the PC's write wait, nothing is lost;
-- larger blocks a command where the protocol allows (today 65,536 values).
-
-`sw/host/ft245_test.py`: step 4's test.
-
-## Order of work
-
-1. Install, udev rule, step 1.
-2. EEPROM (step 2), clock (step 3).
-3. `fifo_async`, `ft245_sync`, the bus model, the loopback design; simulation. (Done
-   2026-12-21.)
-4. Wire, loopback on the board (step 4). (Done 2026-12-28 in vgafpga: 14.8 MB/s to the FPGA, no wrong byte.)
-5. `host_ft245`, the second port in `pvr_core`, `hostlink.py --link ft245`; the bench and
-   cocotb; eight seeds with the third clock. (Done 2026-12-29.)
-6. Step 5 on the board; `play` with frames sent live. (Done 2026-12-29 with `hostlink.py live`, `graphics-api.md`; `play` over it was not run.)
-7. `gpu-spec.md`: the host section gets the port and its measured rate.
-
-The board is shared with the vgafpga sessions: steps 4 and 6 need it, and the wires stay
-on J1 between runs, where they do not disturb a design that leaves those pins alone.
 
 ## Not verified
 
 - Which corner of J1 is pin 1 on the board (go by the silkscreen names).
 - The breakout's pull-ups, switch wiring and the divider on C7 are read from Adafruit's
   schematic, not from their text.
-- All rates and timing margins above are from datasheets and arithmetic.
+- The margins under "Timing" are from datasheets and arithmetic. That the link works is measured.
 - The FT232H's set-up time of 7.5 ns is the datasheet's (table 4.1) as read for this page.
   FTDI's older documents on the FT2232H have other figures, up to 8 ns, which would leave
   0.7 ns.

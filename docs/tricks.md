@@ -1,6 +1,6 @@
 # Tricks that paid off
 
-What worked better than its size suggests, here, and could work again: in another part of this design or in the sibling (`../vgafpga`).
+What worked better than its size suggests, here, and could work again: in another part of this design or in the sibling ([vgafpga](https://github.com/sigman78/fpga3d)).
 Kept at the user's wish, 2026-12-22. Each has what it gave as measured, when it applies, and where it could go next. What to do about timing and
 block RAM placement in general is in the sibling's `docs/timing-notes.md` and is not repeated.
 
@@ -98,7 +98,7 @@ With one queue none of its registers is among the slow ones (`hist/2026-12-22-se
 *Applies* where a few late bits belong to a wide word and there is a queue behind anyway. The queue is then also the delay line.
 
 **17. A write port that is idle while you read is a second read port.** The texture cache is never read while it is filled, so the port that fills it can look up as well: twice the
-lookups from the same block RAMs, 1,150 LUT4 (Fable's idea; prototype, `multitexture.md`). It is not free: twice the words come out of the same RAMs, and the routing got slow (14 of 16 seeds, one never routed). With trick 5 it is 16 of 16. In the design since, for the two MIP levels of a trilinear pixel: `halls` 22% fewer clocks in simulation, 15% on the board.
+lookups from the same block RAMs, 1,150 LUT4 (Fable's idea; prototype, `hist/2026-12-22-plan-two-textures.md`). It is not free: twice the words come out of the same RAMs, and the routing got slow (14 of 16 seeds, one never routed). With trick 5 it is 16 of 16. In the design since, for the two MIP levels of a trilinear pixel: `halls` 22% fewer clocks in simulation, 15% on the board.
 The next level's coordinates cost nothing but a shift, since rounding down twice is rounding down once. The first thought was a second cache at 16 to 22 block RAMs.
 With it: **a simpler rule may be nearly as good.** "Not filled last" for "not used last" costs 2 to 3% more fetches in the worst scenes and takes the notes from four memories with a write for every hit to one
 bit a set. Count it in the model first; it took minutes.
@@ -189,7 +189,7 @@ percent in a second or two (`World` in `sim/cocotb/test_liveboard.py`).
 - **Committing a timing change before its placements are read** (af7f763). And place exactly the source that is committed.
 - **One median of a board run, for a difference of 2%.** The same bitstream's medians of 16 frames of `halls` differ by up to 3% from load to load. Load the two in turn, several times, or take the simulation's count.
 - **Both textures at one visit**, for the clocks: with one lookup a clock it is only 1 to 3% faster than a second pass over the triangles, since the lookups are the work
-  (`multitexture.md`). Look for what the bottleneck does, not for how often the pipeline is entered.
+  (`hist/2026-12-22-plan-two-textures.md`). Look for what the bottleneck does, not for how often the pipeline is entered.
 
 ## For the sibling, in this order
 

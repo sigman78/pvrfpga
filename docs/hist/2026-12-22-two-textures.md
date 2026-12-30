@@ -1,6 +1,6 @@
 # Two textures a pixel, looked up in one clock (frame format 8)
 
-2026-12-22, branch `dual-texturing`. A material can name a second one, whose texture goes over the first at each pixel: the design of `../multitexture.md`, with the cache's
+2026-12-22, branch `dual-texturing`. A material can name a second one, whose texture goes over the first at each pixel: the design of `2026-12-22-plan-two-textures.md`, with the cache's
 two lookups a clock from the step before. What it means is in `../gpu-spec.md` (MAT-5, TEX-27), the bits in `sim/ref_model/indexed.hpp`.
 
 **The rule of a pixel's lookups**, first in the model (`Shade`, `pipeline.cpp`), as clocks and cache blocks depend on it:

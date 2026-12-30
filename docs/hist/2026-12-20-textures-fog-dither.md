@@ -1,7 +1,7 @@
 # The oracle draws what the Voodoo-class project draws (2026-12-20)
 
 Phase 1, step 4 finished and half of step 5. The goal is the image quality of the
-sibling project (`../vgafpga`): textures in perspective, filtered, from their MIP levels
+sibling project (`vgafpga`): textures in perspective, filtered, from their MIP levels
 with trilinear filtering, fog, dithering. The reference model now has all of it.
 
 ![The town scene](2026-12-20-oracle-town.png)

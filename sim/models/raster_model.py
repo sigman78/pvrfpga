@@ -1,4 +1,4 @@
-# Taken from the Voodoo-class project (../vgafpga, sim/models/raster_model.py):
+# Taken from the sibling project (https://github.com/sigman78/fpga3d, sim/models/raster_model.py):
 # with only its terms renamed (vertex, MIP level, clip, channel): it is the word for the per-pixel units in rtl/shade/ that came from there, and for
 # sim/ref_model/pixel.hpp (scripts/pixel_vectors.py). Only that part of it is used here.
 """Reference model of the rasteriser, rtl/rast/rasteriser.sv.
@@ -261,7 +261,7 @@ register reads as the number of the word that comes next.
 
 The list from vertices
 ---------------------
-(docs/edges-in-fpga.md; in the hardware it is rtl/rast/rast_setup.sv.)
+(Files named here, in rtl/rast/ and sw/host/, are that project's.)
 
 With mode bit 11 the list begins with the triangle's three vertices in place
 of words 0 to 18, and the hardware works those nineteen out:

@@ -1,13 +1,14 @@
-// A study for step 5 (docs/step5-walk.md): how many quads Pass 2A would
-// visit if it walked a tile by blocks of 8 x 8 pixels and left out the
-// blocks a triangle cannot change. Counts only: the image and the hardware's
-// counters are pipeline.cpp's. Not hardware yet.
+// A study, not the hardware: how many quads Pass 2A would visit with other
+// ways to walk a tile by blocks of 8 x 8 pixels. `cheap` was chosen and
+// built (rtl/tile/tile_hsr.sv; docs/design.md, "The walk by blocks"); the
+// image and the hardware's counters are pipeline.cpp's. The rest is kept for the two
+// variants that are still open: `rows`, and nearest first.
 //
 // The variants, each for a tile's triangles in the order given and again
 // with them nearest first (triangles that test and write depth, sorted
 // between those that do not, which keep their places):
 //
-//   box      today: every quad of the bounding box in the tile
+//   box      as it was before: every quad of the bounding box in the tile
 //   edges    a block is left out if one edge function is negative at all
 //            four of its corner pixels
 //   rows     edges, and in a block a row of quads from its first to its

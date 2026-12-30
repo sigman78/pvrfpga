@@ -1,6 +1,6 @@
 # 8,000 triangles a frame: where the data can go, counted (2026-12-30)
 
-The user: 8,000 triangles is what the block RAM work is for; is there a better way to fit them in, a cache in front of the SDRAM, or a split into what is needed at once and the rest? 30 to 40 frames a second would do for now, and the link is not the question. And how would the same be on a SIMT processor (`../pccfpga`)?
+The user: 8,000 triangles is what the block RAM work is for; is there a better way to fit them in, a cache in front of the SDRAM, or a split into what is needed at once and the rest? 30 to 40 frames a second would do for now, and the link is not the question. And how would the same be on a SIMT processor (`pccfpga`)?
 
 Counted on the PC and in simulation. No gateware, format or program is changed, and nothing was on the board.
 
@@ -78,7 +78,7 @@ And the PC: 19 ms to choose and make such a frame of a level in Python, 13 of th
 
 ## The same on a SIMT processor
 
-*Estimate.* `../pccfpga` has two cores of 4 lanes, 80 MHz on its board; reckoned here at 85. Its own kernel `mesh` draws textured triangles in tiles of 16 x 16. Its cost model was run at five sizes (at the usual size it says 534,002 clocks where 534,509 were measured) and fitted within 3.2%, for one core: **1,181 clocks for a triangle in a tile, 40 a pixel, and 1,500 a tile, which was set and not fitted**. Two cores are 1.88 times one.
+*Estimate.* `pccfpga` has two cores of 4 lanes, 80 MHz on its board; reckoned here at 85. Its own kernel `mesh` draws textured triangles in tiles of 16 x 16. Its cost model was run at five sizes (at the usual size it says 534,002 clocks where 534,509 were measured) and fitted within 3.2%, for one core: **1,181 clocks for a triangle in a tile, 40 a pixel, and 1,500 a tile, which was set and not fitted**. Two cores are 1.88 times one.
 Against its board, 320 x 240, the fit with guessed counts is 13% too fast.
 
 | | this renderer, simulation | SIMT, two cores at 85 MHz | |

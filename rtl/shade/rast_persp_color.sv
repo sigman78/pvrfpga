@@ -3,7 +3,7 @@
 // C is what changes evenly, the colour times 1 / w, and Q is 1 / w. sim/ref_model/pixel.hpp, perspective_channel(), and
 // format.hpp, Record::channel(), have the same steps.
 //
-// The unit is the Voodoo-class project's (../vgafpga, rtl/rast/rast_persp_color.sv, ATT-07). The difference: here whether a
+// The unit is the sibling project's (https://github.com/sigman78/fpga3d, rtl/rast/rast_persp_color.sv, ATT-07). The difference: here whether a
 // part is in perspective belongs to the pixel and travels with it, and a linear one is stopped at 0 and 255 too.
 //
 // The expensive half of the division is not done here: rast_persp.sv, which divides the texture coordinates of the same

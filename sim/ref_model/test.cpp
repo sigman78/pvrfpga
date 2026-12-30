@@ -219,7 +219,7 @@ void test_clip() {
                 inside, differ, depths);
 }
 
-// The per-pixel arithmetic against what the Voodoo-class project's model
+// The per-pixel arithmetic against what the sibling project's model
 // gives (golden/pixel_vectors.txt; scripts/pixel_vectors.py says what the
 // lines are).
 void test_pixel(const std::string& golden) {
@@ -286,10 +286,10 @@ void test_pixel(const std::string& golden) {
         }
     }
     CHECK(lines > 10000, "only %ld lines in %s", lines, golden.c_str());
-    std::printf("pixel: %ld cases as the Voodoo-class model has them\n", lines);
+    std::printf("pixel: %ld cases as the sibling's model has them\n", lines);
 }
 
-// Two textures, the vertices' colour and the alphas against what the Voodoo-class project's model gives
+// Two textures, the vertices' colour and the alphas against what the sibling project's model gives
 // (golden/combine_vectors.txt; scripts/combine_vectors.py): its order is ours with the vertex colour last.
 void test_combine() {
     std::ifstream in("sim/ref_model/golden/combine_vectors.txt");
@@ -330,10 +330,10 @@ void test_combine() {
         }
     }
     CHECK(lines == 12000 && same_order > 1000, "only %ld lines", lines);
-    std::printf("combine: %ld pixels of two textures, vertex colour and alphas as the Voodoo-class model has them; %ld alphas a step off\n", lines, off);
+    std::printf("combine: %ld pixels of two textures, vertex colour and alphas as the sibling's model has them; %ld alphas a step off\n", lines, off);
 }
 
-// Vertex colour in perspective: a pixel's channel as the Voodoo-class project's model has it (golden/persp_colour_vectors.txt), and
+// Vertex colour in perspective: a pixel's channel as the sibling project's model has it (golden/persp_colour_vectors.txt), and
 // what a whole triangle gives against the plain statement: c / w and 1 / w change evenly on the screen, and c is the one divided by the
 // other. By both set-ups, the PC's and the board's.
 void test_perspective_colour() {
@@ -423,7 +423,7 @@ void test_perspective_colour() {
     CHECK(worst[0] < 0.6, "colour in perspective by the PC's set-up: off by %g", worst[0]);
     for (int k = 0; k < 7; k++) CHECK(by_ratio[k] < limit[k], "colour in perspective by the board's set-up: off by %g, ratio %d", by_ratio[k], k);
     CHECK(off[1] * 1000 < pixels[1], "%ld channels off by more than 0.6", off[1]);
-    std::printf("colour in perspective: %ld channels as the Voodoo-class model has them; of whole triangles %ld, off by %.2f at most where 1 / w differs 16 times, %.2f at 100, %.2f at 1,000, %.3f%% by more than 0.6; linear up to %.0f\n",
+    std::printf("colour in perspective: %ld channels as the sibling's model has them; of whole triangles %ld, off by %.2f at most where 1 / w differs 16 times, %.2f at 100, %.2f at 1,000, %.3f%% by more than 0.6; linear up to %.0f\n",
                 lines, pixels[1], by_ratio[4], by_ratio[5], by_ratio[6], 100.0 * double(off[1]) / double(pixels[1]), linear);
 }
 
@@ -1269,7 +1269,7 @@ void test_texture_alpha() {
     std::printf("texture alpha: 3 x 65536 words, %ld pixels of which the alpha is the red; sprites: %zu materials\n", cases, f.materials.size());
 }
 
-// The alpha test (docs/alpha-test.md, docs/gpu-spec.md DEP-10). Pass 2A lets through what may be seen, the end settles
+// The alpha test (docs/design.md, "Cut-outs"; docs/gpu-spec.md DEP-10). Pass 2A lets through what may be seen, the end settles
 // it; immediate mode takes each triangle in turn. They have to agree on every pixel.
 void test_alpha_test() {
     // 1. Tiles full of triangles at few places and few depths, so that equal ones meet; every depth function, with and

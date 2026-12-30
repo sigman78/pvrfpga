@@ -1,10 +1,12 @@
-// The renderer's passes as the hardware is to have them, without clocks: each
-// is a unit with the memories it will have and the work it does on one input,
-// and each counts what that work would cost.
+// The renderer's passes as the hardware has them, without clocks: each is a
+// unit with its memories and the work it does on one input, and each counts
+// that work.
 //
-//   Binner   parameter buffer -> a list of triangle numbers for every tile
+//   Binner   a frame's records -> a list of triangle numbers for every tile, by
+//            bounding box. Not in the hardware: the PC makes the lists (indexed.hpp),
+//            and this is for scenes drawn from records alone
 //   Hsr      one tile's list  -> depth and tag for its 1,024 pixels (Pass 2A)
-//   Shade    tags             -> colours (Pass 2B; a colour per vertex so far)
+//   Shade    tags             -> colours (Pass 2B: planes, texture, fog, blending)
 //
 // immediate() draws the same records in immediate mode, triangle after triangle
 // into a depth buffer the size of the screen. The passes must give the same
@@ -120,7 +122,7 @@ struct Binner {
 };
 
 // A pixel of a translucent triangle that Pass 2A has let through. It may still turn out hidden, or not to be
-// there: Shade::tile settles that (docs/alpha-test.md).
+// there: Shade::tile settles that (docs/design.md, "Cut-outs").
 struct Fragment {
     uint16_t number;     // the triangle
     int x, y;            // in the tile
@@ -200,7 +202,7 @@ struct Shade {
     uint64_t fragments = 0;                   // translucent pixels shaded
     uint64_t fragments_clear = 0;             // of those, not drawn: the alpha test says no
     uint64_t fragments_hidden = 0;            // not drawn: there, but behind a pixel of a cut-out
-    // The look before shading (docs/alpha-test.md, step 4): the hardware leaves out a pixel that is behind what
+    // The look before shading (docs/design.md, "Cut-outs"): the hardware leaves out a pixel that is behind what
     // has been written at its place by then. How much has been written by then is a matter of clocks, so it is asked for:
     // how many pixels before its own turn the n-th translucent pixel of the tile is looked at.
     // LOOK_NO: it is not looked at. LOOK_SKIP: it is left out, whatever is there (what the RTL did).
@@ -237,16 +239,17 @@ struct Stats {
     Shade shade;                               // counters, but for `look`, which is taken from here
     uint64_t pixels_background = 0;
     uint64_t visible_entries = 0;              // list entries with a visible pixel: what Pass 2B fetches
-    // Row changes of the SDRAM (a row is 512 words) while Pass 2A fetches a
+    // From when the passes read records from the SDRAM; the hardware has the frame in block RAM since
+    // 2026-12-21. Row changes (a row is 512 words) while Pass 2A fetches a
     // tile's triangles one after the other, if a triangle's record takes
     // 64, 32 or 16 words; and while Pass 2B fetches the visible ones.
     std::array<uint64_t, 3> hsr_row_changes{};     // records of 64, 32, 16 words
     std::array<uint64_t, 3> shade_row_changes{};
 };
 
-// Clocks of Pass 2A for a tile, as counted for now: 256 to clear, and for
-// each triangle of the list 22 to read its record and SETUP_CLOCKS to move
-// its edge functions and depth to the tile's origin, then one for each quad.
+// An early estimate of Pass 2A's clocks for a tile, kept to compare scenes with, not what the hardware takes (that
+// is measured in tb_render): 256 to clear, and for each triangle of the list 22 to read its record and
+// SETUP_CLOCKS to move its edge functions and depth to the tile's origin, then one for each quad.
 inline constexpr int CLEAR_CLOCKS = 256;
 inline constexpr int FETCH_CLOCKS = 2 * HSR_FIELDS;
 inline constexpr int SETUP_CLOCKS = 4;

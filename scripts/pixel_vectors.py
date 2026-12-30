@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Writes sim/ref_model/golden/pixel_vectors.txt: what the Voodoo-class
-project's reference model (../vgafpga/sim/models/raster_model.py) makes of a
+"""Writes sim/ref_model/golden/pixel_vectors.txt: what the sibling
+project's reference model (https://github.com/sigman78/fpga3d, sim/models/raster_model.py) makes of a
 pixel's numbers, for the C++ model here to be held to (`pvr_ref test`).
 
 The per-pixel arithmetic of Pass 2B is that project's, word for word:
 perspective division, choice of MIP level, where a texel is in the memory,
 the filter, fog, dithering. Its hardware units are proven and run on the
-board, and are to be taken over as they are; so the model here must not
-drift from them. The file is committed; this script is only needed to make
+board, and are used here as they are; so the model here must not drift
+from them. The file is committed; this script is only needed to make
 it again:
 
-    python scripts/pixel_vectors.py
+    python scripts/pixel_vectors.py             # from sim/models/raster_model.py, the part of it that is kept here
+    python scripts/pixel_vectors.py VGAFPGA      # from a checkout of that project
 
 Lines (whole numbers):
     E word r g b                          expand565

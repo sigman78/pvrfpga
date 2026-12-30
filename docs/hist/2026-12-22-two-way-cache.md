@@ -1,6 +1,6 @@
 # The texture cache in two ways
 
-2026-12-22. Step 2 of `multitexture.md`. The user: commit the blender's memories, then start the two-way cache.
+2026-12-22. Step 2 of `2026-12-22-plan-two-textures.md`. The user: commit the blender's memories, then start the two-way cache.
 
 ## What it is
 

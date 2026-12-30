@@ -3,7 +3,7 @@
 SDL knows how the common ones are laid out, so A is the lower button and the left stick is the left stick on all of them. What it does not
 know as a gamepad is left alone: the pointer of a remote desktop, for one, says that it is a joystick.
 
-(The sibling's, unchanged below this note: vgafpga, sw/host/pad.py, 67ae232.)
+(The sibling's, unchanged below this note: https://github.com/sigman78/fpga3d, sw/host/pad.py, 67ae232.)
 """
 
 import collections

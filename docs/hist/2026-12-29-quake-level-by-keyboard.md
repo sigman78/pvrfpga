@@ -41,8 +41,8 @@ At the end `--compare`, `--bench` and flying say whether every byte arrived, and
 screen. If it hands over the next one within that time, the last is never shown. `LiveBoard` waits that long before it hands over.
 
 **`hostlink.py live` does not, and `play` does the same by its look**: at 14 to 16 ms a frame, as `lagoon` has, pictures are handed over just about then. Some may never have been shown, and nothing says so: "3,600 frames at 59.5 a second" counted
-those drawn. No picture is ever torn by it. Not changed here, and not measured; it is in `plan.md`. The stand-in board of `test_hostlink.py` had both at the same moment, so no test could show it.
-A register that says which picture is taken would settle it better than waiting: with the hardware's swap, `plan.md`.
+those drawn. No picture is ever torn by it. Not changed here, and not measured; it is in `2026-12-20-plan.md`. The stand-in board of `test_hostlink.py` had both at the same moment, so no test could show it.
+A register that says which picture is taken would settle it better than waiting: with the hardware's swap, `2026-12-20-plan.md`.
 
 ## How it was checked
 
@@ -84,14 +84,14 @@ outside there is none, so everything is drawn. 11,460 vertices and 284 materials
 - The mouse is taken when the window is clicked, not before; and flying ends by itself after five minutes (`--minutes`), since others wait for the board.
 
 Step 1's survey had looked from where things and monsters stand only. Now 55,456 views from anywhere inside the three levels, up and down too: none of these beyond a limit, at most 1,991 triangles, 3,445 of 4,096 vertices, 200 of 256 materials, 6,084 entries.
-**Corrected the same day:** a search that climbs from the best views found a place inside `demo1` with 4,371 vertices, where the picture still stands still (`quake2-list.md`). A random sample gives no bound.
+**Corrected the same day:** a search that climbs from the best views found a place inside `demo1` with 4,371 vertices, where the picture still stands still (`2026-12-29-quake2-list.md`). A random sample gives no bound.
 
 A second flight with that, one minute: 2,974 frames, **every one drawn**, 50 a second one at a time; 28 ms from keys to screen in the middle, 44.5 at most; the board draws 9.1 ms in the middle, 15.2 at most;
 1,939 triangles and 108.5 kB at most; every byte arrived.
 
 ## Next
 
-Step 3: the list of what is slow and what is missing, `quake2-list.md`.
+Step 3: the list of what is slow and what is missing, `2026-12-29-quake2-list.md`.
 
 ## The missing sky
 

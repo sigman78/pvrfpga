@@ -4,7 +4,7 @@
 
 ## Why
 
-The texture cache with two lookups a clock (prototype, `../multitexture.md`) met the clock with 14 of 16 seeds, and its routing took 10 to 37 minutes a seed, one not finished after 55. The placer had
+The texture cache with two lookups a clock (prototype, `2026-12-22-plan-two-textures.md`) met the clock with 14 of 16 seeds, and its routing took 10 to 37 minutes a seed, one not finished after 55. The placer had
 its 32 texel RAMs in three rows, 24 and 48 tiles apart.
 
 ## What was tried

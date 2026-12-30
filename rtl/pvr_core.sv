@@ -1,7 +1,7 @@
 // The board-independent system: host port, register bus and its targets,
 // SDRAM controller, the video image and the tile renderer (rtl/tile/). The
 // frame around the renderer was taken over from the sibling project
-// (docs/plan.md). A board wrapper supplies the clocks
+// (https://github.com/sigman78/fpga3d; docs/design.md). A board wrapper supplies the clocks
 // and resets, connects the serial lines, turns the SDRAM signals into pins and
 // sends the image to the display.
 //

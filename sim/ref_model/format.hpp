@@ -28,17 +28,16 @@
 // than 1/128 of a depth unit. For a triangle thinner than a pixel the steps
 // are a difference divided by next to nothing, and nothing is promised.
 //
-// A triangle has two records, kept in two tables: the geometry record for the binner and
+// A triangle has two records, which the board makes from its vertices (indexed.hpp): the geometry record for
 // Pass 2A (where it is, how deep), the shading record for Pass 2B (what it looks like). Pass
 // 2B reads its record only for triangles with a visible pixel.
 //
-// The geometry record is 64 bytes: 16 fields of 32 bits, low half first in the SDRAM's
-// 16-bit words.
+// The geometry record has 16 fields of 32 bits.
 //
 //   field  bits
 //    0     [9:0] xmin   [25:16] xmax     bounding box in pixels, both ends
 //    1     [9:0] ymin   [25:16] ymax     included, clipped to the screen;
-//          [31] translucent              the binner reads fields 0 and 1 only
+//          [31] translucent
 //          [28] and [30]: how a pixel's depth is tested against the one that is
 //               there. Neither: nearer wins. [30]: it wins whatever is there (the
 //               triangles of a tile are worked in the order they were given).

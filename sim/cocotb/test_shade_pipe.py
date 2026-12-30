@@ -109,7 +109,7 @@ def in_perspective(c, q):
 
 
 def give(dut, n, case):
-    mode = case["mode"]            # the Voodoo-class model's bits
+    mode = case["mode"]            # the sibling's model's bits
     dut.in_id.value = n & 0xFFF
     dut.in_x.value = case["x"] & 3
     dut.in_y.value = case["y"] & 3

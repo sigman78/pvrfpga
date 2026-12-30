@@ -1,7 +1,7 @@
 # Looking before shading
 
 2026-12-22. The user: "commit, but its still incomplete before we implement check before shading, wdyt?", then "go ahead,
-model first then rtl". Step 4 of `../alpha-test.md`. In the model, in the RTL and run on the board.
+model first then rtl". Step 4 of `2026-12-21-plan-alpha-test.md`. In the model, in the RTL and run on the board.
 
 ## How
 

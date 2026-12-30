@@ -54,7 +54,7 @@
 //
 // A translucent triangle with an alpha test (a cut-out: field 1, bit 27) has
 // pixels that may turn out not to be there. That shows only at the end
-// (rtl/tile/tile_blend.sv, docs/alpha-test.md). So here it changes no depth
+// (rtl/tile/tile_blend.sv, docs/design.md, "Cut-outs"). So here it changes no depth
 // and no block's word; and from then on a triangle that wins only at equal
 // depth sends its nearer pixels too, which may be meant for the cut-out's.
 // `qd_won` tells those that have won by the depths here from those.
