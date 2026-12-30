@@ -23,8 +23,8 @@
 // they are drawn; one without costs nothing more.
 //
 // Otherwise the three passes are at three tiles at once: Pass 2A at the tile after the
-// one Pass 2B shades (two sets of depth and tag memories, and Pass 2B's own
-// copy of positions and triangles), Pass 2C at the one before (two memories
+// one Pass 2B shades (two sets of depths and tags, and memories of positions
+// and triangles that both can read), Pass 2C at the one before (two memories
 // of colours).
 //
 // What is drawn is sim/ref_model/ (`pvr_ref`); sim/verilator/tb_render.cpp
@@ -246,7 +246,7 @@ module tile_render #(
     logic [7:0]         mat_raddr, look_raddr;
     logic [21:0]        mat_q;
     logic [105:0]        look_q;
-    // Pass 2B's own copies of the triangles and of a vertex's place.
+    // The triangles and a vertex's place for Pass 2B.
     logic [11:0]        sh_tri_raddr, sh_vtx_raddr;
     logic [43:0]        sh_tri_q;
     logic [31:0]        sh_pos_q;
@@ -265,7 +265,7 @@ module tile_render #(
         .req_valid (load_req_valid),
         .req_ready (mux_ready && in_load),
         .req_addr  (load_req_addr),
-        .rsp_valid (ans_valid && in_load),
+        .rsp_valid (ans_valid),                // (only the load asks at this port)
         .rsp_rdata (ans_rdata)
     );
 

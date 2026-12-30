@@ -25,6 +25,11 @@
 // late in its clock, and the large ones are spread over the chip), the
 // offsets one clock after.
 //
+// Positions and triangles are read by Pass 2A and by Pass 2B in the same
+// clocks, and there is one copy of them: the port that writes them during the
+// load is Pass 2A's afterwards, the other one is Pass 2B's (docs/tricks.md, 17).
+// So nothing may be loaded while a frame is drawn.
+//
 // A frame that claims more than the memories hold (4,096 vertices and
 // triangles, 256 materials, LIST_LEN entries) is read up to that and no
 // further; the parts behind are still looked for where the claimed sizes put
@@ -41,13 +46,13 @@ module tile_load #(
     input  logic [AW-1:0]        frame_base,
     output logic [12:0]          triangles,  // how many the frame has, 0 .. 4096
 
-    // The memories. Positions and triangles are read by one pass at a time.
+    // The memories. Positions and triangles for Pass 2A (not during the load),
     input  logic [11:0]          pos_raddr,
     output logic [43:0]          pos_q,      // [13:0] x, [27:14] y, [43:28] depth
     input  logic [11:0]          att_raddr,
     output logic [143:0]         att_q,      // the attributes' words, the first lowest
-    // Pass 2B's own copies, so that it reads while Pass 2A does: a vertex's
-    // place and exponent beside its attributes, and the triangles.
+    // and for Pass 2B at any time: a vertex's place and exponent beside its
+    // attributes, and the triangles.
     output logic [31:0]          att_pos_q,  // [13:0] x, [27:14] y, [31:28] e
     input  logic [11:0]          tri2_raddr,
     output logic [43:0]          tri2_q,
@@ -85,9 +90,9 @@ module tile_load #(
     logic [AW-1:0] part_base;                // where the part to come starts
     logic [16:0]   len, asked, got;          // of the run: words in all, asked for, there
     logic [15:0]   item;                     // which vertex, triangle, ... the word belongs to
-    logic [15:0]   w6, w7;
     logic [3:0]    sub;                      // which of its words
-    logic [15:0]   w0, w1, w2, w3, w4, w5;     // its words so far
+    logic [15:0]   back [1:7];               // the words before this one, 1 the last: each memory's word has always as many
+                                             // parts, so it finds them at fixed places, and no register has to know which it is
 
     function automatic logic [16:0] at_most(input logic [16:0] n, input logic [16:0] most);
         return (n > most) ? most : n;
@@ -118,64 +123,81 @@ module tile_load #(
     assign busy      = (state != L_IDLE);
     always_ff @(posedge clk) triangles <= 13'(at_most(17'(n_triangles), 17'd4096));   // (there long before the first tile)
 
-    // The last word of a vertex, a triangle, ...
-    wire [3:0] sub_last = (part == P_POS || part == P_TRI) ? 4'd2 : (part == P_HEAD) ? 4'd3 :
-                          (part == P_ATT) ? (longer ? 4'd8 : 4'd5) : (part == P_MAT) ? 4'd7 : 4'd0;
+    // The last word of a vertex, a triangle, ...; and which part it is. In
+    // registers: between a part's last word and the next one's first there are
+    // more clocks than one, as that has yet to be asked for.
+    logic [3:0] sub_last;
+    logic       at_head, at_pos, at_att, at_tri, at_mat, at_off, at_ent;
+    always_ff @(posedge clk) begin
+        sub_last <= (part == P_POS || part == P_TRI) ? 4'd2 : (part == P_HEAD) ? 4'd3 :
+                    (part == P_ATT) ? (longer ? 4'd8 : 4'd5) : (part == P_MAT) ? 4'd7 : 4'd0;
+        at_head  <= (part == P_HEAD);
+        at_pos   <= (part == P_POS);
+        at_att   <= (part == P_ATT);
+        at_tri   <= (part == P_TRI);
+        at_mat   <= (part == P_MAT);
+        at_off   <= (part == P_OFF);
+        at_ent   <= (part == P_ENT);
+    end
 
     // ---- the memories ---------------------------------------------------------------
     logic        pos_we, att_we, att2_we, tri_we, mat_we, look_we, off_we, list_we;
 
-    assign pos_we  = (state == L_RUN) && rsp_valid && part == P_POS && sub == 4'd2;
-    assign att_we  = (state == L_RUN) && rsp_valid && part == P_ATT && sub == 4'd5;
-    assign att2_we = (state == L_RUN) && rsp_valid && part == P_ATT && sub == sub_last;
-    assign tri_we  = (state == L_RUN) && rsp_valid && part == P_TRI && sub == 4'd2;
-    assign mat_we  = (state == L_RUN) && rsp_valid && part == P_MAT && sub == 4'd7;
-    assign look_we = (state == L_RUN) && rsp_valid && part == P_MAT && sub == 4'd7;
-    assign off_we  = (state == L_RUN) && rsp_valid && part == P_OFF;
-    assign list_we = (state == L_RUN) && rsp_valid && part == P_ENT;
+    // (An answer comes only while a run is on: nobody else asks here.)
+    assign pos_we  = rsp_valid && at_pos && sub == 4'd2;
+    assign att_we  = rsp_valid && at_att && sub == 4'd5;
+    assign att2_we = rsp_valid && at_att && sub == sub_last;
+    assign tri_we  = rsp_valid && at_tri && sub == 4'd2;
+    assign mat_we  = rsp_valid && at_mat && sub == 4'd7;
+    assign look_we = rsp_valid && at_mat && sub == 4'd7;
+    assign off_we  = rsp_valid && at_off;
+    assign list_we = rsp_valid && at_ent;
 
-    logic [43:0] pos_m;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [47:0] pos_m, pos2_m;              // (the exponent is Pass 2B's only, the depth Pass 2A's)
+    /* verilator lint_on UNUSEDSIGNAL */
     logic [95:0] att_m;
     logic [47:0] att2_m;
     logic [43:0] tri_m, tri2_m;
-    logic [31:0] att_pos_m;
     logic [21:0] mat_m;
     logic [105:0] look_m;
     logic [12:0] list_m;
 
-    ram_sync #(.WIDTH(44), .DEPTH(4096)) u_pos (
-        .clk, .wr_en(pos_we), .wr_addr(item[11:0]), .wr_data({rsp_rdata[11:0], w1, w0}),
-        .rd_en(1'b1), .rd_addr(pos_raddr), .rd_data(pos_m)
+    // What goes into the two memories with a shared port, in registers: their
+    // write has no others in front of it, and the port's address is chosen.
+    logic        pos_we_r, tri_we_r;
+    logic [11:0] item_r;
+    logic [47:0] word_r;
+    always_ff @(posedge clk) begin
+        pos_we_r <= pos_we && !rst;
+        tri_we_r <= tri_we && !rst;
+        item_r   <= item[11:0];
+        word_r   <= {rsp_rdata, back[1], back[2]};
+    end
+    ram_write_or_read #(.WIDTH(48), .DEPTH(4096)) u_pos (
+        .clk, .a_we(pos_we_r), .a_addr(pos_we_r ? item_r : pos_raddr), .a_data(word_r), .a_q(pos_m),
+        .b_addr(att_raddr), .b_q(pos2_m)
+    );
+    ram_write_or_read #(.WIDTH(44), .DEPTH(4096)) u_tri (
+        .clk, .a_we(tri_we_r), .a_addr(tri_we_r ? item_r : tri_raddr),
+        .a_data({word_r[31:28], word_r[15:12], word_r[43:32], word_r[27:16], word_r[11:0]}), .a_q(tri_m),
+        .b_addr(tri2_raddr), .b_q(tri2_m)
     );
     ram_sync #(.WIDTH(96), .DEPTH(4096)) u_att (
-        .clk, .wr_en(att_we), .wr_addr(item[11:0]), .wr_data({rsp_rdata, w4, w3, w2, w1, w0}),
+        .clk, .wr_en(att_we), .wr_addr(item[11:0]), .wr_data({rsp_rdata, back[1], back[2], back[3], back[4], back[5]}),
         .rd_en(1'b1), .rd_addr(att_raddr), .rd_data(att_m)
     );
     // The second pair and the alpha by themselves: written when the vertex's last word is there, or as 0 and 255 if there are none.
     ram_sync #(.WIDTH(48), .DEPTH(4096)) u_att2 (
-        .clk, .wr_en(att2_we), .wr_addr(item[11:0]), .wr_data(longer ? {rsp_rdata, w7, w6} : {8'd255, 40'd0}),
+        .clk, .wr_en(att2_we), .wr_addr(item[11:0]), .wr_data(longer ? {rsp_rdata, back[1], back[2]} : {8'd255, 40'd0}),
         .rd_en(1'b1), .rd_addr(att_raddr), .rd_data(att2_m)
     );
-    ram_sync #(.WIDTH(44), .DEPTH(4096)) u_tri (
-        .clk, .wr_en(tri_we), .wr_addr(item[11:0]),
-        .wr_data({w1[15:12], w0[15:12], rsp_rdata[11:0], w1[11:0], w0[11:0]}),
-        .rd_en(1'b1), .rd_addr(tri_raddr), .rd_data(tri_m)
-    );
-    ram_sync #(.WIDTH(32), .DEPTH(4096)) u_pos2 (
-        .clk, .wr_en(pos_we), .wr_addr(item[11:0]), .wr_data({rsp_rdata[15:12], w1[11:0], w0}),
-        .rd_en(1'b1), .rd_addr(att_raddr), .rd_data(att_pos_m)
-    );
-    ram_sync #(.WIDTH(44), .DEPTH(4096)) u_tri2 (
-        .clk, .wr_en(tri_we), .wr_addr(item[11:0]),
-        .wr_data({w1[15:12], w0[15:12], rsp_rdata[11:0], w1[11:0], w0[11:0]}),
-        .rd_en(1'b1), .rd_addr(tri2_raddr), .rd_data(tri2_m)
-    );
     ram_sync #(.WIDTH(22), .DEPTH(256)) u_mat (
-        .clk, .wr_en(mat_we), .wr_addr(item[7:0]), .wr_data({|rsp_rdata[7:0], w5, w0[11:10], w0[7], w0[12], w0[6]}),
+        .clk, .wr_en(mat_we), .wr_addr(item[7:0]), .wr_data({|rsp_rdata[7:0], back[2], back[7][11:10], back[7][7], back[7][12], back[7][6]}),
         .rd_en(1'b1), .rd_addr(mat_raddr), .rd_data(mat_m)
     );
     ram_sync #(.WIDTH(106), .DEPTH(256)) u_look (
-        .clk, .wr_en(look_we), .wr_addr(item[7:0]), .wr_data({w4[9], w6[7:3], w4[8:6], rsp_rdata[15:8], w6[2], rsp_rdata[7:0], w6[15:8], w6[1:0], w4[5:0], w3, w2, w1, w0}),
+        .clk, .wr_en(look_we), .wr_addr(item[7:0]), .wr_data({back[3][9], back[1][7:3], back[3][8:6], rsp_rdata[15:8], back[1][2], rsp_rdata[7:0], back[1][15:8], back[1][1:0], back[3][5:0], back[4], back[5], back[6], back[7]}),
         .rd_en(1'b1), .rd_addr(look_raddr), .rd_data(look_m)
     );
     ram_sync #(.WIDTH(16), .DEPTH(512)) u_off (
@@ -188,9 +210,9 @@ module tile_load #(
     );
 
     always_ff @(posedge clk) begin
-        pos_q  <= pos_m;
+        pos_q  <= pos_m[43:0];
         att_q  <= {att2_m, att_m};
-        att_pos_q <= att_pos_m;
+        att_pos_q <= {pos2_m[47:44], pos2_m[27:0]};
         tri2_q <= tri2_m;
         look_q <= look_m;
         tri_q  <= tri_m;
@@ -200,7 +222,27 @@ module tile_load #(
 
     // ---- the runs -------------------------------------------------------------------
 
+    // The header's words, a clock after they are there: which one it is was the
+    // longest way in this module. No part needs its count that early.
+    logic [3:0]  head_r;
+    logic [15:0] head_word_r;
     always_ff @(posedge clk) begin
+        head_r      <= (rsp_valid && at_head && !rst) ? 4'd1 << sub[1:0] : 4'd0;
+        head_word_r <= rsp_rdata;
+    end
+
+    always_ff @(posedge clk) begin
+        if (rsp_valid) begin
+            back[1] <= rsp_rdata;
+            for (int i = 2; i <= 7; i++) back[i] <= back[i - 1];
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (head_r[0]) {longer, n_vertices} <= head_word_r;
+        if (head_r[1]) n_triangles <= head_word_r;
+        if (head_r[2]) n_materials <= head_word_r;
+        if (head_r[3]) n_entries   <= head_word_r;
         unique case (state)
             L_IDLE: ;
             L_PLAN: begin
@@ -235,27 +277,11 @@ module tile_load #(
                 end
                 if (rsp_valid) begin
                     got <= got + 17'd1;
-                    if (sub == 4'd0) w0 <= rsp_rdata;
-                    if (sub == 4'd1) w1 <= rsp_rdata;
-                    if (sub == 4'd2) w2 <= rsp_rdata;
-                    if (sub == 4'd3) w3 <= rsp_rdata;
-                    if (sub == 4'd4) w4 <= rsp_rdata;
-                    if (sub == 4'd5) w5 <= rsp_rdata;
-                    if (sub == 4'd6) w6 <= rsp_rdata;
-                    if (sub == 4'd7) w7 <= rsp_rdata;
                     if (sub == sub_last) begin
                         sub  <= 4'd0;
                         item <= item + 16'd1;
                     end else begin
                         sub <= sub + 4'd1;
-                    end
-                    if (part == P_HEAD) begin
-                        unique case (sub)
-                            4'd0:    {longer, n_vertices} <= rsp_rdata;
-                            4'd1:    n_triangles <= rsp_rdata;
-                            4'd2:    n_materials <= rsp_rdata;
-                            default: n_entries   <= rsp_rdata;
-                        endcase
                     end
                     if (got + 17'd1 == len) begin
                         part  <= part_t'(part + 3'd1);
@@ -278,4 +304,11 @@ module tile_load #(
             n_triangles <= 16'd0;
         end
     end
+`ifndef SYNTHESIS
+    // What the write enables rely on.
+    always_ff @(posedge clk) begin
+        if (!rst) assert (!(rsp_valid && state != L_RUN))
+            else $error("tile_load: an answer that nobody waits for");
+    end
+`endif
 endmodule

@@ -57,10 +57,10 @@ SDRAM_READ_DELAY ?= 6
 # reaches varies by several percent with the seed of that randomness. If a
 # build misses the clock frequency by a little, another seed may well meet it:
 #   make bit SEED=1
-# (With the FT232H link in, 7 of the first 8 meet 83.33 MHz with either set of tools: 84.9 to 93.1 those of the suite, 85.5 to 90.6 with FAST=1.
-# The eighth, 3 or 5, never finishes: a few wires change places for ever. 7 gives 93.1, and 89.6 with FAST=1.
-# docs/hist/2026-12-29-ft245-link-and-graphics-api.md.)
-SEED ?= 7
+# (With the FT232H link in, 8 of the first 8 meet 83.33 MHz with the suite's tools, 84.9 to 92.0, and 7 with FAST=1, 82.7 to 92.3: 4 does not.
+# 3 gives 92.0, and 88.0 with FAST=1.
+# docs/hist/2026-12-29-one-copy.md.)
+SEED ?= 3
 
 # Delay on the FT232H link's inputs, in steps of about 25 ps, 0 to 127 (boards/ulx3s/ft245_pads.sv).
 # On the board 0 to 96 work and 127 does not.

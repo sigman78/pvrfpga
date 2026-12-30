@@ -13,7 +13,7 @@ block RAM placement in general is in the sibling's `docs/timing-notes.md` and is
 | 1 | Do not do work whose weight is 0 | trilinear frames 14 to 24% fewer clocks | 155 LUT4 |
 | 2 | Keep one number for many pixels, on the safe side | `large` 1,813,815 to 655,843 clocks | about 3,000 LUT4 |
 | 3 | Look early, decide late | 400 leaves nearest first: 2,072,259 to 1,184,398 clocks | 4 block RAMs, about 500 LUT4 |
-| 4 | Two stages on different tiles, two sets of memory | `town` 1,100,803 to 737,917 clocks | 24 block RAMs |
+| 4 | Two stages on different tiles, two sets of memory | `town` 1,100,803 to 737,917 clocks | 24 block RAMs; most of them saved again by 17 |
 | 5 | Give block RAMs their places | 1 of 8 seeds to 8 of 8, no RTL changed | a script |
 | 6 | Count what is on its way; do not carry "wait" back | the worst path at 51 and at 59 MHz gone, the first of the cuts that led to 84 and more | short queues |
 | 7 | Compare in one clock, decide in the next, undo what slipped through | worst seed 80.74 to 86.40 MHz, no clock more | 2 LUT4, 20 registers |
@@ -28,6 +28,7 @@ block RAM placement in general is in the sibling's `docs/timing-notes.md` and is
 | 21 | A register stage on the request, and the bus answers a clock later | with a second master on the bus: 5 of 8 placements to 7 of 7, no RTL of the targets changed | two clocks an access, where the link takes 20 and more for one |
 | 22 | A stand-in is only as right as what it assumes: read the moments in the RTL | a picture could be lost, and every test passed | none |
 | 24 | Look for equal vertices in the finished words | sharing that cannot change a pixel, for all that is drawn: 16 to 27% fewer with light maps that lie together | none on the PC that could be measured |
+| 25 | A chain in place of registers that are chosen by a counter | the slowest path of 4 in 8 placements gone, no clock more | none: fewer LUTs |
 | 12 | The model says how much work, not only which picture | faults that change no pixel are caught | a counter each |
 
 ## Less work
@@ -102,6 +103,10 @@ The next level's coordinates cost nothing but a shift, since rounding down twice
 With it: **a simpler rule may be nearly as good.** "Not filled last" for "not used last" costs 2 to 3% more fetches in the worst scenes and takes the notes from four memories with a write for every hit to one
 bit a set. Count it in the model first; it took minutes.
 *Applies* to every memory that is filled in one phase and read in another: tables, the frame's copy, the tile's colours. The ECP5's block RAM has two full ports up to 18 bits wide.
+The frame's copy has it since: positions and triangles once for two passes that read at the same time, 16 block RAMs fewer. With it: **two sets of which one is only written and the other only read are one memory**, the set above the address, if a block RAM has the words: 4 fewer (`hist/2026-12-29-one-copy.md`).
+The memory then stands between its two readers, and wants its place there and not where the first copy was: 3 of 6 seeds, and 8 of 8.
+
+**25. A chain in place of registers that are chosen.** The loader put a record's word 0 to 7 each into a register of its own, by a counter. Every record has the same number of words, so when the last is there the others are so many places back in a shift register: no counter in front of any enable. It was the slowest path in 4 of 8 placements and is gone, with no clock more and fewer LUTs. *Applies* to every wide word put together from narrow ones, if its length is fixed for each kind (`rtl/tile/tile_load.sv`).
 
 **19. The plain case is the general one with a constant.** Linear colour goes through the division for perspective too, divided by 1 (shifted by 7, times 65536). So there is one way and no choice behind the
 multiplier; what is chosen is two constants, well before they are used, in registers (the sibling's, `rtl/rast/rast_persp_color.sv`). *Applies* where two kinds of items share a pipeline and one is a special case of the
@@ -168,6 +173,7 @@ all lines in one call (`hist/2026-12-29-monsters-counted.md`; in the demo since 
 - **A checker that follows what it checks.** The bench replayed the blocks the hardware asked for, so asking for too many was right by definition. It now also adds up what each pixel should ask for, from the model.
 - **Giving away free sites on a floorplan.** Ten RAMs put into a row's free end pushed out what the placer had there, and it moved memories that have no fixed place to the other end of the chip,
   80 columns from their logic: 4 of 16 seeds failed, in paths the change had not touched. After a RAM is added, look where those without a fixed place went.
+- **Freeing sites on a floorplan** does the same. With 20 block RAMs gone, two memories without a fixed place, which had stood well while the rows above were full, went up to 50 rows or 50 columns from their logic: one seed of eight failed by it in each of two layouts. Place without routing (`--no-route --write`), and list where each group stands: minutes, and it names them.
 - **A region that nobody looked at again.** The shading set-up's multipliers were held in two rows, and their logic stood two rows higher. The slow paths' coordinates showed it at once; seeds never would have.
 - **Committing a timing change before its placements are read** (af7f763). And place exactly the source that is committed.
 - **One median of a board run, for a difference of 2%.** The same bitstream's medians of 16 frames of `halls` differ by up to 3% from load to load. Load the two in turn, several times, or take the simulation's count.
