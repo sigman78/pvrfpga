@@ -17,7 +17,7 @@ that of the sibling's walk.py.
     right trigger    left shift            faster, in flight
     Y                N                     fly, and walk again
     X                F                     the next of FILTERS
-    Start            O                     the next frame made while this one is drawn, or not (liveboard.py)
+    Start            O                     the next picture made while this one is sent and drawn, or not (liveboard.py)
     Back             P                     print the place, as arguments for this program
                      Esc                   end
 
@@ -452,37 +452,38 @@ class Visit:
         self.view.follow(self.solids)
 
 
-# What is measured of a frame, and what it is called: the PC's part, the board's, all of it, how much it was, and where the program was in the time of `frame`.
-Row = collections.namedtuple("Row", "choose make send draw frame lag triangles vertices kB light models left_out pc link fpga screen")
+# What is measured of a frame, and what it is called: the PC's part, the board's, all of it, how much it was, and where the time of `frame` went, for the program and on the link.
+Row = collections.namedtuple("Row", "choose make send draw frame lag triangles vertices kB light models left_out pc held link fpga screen idle")
+PLACES = 6             # the last so many: where the time went
 CALLED = {"choose": "PC: what to draw", "make": "PC: make the frame", "send": "send it", "draw": "board draws", "frame": "a frame",
           "lag": "keys to screen", "triangles": "triangles", "vertices": "vertices", "kB": "kB",
-          "pc": "of a frame: PC", "link": "  link", "fpga": "  wait for FPGA", "screen": "  wait for screen",
+          "pc": "PC: makes one", "held": "  waits", "link": "link: sends, asks", "fpga": "  waits for FPGA", "screen": "  waits for screen", "idle": "  has nothing",
           "light": "kB of light maps", "models": "models", "left_out": "models left out"}
 WHOLE = "triangles", "vertices", "models", "left_out"                  # (numbers without a part behind the point)
 
 
 class Frames:
-    """Draws frames and gathers their Rows. With overlap a frame's times are known only when the next has been sent; each Row is of one frame all the same."""
+    """Draws frames and gathers their Rows. With overlap a frame's times are known only one or two frames later; each Row is of one frame all the same."""
 
     def __init__(self, view, board):
         self.view, self.board, self.made = view, board, {}
 
     def draw(self, eye, yaw, pitch=0.0):
-        """Draw one. Returns the Rows, by frame number, of those that were finished meanwhile: none, one or two."""
+        """Draw one. Returns the Rows, by frame number, of those that were finished meanwhile: none, or some."""
         number, writing = self.board.count, self.board.writing
         stats, choose = self.view.draw(eye, yaw, pitch)
-        choose -= self.board.writing - writing                         # (light maps: they are written on the way, when the board has drawn)
+        choose -= self.board.writing - writing                         # (light maps: with nothing else on its way they are written at once)
         self.made[number] = stats, choose, self.view.models, self.view.left_out
         return self.finished()
 
     def finished(self):
         rows = {}
-        for took in list(self.board.timings)[-2:]:
+        for took in list(self.board.timings)[-4:]:
             if took.number in self.made:
                 stats, choose, *models = self.made.pop(took.number)
                 rows[took.number] = Row(1000 * choose, 1000 * stats.prepare, took.send, took.draw, took.frame, took.lag,
                                         stats.triangles, stats.vertices, 2 * stats.words / 1000, 2 * stats.texels / 1000, *models,
-                                        took.pc, took.link, took.fpga, took.screen)
+                                        took.pc, took.held, took.link, took.fpga, took.screen, took.idle)
         return rows
 
 
@@ -514,48 +515,41 @@ def table(rows, percents=((50, "median"), (95, "95%"), (100, "most"))):
     return lines
 
 
-Limit = collections.namedtuple("Limit", "what frame pc link draw waits")
-Limit.__doc__ = """What the frame rate is limited by, "PC", "LINK", "PC + LINK" (about as long) or "FPGA", or None: it is at its target. And the times it is told from, in ms: a frame's, the PC's and the
-link's part of it, the FPGA's for the drawing, and how long the PC waits, for the drawing or the screen."""
+Limit = collections.namedtuple("Limit", "what frame pc link draw")
+Limit.__doc__ = """What the frame rate is limited by, "PC", "LINK" or "FPGA", or those of them that take about as long, as "PC + LINK"; None: it is at its target. And the times it is told from, in ms: a
+frame's, and what the PC has to do for one, the link, and the FPGA."""
 
 
-def limit(rows, overlap, target):
-    """What to make faster first. The PC makes a frame and then sends it, one after the other; the FPGA draws at the same time if pictures overlap, or else after both.
-    Of what comes one after the other the longest counts, and of two ways at the same time the longer way. `target`: frames a second."""
-    frame, pc, link, draw = (float(np.mean([getattr(row, name) for row in rows])) for name in ("frame", "pc", "link", "draw"))
-    if frame <= 1.03 * 1000 / target:                                  # (one refresh missed of thirty)
-        what = None
-    elif draw > (pc + link if overlap else max(pc, link)):
-        what = "FPGA"
-    else:
-        what = "PC + LINK" if min(pc, link) > 0.85 * max(pc, link) else "PC" if pc > link else "LINK"
-    return Limit(what, frame, pc, link, draw, max(frame - pc - link, 0.0))
+def limit(rows, target):
+    """What to make faster first: what takes longest of making, sending and drawing. If pictures overlap the three are done at the same time, and a frame takes as long as that one; if
+    not, one after the other, and most is to be had where most is spent. `target`: frames a second."""
+    frame, *parts = (float(np.mean([getattr(row, name) for row in rows])) for name in ("frame", "pc", "link", "draw"))
+    what = " + ".join(name for name, takes in zip(("PC", "LINK", "FPGA"), parts) if takes > 0.85 * max(parts))
+    return Limit(None if frame <= 1.03 * 1000 / target else what, frame, *parts)                          # (one refresh missed of thirty)
 
 
-SIGNS = {None: ("ON TARGET", (30, 110, 50)), "PC": ("LIMIT: PC", (150, 80, 10)), "PC + LINK": ("LIMIT: PC + LINK", (140, 60, 65)),
-         "LINK": ("LIMIT: LINK", (130, 40, 120)), "FPGA": ("LIMIT: FPGA", (160, 30, 30))}
-WHY = {"PC": "makes it", "LINK": "sends it", "PC + LINK": "both", "FPGA": "draws it"}
-PARTS = {"PC": (230, 150, 50), "LINK": (210, 100, 200), "waits": (70, 70, 80), "FPGA": (230, 80, 80)}      # the colours of the bars
+SIGNS = {None: (30, 110, 50), "PC": (150, 80, 10), "LINK": (130, 40, 120), "FPGA": (160, 30, 30)}
+WHY = {"PC": "makes it", "LINK": "sends it", "FPGA": "draws it"}
+PARTS = {"PC": (230, 150, 50), "LINK": (210, 100, 200), "FPGA": (230, 80, 80)}      # the colours of the bars
 
 
 def sign(window, fonts, limit, overlap, target):
-    """The sign at the window's top, and under it a frame as it goes: the PC's way, below it the FPGA's, and a line where the target is."""
+    """The sign at the window's top, and under it what each of the three has to do for a frame, side by side or one after the other, and a line where the target is."""
     from pygame import draw
     big, small = fonts
-    wide, (words, colour) = window.get_width() - 24, SIGNS[limit.what]
-    draw.rect(window, colour, (0, 0, window.get_width(), 64))
-    window.blit(big.render(f"{words}   {1000 / limit.frame:.1f} fps", True, (255, 255, 255)), (12, 4))
-    part = {"PC": limit.pc, "LINK": limit.link, "PC + LINK": limit.pc + limit.link, "FPGA": limit.draw}
-    why = f"{WHY[limit.what]}: {part[limit.what]:.1f} of {limit.frame:.1f} ms" if limit.what else f"a frame every {limit.frame:.1f} ms"
+    parts = {"PC": limit.pc, "LINK": limit.link, "FPGA": limit.draw}
+    wide, longest = window.get_width() - 24, max(parts, key=parts.get)
+    draw.rect(window, SIGNS[limit.what and longest], (0, 0, window.get_width(), 64))
+    window.blit(big.render((f"LIMIT: {limit.what}" if limit.what else "ON TARGET") + f"   {1000 / limit.frame:.1f} fps", True, (255, 255, 255)), (12, 4))
+    why = f"{WHY.get(limit.what, 'each')}: {parts[longest]:.1f} of {limit.frame:.1f} ms" if limit.what else f"a frame every {limit.frame:.1f} ms"
     window.blit(small.render(f"{why}; target {1000 / target:.1f} ms, {target:.1f} fps", True, (255, 255, 255)), (12, 40))
-    scale = wide / max(limit.frame, 1000 / target)
-    for top, bars, at in ((72, (("PC", limit.pc), ("LINK", limit.link), ("waits", limit.waits)), 0.0), (98, (("FPGA", limit.draw),), 0.0 if overlap else limit.pc + limit.link)):
-        for name, takes in bars:
-            draw.rect(window, PARTS[name], (12 + scale * at, top, max(scale * takes - 1, 1), 22))
-            if scale * takes > 80:
-                window.blit(small.render(f"{name} {takes:.1f}", True, (200, 200, 200) if name == "waits" else (0, 0, 0)), (16 + scale * at, top + 2))
-            at += takes
-    draw.line(window, (90, 230, 120), (12 + scale * 1000 / target, 68), (12 + scale * 1000 / target, 124), 3)
+    scale, at = wide / max(limit.frame, 1000 / target), 0.0
+    for top, (name, takes) in zip((72, 98, 124), parts.items()):
+        draw.rect(window, PARTS[name], (12 + scale * at, top, max(scale * takes - 1, 1), 22))
+        if scale * takes > 80:
+            window.blit(small.render(f"{name} {takes:.1f}", True, (0, 0, 0)), (16 + scale * at, top + 2))
+        at += 0.0 if overlap else takes
+    draw.line(window, (90, 230, 120), (12 + scale * 1000 / target, 68), (12 + scale * 1000 / target, 150), 3)
 
 
 def fly(view, board, somebody, minutes=5.0, filter="game", target=1 / REFRESH):
@@ -564,7 +558,7 @@ def fly(view, board, somebody, minutes=5.0, filter="game", target=1 / REFRESH):
     import pygame
 
     pygame.init()
-    window = pygame.display.set_mode((560, 500))
+    window = pygame.display.set_mode((560, 526))
     pygame.display.set_caption("quake: click here for keys and mouse")
     font, big = pygame.font.SysFont("monospace", 16), pygame.font.SysFont("monospace", 30, True)
     pad, flyer = Pad(), somebody.flyer
@@ -577,6 +571,7 @@ def fly(view, board, somebody, minutes=5.0, filter="game", target=1 / REFRESH):
     by_filter = {name: [] for name in FILTERS}
     try:
         while not stop and time.perf_counter() < end:
+            board.begin()
             for event in pygame.event.get():
                 key, button = event.key if event.type == pygame.KEYDOWN else None, pad.event(event)
                 if event.type == pygame.QUIT or key == pygame.K_ESCAPE:
@@ -597,7 +592,7 @@ def fly(view, board, somebody, minutes=5.0, filter="game", target=1 / REFRESH):
                     recent.clear()
                 elif key == pygame.K_p or button == pygame.CONTROLLER_BUTTON_BACK:
                     print("--at " + " ".join(f"{part:.0f}" for part in somebody.eye) + f" --yaw {flyer.yaw:.0f} --pitch {flyer.pitch:.0f}" + " --fly" * somebody.flying, flush=True)
-            now = board.input_at = time.perf_counter()
+            now = board.input_at
             seconds, then = min(now - then, 0.1), now
             keys, (across, down), sticks = pygame.key.get_pressed(), pygame.mouse.get_rel(), pad.held()
             held = lambda plus, minus: int(keys[plus]) - int(keys[minus])  # noqa: E731
@@ -623,12 +618,12 @@ def fly(view, board, somebody, minutes=5.0, filter="game", target=1 / REFRESH):
             turns += 1
             if recent and turns % 15 == 0:
                 window.fill((16, 16, 24))
-                sign(window, (big, font), limit(list(recent)[-30:], board.overlap, target), board.overlap, target)
+                sign(window, (big, font), limit(list(recent)[-30:], target), board.overlap, target)
                 lines = [("in flight" if somebody.flying else "on foot") + " (N); " + ("overlapped" if board.overlap else "one at a time") + f" (O); {max(end - now, 0) / 60:.1f} min left",
                          f"textures: {filter} (F); gamepad: {(pad.name or 'none')[:25]}"]
-                lines += ["NOT DRAWN, the picture stands still:", *missing.replace("a frame of ", "").split(", ")] if missing else table(recent)[:-4]
+                lines += ["NOT DRAWN, the picture stands still:", *missing.replace("a frame of ", "").split(", ")] if missing else table(recent)[:-PLACES]
                 for n, line in enumerate(lines):
-                    window.blit(font.render(line, True, (220, 220, 220)), (12, (128 if n < 2 else 138) + 22 * n))
+                    window.blit(font.render(line, True, (220, 220, 220)), (12, (154 if n < 2 else 164) + 22 * n))
                 pygame.display.flip()
         board.finish()
     finally:
@@ -655,7 +650,7 @@ def bench(view, board, count):
         frames, rows, counted = Frames(view, board), {}, set()
         for eye, yaw in chosen:
             for turn in range(8):
-                board.input_at = time.perf_counter()
+                board.begin()
                 view.seconds = board.input_at - begin
                 if turn >= 2:
                     counted.add(board.count)
@@ -713,7 +708,7 @@ def main():
     parser.add_argument("--gun", action="store_true", help="the gun in the player's hand, and no crosshair: 145 vertices and 140 triangles more in each frame")
     parser.add_argument("--empty", action="store_true", help="no monsters, no things, no gun and no crosshair")
     parser.add_argument("--time", type=float, default=1.0, metavar="SECONDS", help="with --model or --compare: how long the level has been going on (default 1)")
-    parser.add_argument("--overlap", action=argparse.BooleanOptionalAction, default=True, help="begin with the next frame made while this one is drawn: more frames a second (the default); "
+    parser.add_argument("--overlap", action=argparse.BooleanOptionalAction, default=True, help="one frame is made while another is sent and a third is drawn: more frames a second (the default); "
                         "or one at a time: each is seen sooner")
     parser.add_argument("--fly", action="store_true", help="begin in flight, and not on foot")
     parser.add_argument("--target", type=float, default=1 / REFRESH, metavar="FPS", help=f"the frame rate that the window's sign is about (default {1 / REFRESH:.1f}, the screen's)")
@@ -765,20 +760,20 @@ def main():
     with open_link(args) as link:
         if not frame_format(link):
             return 1
-        board = LiveBoard(link, overlap=args.overlap)
-        health = Health(link)
-        view = ready(board)
-        failed = False
-        if args.compare:
-            image, differ = compare(view, board, eye, yaw, args.pitch, args.gamma, args.filter, args.time)
-            if args.out:
-                save(image, args.out)
-            failed = differ != 0
-        elif args.bench:
-            bench(view, board, args.bench)
-        else:
-            fly(view, board, Visit(view, eye, yaw, args.pitch, args.fly, inside_of(level)), args.minutes, args.filter, min(args.target, 1 / REFRESH))
-        return 1 if health.wrong() or failed else 0
+        with LiveBoard(link, overlap=args.overlap) as board:
+            health = Health(link)
+            view = ready(board)
+            failed = False
+            if args.compare:
+                image, differ = compare(view, board, eye, yaw, args.pitch, args.gamma, args.filter, args.time)
+                if args.out:
+                    save(image, args.out)
+                failed = differ != 0
+            elif args.bench:
+                bench(view, board, args.bench)
+            else:
+                fly(view, board, Visit(view, eye, yaw, args.pitch, args.fly, inside_of(level)), args.minutes, args.filter, min(args.target, 1 / REFRESH))
+            return 1 if health.wrong() or failed else 0
 
 
 if __name__ == "__main__":

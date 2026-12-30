@@ -164,6 +164,11 @@ between them, as it knows what is in those. The program need not know the order 
 **26. Where a table says maybe, ask a second time.** What a level's table lets through is all that may be seen from anywhere near by; for a model it is worth a dozen or more straight lines from the eye to its corners, through the level's own tree. 58 to 64% of the models went, none that showed a pixel in 288 tries, for about 1 ms with
 all lines in one call (`hist/2026-12-29-monsters-counted.md`; in the demo since `hist/2026-12-29-monsters-drawn.md`). Three things to get right: begin the lines at the near plane, not at the eye; rock that a line begins in hides nothing, since it has no inside that is drawn; and spread the ends over the surface, always the point farthest from those taken, so that more lines can only find more. *Applies* to what is dear to draw and cheap to test: not to single walls.
 
+**28. Threads tested on a made-up clock.** Give each thread a time of its own, which goes on when it sleeps or uses the device, and always let the one that is earliest run. What would be at the same time is at the same time, every run is the same, a wait for ever is found at once, and frame rates can be tested to a few
+percent in a second or two (`World` in `sim/cocotb/test_liveboard.py`).
+
+**29. Tell when something will be done from its own count, not from when it was found to be done.** Else looking late makes the next look later still (`hist/2026-12-30-sending-thread.md`).
+
 ## What looked good and was not
 
 - **Faults put in on purpose, and every one found.** All 36 copies failed because a program was missing in them, and no test had looked at a fault. Run one copy without a fault too, and see it pass; then 34 were found, and the other two said something (`hist/2026-12-30-walking-and-doors.md`).

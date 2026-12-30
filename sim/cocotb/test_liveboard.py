@@ -2,7 +2,7 @@
 
 The board is test_hostlink.DrawingBoard: it refuses what the real one could not take (a frame written over while it is
 drawn, a register of the renderer written then, a picture drawn into that is on the screen or next). Its time goes
-on with every call, and here the program's clock is the same.
+on with every call, and here the program's clock is the same (World): made up, but shared by the program and the thread that sends.
 """
 
 import collections
@@ -10,6 +10,7 @@ import os
 import random
 import re
 import sys
+import threading
 import time
 import types
 from pathlib import Path
@@ -35,29 +36,181 @@ from player import Player  # noqa: E402
 from test_hostlink import DrawingBoard  # noqa: E402
 
 
+class World(list):
+    """Threads on a clock that is made up. Each has a time of its own, which goes on when it sleeps or uses the link; and it is always the one that is
+    earliest that runs, until it is no longer. So what would be at the same time is at the same time here, and every run is the same. It has what liveboard.py uses of
+    `time` and `threading`. The list: the Links, the last one is in use."""
+
+    class Task:
+        def __init__(self, now):
+            self.now, self.wake, self.event = now, now, threading.Event()       # wake: when it can run again
+
+    def __init__(self):
+        self.tasks, self.main, self.over = {}, World.Task(1000.0), False
+        self.tasks[threading.get_ident()] = self.main
+        self.owner = None                                                       # of the Condition: there is one
+
+    def append(self, link):
+        super().append(link)
+        link.world, link.began = self, self.me().now
+
+    def me(self):
+        return self.tasks[threading.get_ident()]
+
+    def perf_counter(self):
+        return self.me().now
+    monotonic = perf_counter
+
+    def sleep(self, seconds):
+        me = self.me()
+        assert self.owner is not me, "the other thread is kept from going on for as long as this takes"
+        me.now = me.wake = me.now + seconds
+        self.switch(me)
+        if self:
+            self[-1]._until(self[-1].now())
+
+    def switch(self, me, gone=False):
+        if self.over:
+            raise SystemExit
+        following = min(self.tasks.values(), key=lambda task: task.wake)
+        if following.wake == np.inf:
+            following, self.over = self.main, "each waits for the other"
+        following.now = max(following.now, following.wake) if not self.over else following.now
+        if following is not me:
+            following.event.set()
+            if gone:
+                return
+            assert me.event.wait(20)
+            me.event.clear()
+        if self.over:
+            raise AssertionError(self.over) if me is self.main else SystemExit
+
+    def wakes(self, task, now):
+        task.wake = min(task.wake, max(now, task.now))
+
+    # -- as `threading`
+    Lock = threading.Lock
+
+    def Condition(self):  # noqa: N802
+        world = self
+
+        class Condition:
+            waits = []
+
+            def __enter__(self):
+                assert world.over or world.owner is None
+                world.owner = world.me()
+
+            def __exit__(self, *_):
+                world.owner = None
+
+            def wait(self, seconds=None):
+                me = world.me()
+                assert world.owner is me and (seconds is None or seconds > 0)
+                world.owner, me.wake = None, np.inf if seconds is None else me.now + seconds
+                self.waits.append(me)
+                world.switch(me)
+                self.waits.remove(me)
+                me.wake, world.owner = me.now, me
+
+            def notify_all(self):
+                assert world.over or world.owner is world.me()
+                for task in self.waits:
+                    world.wakes(task, world.me().now)
+        return Condition()
+
+    def Thread(self, target, name, daemon):  # noqa: N802
+        world, task, joins = self, World.Task(self.me().now), []
+
+        def run():
+            world.tasks[threading.get_ident()] = task
+            started.set()
+            task.event.wait(20)
+            task.event.clear()
+            try:
+                if not world.over:
+                    target()
+            finally:
+                now, task.wake = task.now, np.inf
+                del world.tasks[threading.get_ident()]
+                for other in joins:
+                    world.wakes(other, now)
+                if not world.over:
+                    world.switch(task, gone=True)
+
+        class Thread:
+            real, start = threading.Thread(target=run, name=name, daemon=daemon), lambda self: (self.real.start(), started.wait(20))
+
+            def join(self):
+                if task in world.tasks.values():
+                    me = world.me()
+                    joins.append(me)
+                    me.wake = np.inf
+                    world.switch(me)
+                    me.wake = me.now
+        started = threading.Event()
+        world.threads = getattr(world, "threads", []) + [(Thread.real, task)]
+        return Thread()
+
+    def end(self):
+        self.over = self.over or "the test is over"
+        for thread, task in getattr(self, "threads", []):
+            task.event.set()
+            thread.join(20)
+            assert not thread.is_alive()
+
+
 class Link(DrawingBoard):
-    """And as in rtl/video: the display takes FB_BASE a little after it has counted the refresh."""
+    """And as in rtl/video: the display takes FB_BASE a little after it has counted the refresh. A frame may come in pieces, but only to a place whose frame has been begun.
+    And one thread at a time: what two say at once would be mixed up on the wire."""
 
     def __init__(self, seed, slow, quick=0.3):
         super().__init__(random.Random(seed), slow)
-        self.quick = quick
-        self.shown_at = {}
+        self.quick, self.user = quick, None
+        self.shown_at, self.waiting = {}, set()       # `waiting`: places with a frame that the board has not begun
+
+    def _until(self, time):
+        """The board's own way there, whoever watches."""
+        takes = liveboard.TAKES / REFRESH
+        while self.time < time:
+            before = int(self.time - takes)
+            self.time = min(time, self.time + 0.05)
+            if int(self.time - takes) != before and self.regs[hostlink.FB_BASE] != self.shown:
+                self.shown = self.regs[hostlink.FB_BASE]
+                self.pictures.append(self.in_page[self.shown])
+                self.shown_at[self.pictures[-1]] = int(self.time - takes) + liveboard.TOP / REFRESH
+            if self.drawing and self.time >= self.done_at:
+                self.drawing = None
+
+    def now(self):
+        """In refreshes, for who asks."""
+        return (self.world.perf_counter() - self.began) / REFRESH
 
     def _pass(self, most=0.1):
-        takes = liveboard.TAKES / REFRESH
-        before = int(self.time - takes)
-        self.time += self.rng.random() * most
-        if int(self.time - takes) != before and self.regs[hostlink.FB_BASE] != self.shown:
-            self.shown = self.regs[hostlink.FB_BASE]
-            self.pictures.append(self.in_page[self.shown])
-            self.shown_at[self.pictures[-1]] = int(self.time - takes) + liveboard.TOP / REFRESH
-        if self.drawing and self.time >= self.done_at:
-            self.drawing = None
+        assert self.user is None, "two threads on the link"
+        self.user = self.world.me()
+        takes = self.rng.random() * most
+        self._until(self.now())
+        self.world.sleep(takes * REFRESH)
+        self._until(self.now())
+        self.user = None
+
+    def mem_write(self, addr, words):
+        slot = max((at for at in liveboard.SLOTS if at <= addr < liveboard.END), default=None)
+        assert slot is None or addr != slot or slot not in self.waiting, "written over a frame that has not been drawn"
+        super().mem_write(addr, words)
+        if slot is not None:
+            self.waiting.add(slot)
+            if addr != slot:
+                assert addr == slot + len(self.memory[slot]) // 2
+                self.memory[slot] += self.memory.pop(addr)
 
     def write_many(self, pairs):
         super().write_many(pairs)
-        if any(addr == hostlink.PVR_CTRL for addr, _ in pairs) and self.slow < self.quick:
-            self.done_at = self.time + self.slow
+        if any(addr == hostlink.PVR_CTRL for addr, _ in pairs):
+            self.waiting.remove(self.regs[hostlink.PVR_FRAME_BASE])
+            if self.slow < self.quick:
+                self.done_at = self.time + self.slow
 
     def fb_stride(self):
         return 1024
@@ -65,22 +218,12 @@ class Link(DrawingBoard):
 
 @pytest.fixture
 def clock(monkeypatch):
-    """The program's clock is the board's: links[-1] is the one that counts."""
-    links = []
-
-    class Time:
-        @staticmethod
-        def perf_counter():
-            return links[-1].time * REFRESH + 1000 if links else 1000.0
-        monotonic = perf_counter
-
-        @staticmethod
-        def sleep(seconds):
-            until = links[-1].time + seconds / REFRESH
-            while links[-1].time < until:
-                links[-1]._pass(min(0.05, 1.01 * (until - links[-1].time) + 1e-6))
-    monkeypatch.setattr(liveboard, "time", Time)
-    return links
+    """The World: liveboard.py's clock and threads."""
+    world = World()
+    monkeypatch.setattr(liveboard, "time", world)
+    monkeypatch.setattr(liveboard, "threading", world)
+    yield world
+    world.end()
 
 
 def some_frames(rng, count):
@@ -98,11 +241,11 @@ def test_every_frame_is_drawn_once_and_shown_and_the_lag_is_right(clock, overlap
     for n, words in enumerate(frames):
         if overlap == "by turns" and n % 7 == 0:
             board.overlap = not board.overlap
-        board.input_at = liveboard.time.perf_counter()
-        began.append(link.time)
-        link._pass(0.3)                                   # (the program thinks)
+        board.begin()
+        began.append(link.now())
+        clock.sleep(link.rng.random() * 0.3 * REFRESH)    # (the program thinks)
         board.draw_frame(words, background=n)
-        assert board.overlap or board.drawing is None
+        assert board.overlap or not board.flight
     board.finish()
     sent = [words.astype("<u2").tobytes() for words in frames]
     assert link.drawn == sent and link.pictures == sent
@@ -112,7 +255,7 @@ def test_every_frame_is_drawn_once_and_shown_and_the_lag_is_right(clock, overlap
     right = np.array([link.shown_at[data] - at for data, at in zip(sent, began)]) * REFRESH * 1000
     # (One that the display took at once is said to be one refresh later.)
     off = np.round((lags - right) / REFRESH / 1000)
-    assert len(lags) == 150 and set(off) <= {0, 1} and (off == 1).mean() < 0.15
+    assert len(lags) == 150 and set(off) <= {0, 1} and (off == 1).mean() < 0.2
     assert np.abs(lags - right - off * REFRESH * 1000)[5:].max() < 0.12 * REFRESH * 1000
     assert abs(np.median(lags - right - off * REFRESH * 1000)) < 0.045 * REFRESH * 1000
     assert [timing.number for timing in board.timings] == list(range(150))
@@ -142,7 +285,7 @@ def test_a_picture_in_batches_is_shown_whole(clock, overlap, slow):
     link.write_many = lambda pairs: (said.append(dict(pairs)), write(pairs))
     pictures = in_batches(np.random.default_rng(4), 80)
     for n, batches in enumerate(pictures):
-        board.input_at = liveboard.time.perf_counter()
+        board.begin()
         if n == 40:
             board.mem_write(gl.TEXTURES, [1])
         if n % 9 == 5:
@@ -189,9 +332,9 @@ def test_quick_frames_come_one_refresh_after_the_other_and_are_seen_at_the_next(
     clock.append(link)
     board = LiveBoard(link)
     assert board.display.unsure() < 0.1 * REFRESH
-    link.time += 30                                       # (textures, a window: not the first frame's)
+    clock.sleep(30 * REFRESH)                             # (textures, a window: not the first frame's)
     for words in some_frames(np.random.default_rng(2), 60):
-        board.input_at = liveboard.time.perf_counter()
+        board.begin()
         board.draw_frame(words[:3])
     times = list(link.shown_at.values())
     assert max(timing.frame for timing in board.timings) < 2.2 * REFRESH * 1000
@@ -218,6 +361,7 @@ def test_the_cache_forgets_when_textures_have_changed(clock):
         if change:
             board.mem_write(gl.TEXTURES, [1, 2, 3])       # (also while a frame is drawn that has the old ones)
         board.draw_frame(words)
+    board.finish()
     assert said == [3, 1, 1, 3, 1]
     assert link.memory[gl.TEXTURES] == b"\x01\x00\x02\x00\x03\x00"
     with pytest.raises(ValueError):
@@ -414,7 +558,7 @@ def test_flying_by_the_keys(clock, gamepad, monkeypatch, capsys):
     assert (np.diff(eyes[10:30, 1]) > 0).all() and np.allclose(eyes[:, [0, 2]], (10, 30), atol=1e-6)       # yaw 90: along y
     assert (np.diff(eyes[41:60, 3]) > 0).all() and eyes[-1, 1] == eyes[31, 1]
     assert sum(room.overlaps) == 21 and all(room.overlaps[70:80] + room.overlaps[90:])
-    assert board.drawing is None and len(link.pictures) == len(link.drawn) == 100         # (101 were asked for, one was too large)
+    assert not board.flight and len(link.pictures) == len(link.drawn) == 100         # (101 were asked for, one was too large)
     # The level's time is the clock's, from 0 on.
     assert room.times[0] < 0.1 and (np.diff(room.times) > 0).all() and 50 * REFRESH < room.times[-1] < 300 * REFRESH
     said = capsys.readouterr().out
@@ -531,24 +675,22 @@ def a_row(**what):
     return quake.Row(*[0.0] * len(quake.Row._fields))._replace(**what)
 
 
-@pytest.mark.parametrize("overlap, frame, pc, link, draw, want", [
-    (True, 16.8, 5, 5, 9, None), (True, 17.2, 5, 11, 15, None), (True, 17.6, 5, 11, 15, "LINK"),
-    (True, 30, 18, 12, 14, "PC"), (True, 30, 12, 18, 14, "LINK"), (True, 30, 12, 13, 29, "FPGA"),
-    (True, 20, 11, 8, 18, "PC"),                                       # (the PC's way is the longer one, though no part of it is as long as the drawing)
-    (True, 39, 16, 15, 12, "PC + LINK"), (True, 39, 15, 16, 12, "PC + LINK"), (False, 45, 16, 15, 12, "PC + LINK"), (True, 39, 16, 13, 12, "PC"),
-    (False, 40, 10, 9, 18, "FPGA"), (False, 40, 10, 19, 11, "LINK"), (False, 40, 19, 10, 11, "PC")])
-def test_what_the_limit_is(overlap, frame, pc, link, draw, want):
+@pytest.mark.parametrize("frame, pc, link, draw, want", [
+    (16.8, 5, 5, 9, None), (17.2, 5, 11, 15, None), (17.6, 5, 11, 15, "FPGA"), (30, 28, 12, 14, "PC"), (30, 12, 28, 14, "LINK"), (17.6, 5, 15, 11, "LINK"),
+    (20, 16, 15, 12, "PC + LINK"), (20, 15, 16, 12, "PC + LINK"), (20, 11, 16, 15, "LINK + FPGA"), (20, 16, 9, 15, "PC + FPGA"), (20, 16, 15, 14, "PC + LINK + FPGA"),
+    (45, 16, 13, 12, "PC")])
+def test_what_the_limit_is(frame, pc, link, draw, want):
     rows = [a_row(frame=frame + more, pc=pc - more, link=link, draw=draw) for more in (-1, 1)]
-    limit = quake.limit(rows, overlap, 1 / REFRESH)
-    assert limit.what == want and np.allclose(limit[1:], (frame, pc, link, draw, max(frame - pc - link, 0)))
-    assert quake.limit(rows, overlap, 1000 / frame).what is None        # a lower target is met
+    limit = quake.limit(rows, 1 / REFRESH)
+    assert limit.what == want and np.allclose(limit[1:], (frame, pc, link, draw))
+    assert quake.limit(rows, 1000 / frame).what is None                 # a lower target is met
 
 
 @pytest.mark.parametrize("overlap", [False, True])
 @pytest.mark.parametrize("what, slow, thinks, kilobytes, says", [("FPGA", 3.0, 0.2, 1, "LIMIT: FPGA"), ("PC", 0.3, 2.0, 1, "LIMIT: PC"), ("LINK", 0.3, 0.2, 60, "LIMIT: LINK"),
                                                                  (None, 0.2, 0.2, 1, "ON TARGET")])
 def test_the_sign_in_the_window(clock, monkeypatch, overlap, what, slow, thinks, kilobytes, says):
-    """A board that is slow, a program that thinks long, much to send, and none of it: the sign names it, and the four parts of each frame's time are all of it."""
+    """A board that is slow, a program that thinks long, much to send, and none of it: the sign names it, and the parts of each frame's time are all of it, the program's and the link's."""
     monkeypatch.setitem(os.environ, "SDL_VIDEODRIVER", "dummy")
     pygame = pytest.importorskip("pygame")
 
@@ -560,7 +702,7 @@ def test_the_sign_in_the_window(clock, monkeypatch, overlap, what, slow, thinks,
 
         def mem_write(self, addr, data):
             super().mem_write(addr, data)
-            liveboard.time.sleep(len(data) / 30000 * REFRESH)
+            self.world.sleep(len(data) / 30000 * REFRESH)
     link = Quick(12, slow, quick=9)
     clock.append(link)
     monkeypatch.setattr(quake, "time", liveboard.time)
@@ -586,17 +728,173 @@ def test_the_sign_in_the_window(clock, monkeypatch, overlap, what, slow, thinks,
     quake.fly(room, board, in_flight(room, (0, 0, 0), 0))
     signs = [text for text in written if text.startswith(("LIMIT", "ON"))]
     assert len(signs) == 4 and all(sign.startswith(says) for sign in signs)
+    assert {colour for colour, place in drawn if place[:2] == (0, 0)} == {quake.SIGNS[what]}
     for timing in board.timings:
-        assert np.isclose(timing.pc + timing.link + timing.fpga + timing.screen, timing.frame) and min(timing[6:]) >= 0
-    later = np.array([timing[6:] for timing in list(board.timings)[5:]]).mean(axis=0) / 1000 / REFRESH            # in refreshes
-    pc, sending, fpga, screen = later
-    assert np.isclose(pc, thinks, atol=0.1) and np.isclose(sending, kilobytes / 30 + 0.22, atol=0.09)       # (DrawingBoard takes up to 0.4 more for each)
-    assert (fpga > 1.2 if what == "FPGA" else fpga < slow + 0.2) and (screen > 0.1 if what is None else screen < 0.6)
+        assert np.isclose(timing.pc + timing.held, timing.frame) and np.isclose(timing.link + timing.fpga + timing.screen + timing.idle, timing.frame) and min(timing[6:]) >= -1e-9
+    frame, *_, pc, held, sending, fpga, screen, idle = np.array([timing[3:] for timing in list(board.timings)[8:]]).mean(axis=0) / 1000 / REFRESH            # in refreshes
+    assert np.isclose(pc, thinks, atol=0.05) and kilobytes / 30 < sending < kilobytes / 30 + 0.4        # (Link takes up to 0.4 to begin)
+    longest = max(thinks, kilobytes / 30, slow)
+    if overlap:
+        assert max(longest, 1) - 0.02 < frame < max(longest + 0.45, 1.05)
+    else:
+        assert np.isclose(idle, thinks, atol=0.05) and longest + 0.2 < frame < thinks + kilobytes / 30 + max(slow, 1) + 0.6
     # The bars: where the FPGA's begins, and that all of it is in the window.
     ends = [(place[0], place[0] + place[2]) for colour, place in drawn if colour in quake.PARTS.values()]
-    assert ends and all(12 <= start <= end <= 549 for start, end in ends)
+    assert len(ends) == 12 and all(12 <= start <= end <= 549 for start, end in ends)
     of_fpga, of_link = ([place for colour, place in drawn if colour == quake.PARTS[name]][-1] for name in ("FPGA", "LINK"))
     assert of_fpga[0] == 12 if overlap else abs(of_fpga[0] - of_link[0] - of_link[2]) < 2.5
+
+
+# ---- the thread that sends -----------------------------------------------------------
+class Wire(Link):
+    """A link that takes 100 kB a refresh, half as many as the FT232H, and is as quick as that to answer (0.8 ms, more or less) and to begin (less than 0.2 ms)."""
+
+    def __init__(self, seed, slow, kilobytes=100, quick=9, whole=None):
+        """`slow`: refreshes for a frame; with `whole`, for one of so many kB, and less for a smaller one."""
+        super().__init__(seed, slow, quick)
+        self.kilobytes, self.sending, self.whole = kilobytes, [], whole
+
+    def _pass(self, most=0.1):
+        super()._pass(0.01 if most == 0.4 else most)
+
+    def write_many(self, pairs):
+        super().write_many(pairs)
+        if any(addr == hostlink.PVR_CTRL for addr, _ in pairs):
+            size = len(self.memory[self.regs[hostlink.PVR_FRAME_BASE]]) / 1000
+            self.done_at = self.time + self.rng.uniform(0.97, 1) * self.slow * (size / self.whole if self.whole else 1)
+            self.regs[hostlink.PVR_CLOCKS] = (self.done_at - self.time) * REFRESH * 500e6 / 6
+
+    def read_many(self, addrs):
+        return [self.regs[hostlink.PVR_CLOCKS] if addr == hostlink.PVR_CLOCKS else value for addr, value in zip(addrs, super().read_many(addrs))]
+
+    def mem_write(self, addr, data):
+        began = self.now()
+        super().mem_write(addr, data)
+        self.world.sleep(len(data) / 1000 / self.kilobytes * REFRESH)
+        self.sending.append((began, self.now(), len(data)))
+
+
+def go(clock, link, thinks, kilobytes, count=60, begin=True, batches=1):
+    """Pictures of so many kB, each thought about for so many refreshes. `batches`: how many, or the part of the words that each has. Returns the means of the Timings, the
+    first ones left out, and the board."""
+    parts = np.ones(batches) / batches if isinstance(batches, int) else np.array(batches)
+    clock.append(link)
+    with LiveBoard(link, overlap=True) as board:
+        for n in range(count):
+            if begin:
+                board.begin()
+            else:
+                board.input_at = clock.perf_counter()
+            clock.sleep(thinks * REFRESH)
+            words = [np.full(int(500 * kilobytes * part), n, np.uint16) for part in parts]
+            if batches == 1:
+                board.draw_frame(words[0])
+            else:
+                cuts = np.linspace(0, 300, len(parts) + 1).astype(int)
+                board.draw_batches([(int(gl.AT_PLACE[first]), int(gl.AT_PLACE[last - 1]), True, its) for first, last, its in zip(cuts, cuts[1:], words)])
+        board.finish()
+    assert len(link.pictures) == count == len(board.timings)
+    rows = list(board.timings)[10:]
+    return types.SimpleNamespace(**{name: np.mean([getattr(row, name) for row in rows]) / 1000 / REFRESH for name in liveboard.Timing._fields[1:]}), board
+
+
+@pytest.mark.parametrize("thinks, kilobytes, slow, batches", [(1.5, 150, 1.4, 1), (1.4, 150, 0.75, 2), (0.9, 165, 0.7, 2), (0.5, 50, 2.0, 1), (0.5, 180, 0.6, 3), (2.0, 50, 0.5, 1),
+                                                              (0.4, 40, 0.6, 1), (0.8, 75, 0.8, 1)])
+def test_a_frame_takes_as_long_as_the_longest_of_the_three(clock, thinks, kilobytes, slow, batches):
+    took, _ = go(clock, Wire(31, slow), thinks, kilobytes, batches=batches)
+    assert max(thinks, kilobytes / 100, 0.97 * slow * batches, 1) - 0.02 < took.frame < max(thinks + 0.02, 1.1 * kilobytes / 100 + 0.15, slow * batches + 0.1, 1.03)
+
+
+@pytest.mark.parametrize("thinks, kilobytes, slow, gains", [(0.3, 30, 2.5, 1.5), (0.2, 160, 0.5, 1.2), (0.2, 20, 0.3, 0.7), (2.0, 30, 0.5, 0)])
+def test_begin_waits_as_long_as_nothing_is_lost(clock, thinks, kilobytes, slow, gains):
+    """As many pictures a second as without it, and each is seen sooner, by so many refreshes."""
+    without, _ = go(clock, Wire(32, slow), thinks, kilobytes, begin=False)
+    took, _ = go(clock, Wire(32, slow), thinks, kilobytes)
+    assert slow > 0.3 or without.screen > 0.4                           # (what is drawn at once waits for the screen)
+    assert took.frame < 1.03 * without.frame and took.lag < without.lag - gains + 0.05
+    # At the least: made, sent and drawn, and then the screen is waited for, one refresh at most; and it is begun a little early, and asked for.
+    assert took.lag < thinks + kilobytes / 100 + slow + 1 + LiveBoard.MARGIN / REFRESH + 0.3
+
+
+def test_a_large_batch_and_a_small_one(clock):
+    """As the game's fullest views are: when both are sent, the next picture has a third place to go to while the large one is still drawn."""
+    took, _ = go(clock, Wire(37, 1.2, whole=120), 0.5, 120, batches=(0.9, 0.1))
+    assert took.frame < 1.55
+
+
+def test_a_batch_is_drawn_while_the_next_is_sent(clock):
+    link = Wire(33, 1.0)
+    drawn, write = [], link.write_many
+    link.write_many = lambda pairs: (write(pairs), drawn.append(link.now()) if any(addr == hostlink.PVR_CTRL for addr, _ in pairs) else None)
+    took, _ = go(clock, link, 0.1, 200, count=20, batches=2)
+    beside = sum(max(min(end, at + 1) - max(began, at), 0) for began, end, size in link.sending for at in drawn)
+    assert beside > 0.7 * sum(end - began for began, end, _ in link.sending) and took.frame < 2.35
+
+
+def test_the_last_words_for_a_place_are_the_ones_that_stay(clock):
+    """Whether they have to wait for a drawing or not; a frame that was not drawn after all is no matter."""
+    link = Wire(34, 1.5)
+    clock.append(link)
+    rng, right = np.random.default_rng(34), {}
+    seen, write = [], link.write_many
+
+    def begins(pairs):
+        write(pairs)
+        if any(addr == hostlink.PVR_CTRL for addr, _ in pairs):
+            seen.append({at: words for at, words in link.memory.items() if at >= liveboard.END})
+    link.write_many, wanted = begins, []
+    with LiveBoard(link, overlap=True) as board:
+        for n in range(80):
+            for at in rng.integers(0, 3, rng.integers(0, 4)):
+                words = np.array([n, at], np.uint16)
+                board.mem_write(liveboard.END + 16 * int(at), words)
+                right[liveboard.END + 16 * int(at)] = words.tobytes()
+                words += 1                                          # (the program goes on with its array)
+                clock.sleep(rng.random() * REFRESH)
+            if rng.random() < 0.8:
+                wanted.append(dict(right))
+                board.draw_frame(np.zeros(400, np.uint16))
+            clock.sleep(rng.random() * rng.choice([0.1, 4]) * REFRESH)
+    assert len(seen) >= len(wanted) - 3 and seen == wanted[:len(seen)] and len(seen) > 50
+
+
+@pytest.mark.parametrize("where", ["begin", "draw_frame", "mem_write", "finish"])
+def test_what_goes_wrong_in_the_thread_is_the_program_s_to_know(clock, where):
+    link = Wire(35, 0.5)
+    clock.append(link)
+    with LiveBoard(link, overlap=True) as board:
+        for _ in range(12):
+            board.begin()
+            board.draw_frame(np.zeros(400, np.uint16))
+        link.regs[hostlink.PVR_PASSED] += 1
+        if where in ("begin", "draw_frame"):                        # (while it waits, with pictures on their way that will never be done)
+            board.draw_frame(np.zeros(400, np.uint16))
+        if where == "mem_write":
+            clock.sleep(9 * REFRESH)
+        with pytest.raises(hostlink.HostLinkError, match="passed over"):
+            if where == "mem_write":
+                board.mem_write(liveboard.END, [1])
+                board.draw_frame(np.zeros(400, np.uint16))
+            elif where == "draw_frame":
+                for _ in range(4):
+                    board.draw_frame(np.zeros(400, np.uint16))
+            else:
+                getattr(board, where)()
+    assert not board.thread.real.is_alive()
+
+
+def test_it_ends_between_two_commands(clock):
+    """The program goes wrong while pictures are on their way: the thread is done with the link before that is closed."""
+    link = Wire(36, 2.0)
+    clock.append(link)
+    with pytest.raises(ZeroDivisionError), LiveBoard(link, overlap=True) as board:
+        for _ in range(3):
+            board.draw_frame(np.zeros(100000, np.uint16))
+        1 / 0
+    said = len(link.sending), link.now()
+    assert link.user is None and board.flight
+    clock.sleep(20 * REFRESH)
+    assert len(link.sending) == said[0]
 
 
 # ---- the program as it is started, on a board that draws ---------------------------------
@@ -685,12 +983,12 @@ def test_flying_ends_by_itself_and_takes_the_mouse_only_when_clicked(clock, monk
     monkeypatch.setattr(pygame.event, "set_grab", grabs.append)
     monkeypatch.setattr(pygame.mouse, "get_rel", lambda: (-10, 0))
     monkeypatch.setattr(pygame.event, "get", lambda: [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(5, 5))] if len(room.eyes) in (50, 60) else [])
-    began = link.time
+    began = link.now()
     quake.fly(room, board, in_flight(room, (10, 20, 30), 90), minutes=0.05)
-    assert 3 <= (link.time - began) * REFRESH < 3.1
+    assert 3 <= (link.now() - began) * REFRESH < 3.1
     yaws = np.array(room.eyes)[:, 3]
     assert (yaws[:50] == 90).all() and (np.diff(yaws[49:]) != 0).all() and grabs == [True]
-    assert board.drawing is None and link.pictures == link.drawn and "0.05 minutes are over" in capsys.readouterr().out
+    assert not board.flight and link.pictures == link.drawn and "0.05 minutes are over" in capsys.readouterr().out
 
 
 def test_a_picture_that_stands_still_is_said_in_the_window(clock, monkeypatch, capsys):
@@ -1004,7 +1302,7 @@ def test_waiting_to_write_a_light_map_is_not_choosing(clock, overlap):
             return gl.Stats(*[0] * len(gl.Stats._fields)), choose
     frames, rows = quake.Frames(Flickers(), board), {}
     for _ in range(20):
-        board.input_at = liveboard.time.perf_counter()
+        board.begin()
         rows |= frames.draw(None, 0)
     board.finish()
     rows |= frames.finished()
