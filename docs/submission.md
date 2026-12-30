@@ -5,7 +5,7 @@ transform, clipping and the sorting into tiles, writes vertices, triangles and t
 into the SDRAM, sets a handful of registers and starts the frame; the board does everything
 from triangle set-up on.
 
-The design and its state are in `plan.md`; the frame's format in `sim/ref_model/indexed.hpp`;
+The design is in `design.md`; the frame's format in `sim/ref_model/indexed.hpp`;
 the register tables at the top of the RTL files named below.
 
 ## Architecture
@@ -134,6 +134,7 @@ Offsets from `0x0400`; all 32 bits wide.
 | `40` | `OVER` | of the last frame: tiles that took more than a 60th of a second's share |
 | `44` | `TARGET` | bit 8: render to texture, `2^[3:0]` wide and `2^[7:4]` high, at `FB_BASE`, written in Morton order |
 | `48` | `ID` | read only: `0x5056` in the upper half, in the lower which form of the frame the bitstream reads. The PC looks at it before it sends a frame |
+| `4C` | `SKIPPED` | since reset: translucent pixels left out before shading, as they were hidden by then |
 | `50` | `TILES` | a run of tiles: the first's column `[4:0]` and row `[11:8]`, the last's column `[20:16]` and row `[27:24]`; bit 31: column after column, else row after row. Reads back what was written, and 0 where the bitstream does not have it |
 
 ### A frame, step by step
@@ -160,8 +161,8 @@ level is one more such pass, two triangles textured with the level before. After
 
 ### Bandwidth
 
-Over the FT232H (12.9 MB/s into the SDRAM, measured in vgafpga) a 60th of a second carries about 215,000 bytes, as long as nothing is drawn. Beside a drawing it is much less, as the
-PC is the last at the memory: 53,000 to 70,000 bytes beside a frame of `lagoon` (simulation). That is enough for every one of its frames to be a new one (`hostlink.py live`, `graphics-api.md`).
+Over the FT232H (14.7 MB/s into the SDRAM, measured) a 60th of a second carries about 245,000 bytes, as long as nothing is drawn. Beside a drawing it is less, as the
+PC is the last at the memory: about 9 MB/s, 150,000 bytes, beside the Quake demo's largest frames (measured), 53,000 to 70,000 beside a frame of `lagoon` (simulation). That is enough for every one of its frames to be a new one (`hostlink.py live`, `graphics-api.md`).
 
 Over the serial line it is the link that limits submission. At 3 Mbaud a 60th of a second carries 5,000
 bytes. The demo's frame of 24 triangles is 1,350 words (662 of them the fixed part and the
@@ -170,8 +171,8 @@ lists): 2,700 bytes, where the old format's two records a triangle were 4,600. A
 the demo's frame would now fit a 60th of a second with half of it to spare, and a frame of
 thousands of triangles still does not: a moving scene's frames are loaded once, each at its
 own address, and a frame is then three register writes (step 4, 21 bytes). That is how the demo runs at the display's 59.5 frames a second
-(`hostlink.py play`). Ways to lift the limit are in `plan.md` under "Open" and in
-`goal-10k-tri.md`.
+(`hostlink.py play`). Larger moving pictures need the FT232H; what would make
+that faster is in `goal-10k-tri.md`.
 
 ## Command stream
 

@@ -13,7 +13,7 @@ small clean-up after that moved it back. What is slow now is no longer one path:
 slowest of a placement is as often in the frame taken over (the serial link's divider to
 the register bus, 83% of it wire) as in the renderer, with five or six logic elements and
 8 to 9 ns of wire. That is the placer's spread, and what helps there is floorplanning or
-many more seeds, which is past "do not go overboard" (decision 1 in `plan.md`, which
+many more seeds, which is past "do not go overboard" (decision 1 in `2026-12-20-plan.md`, which
 names this fall-back). At 83.33 MHz every one of the 16 placements would pass; the build's
 own reaches 91.6 MHz.
 

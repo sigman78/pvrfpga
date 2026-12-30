@@ -10,7 +10,7 @@ nineties draws its levels with.
     gl.multi_draw_arrays(counts, vertices, tex_coords)  # convex polygons
     gl.flush()                                          # the frame is made, sent and drawn
 
-The calls are those of the sibling's sw/host/gl.py (vgafpga), so that one
+The calls are those of the sibling's sw/host/gl.py (https://github.com/sigman78/fpga3d), so that one
 program draws on both, and so are the clipping and the making of textures.
 What is behind them is not: the sibling's FPGA is told each draw call, this one gets a
 whole frame (sim/ref_model/indexed.hpp) of vertices, triangles, materials and a list of triangles for each
@@ -338,7 +338,7 @@ class GL:
         self.state = State(None, None, "modulate", False, ALPHA, False, True, "less", (1.0, 1.0, 1.0, 1.0))
         self.dither, self.background = True, 0
         # For all textures with MIP levels, and at any time, as the game's gl_texturemode. `lod_bias` is in sixteenths of a level. The board's level is 0.41 above
-        # OpenGL's, which is right for the nearest level; where two are blended -7 gives OpenGL's, for more texture blocks (docs/texture-sharpness.md).
+        # OpenGL's, which is right for the nearest level; where two are blended -7 gives OpenGL's, for more texture blocks (docs/quake2.md, "Texture filters").
         self.texture_mode, self.lod_bias = "linear_mipmap_linear", 0
         self.calls = []
         # The picture's sides to the sixteenth of a pixel: a vertex has no place outside.

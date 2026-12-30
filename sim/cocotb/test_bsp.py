@@ -1,5 +1,5 @@
 """sw/host/bsp.py, the reader of Quake 2's levels, on a level of two rooms that is made here. (No data of the game: it does not
-belong in this repository.) The level and most tests are the sibling's, as the reader is: vgafpga aa073e3 and, of the parts that move, 67ae232, sim/cocotb/test_walk.py;
+belong in this repository.) The level and most tests are the sibling's, as the reader is: https://github.com/sigman78/fpga3d, aa073e3 and, of the parts that move, 67ae232, sim/cocotb/test_walk.py;
 but a plane is in the level only once here."""
 
 import io

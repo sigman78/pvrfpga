@@ -5,7 +5,7 @@
 ## What it is
 
 A pixel of two MIP levels went through the texture pipe twice. Now it goes once. The division is shared: the next level's u and v are this level's shifted right by one more, exactly, since both are rounded down. From
-there each level has its own way: place, addresses, four texels, bilinear filter (`rast_bilinear.sv`, used twice). The cache takes eight words a lookup (the prototype of `../multitexture.md`): its write port reads while nothing is
+there each level has its own way: place, addresses, four texels, bilinear filter (`rast_bilinear.sv`, used twice). The cache takes eight words a lookup (the prototype of `2026-12-22-plan-two-textures.md`): its write port reads while nothing is
 written. The two colours are blended in the two stages where the first used to wait for the second. The pipe is as long as before.
 
 **The cache's rule changed**: of a set's two blocks the one goes that was not *filled* last (before: not *used* last). 2 to 3% more blocks in `halls` and `street`, elsewhere none.

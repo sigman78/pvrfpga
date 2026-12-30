@@ -1,7 +1,7 @@
 # Two blend functions for a second texture
 
 2026-12-22. The user: "its better to design and compare - go ahead, start with the two blend functions". Step 1 of
-`../multitexture.md`. In the model and in the RTL; not run on the board.
+`2026-12-22-plan-two-textures.md`. In the model and in the RTL; not run on the board.
 
 ## What there is
 

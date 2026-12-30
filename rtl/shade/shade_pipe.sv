@@ -2,7 +2,7 @@
 // about it.
 //
 // What comes out is defined by sim/ref_model/pipeline.cpp, shade_colour(),
-// and that is the Voodoo-class project's arithmetic (sim/ref_model/pixel.hpp).
+// and that is the sibling project's arithmetic (sim/ref_model/pixel.hpp).
 // So is this: the stages below are that project's rast_engine.sv from the
 // division to the fog, with its units as they are (rast_persp,
 // rast_fog, rast_queue, and rast_cache beside this module). What is different

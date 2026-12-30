@@ -30,7 +30,7 @@
 // them for the queue, do not fit into one clock.
 //
 // Whether a translucent pixel is drawn at all is settled here too
-// (sim/ref_model/pipeline.cpp, Shade::tile; docs/alpha-test.md). It is if its
+// (sim/ref_model/pipeline.cpp, Shade::tile; docs/design.md, "Cut-outs"). It is if its
 // alpha is at least its triangle's reference, and if its depth function holds
 // against the depth last written at its place by a translucent pixel before
 // it. Those depths are in a memory beside the colours, with a bit that says

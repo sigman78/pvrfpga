@@ -1,5 +1,7 @@
 # Step 5: a walk that visits fewer quads
 
+> Archived 2026-12-30. **Built** the day it was written (`2026-12-21-walk-by-blocks.md`); the text below is from before. What holds now: `../design.md`, "The walk by blocks".
+
 Planning document, 2026-12-21. Nothing of this is built. Numbers called estimates are
 estimates; the rest is measured (`hist/2026-12-21-passes-overlapped.md`). The ideas are 10
 and 18 in `goal-10k-tri.md`; idea 18, the depth test per block, is the user's.

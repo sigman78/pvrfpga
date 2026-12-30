@@ -2,7 +2,7 @@
 
 2026-12-21. After step 4 one seed of eight met 83.33 MHz. Now all eight do, with no change
 to the RTL: a hook tells nextpnr where the block RAMs of the frame's memories go. The idea
-is the vgafpga session's (`../vgafpga/docs/timing-notes.md`), sent over at the user's word.
+is the vgafpga session's ([vgafpga's `docs/timing-notes.md`](https://github.com/sigman78/fpga3d/blob/main/docs/timing-notes.md)), sent over at the user's word.
 
 ## What was measured first
 

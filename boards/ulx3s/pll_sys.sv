@@ -14,8 +14,8 @@
 //
 // SYS_DIV picks the system clock: 5 gives 100 MHz (10 ns), 6 gives 83.3 MHz
 // (12 ns), 8 gives 62.5 MHz. The sibling project went from 100 to 83.3 MHz
-// when its 2D accelerator made 100 a tight fit; this one starts at 100 again
-// and falls back the same way if it must (docs/plan.md). To change, set SYS_DIV
+// when its 2D accelerator made 100 a tight fit; this one met 100 until
+// the renderer was in, and runs at 83.3 too (docs/design.md, "Decisions"). To change, set SYS_DIV
 // in the Makefile and measure the SDRAM clock phase again
 // (scripts/sdram_scan.py), since the right phase depends on the period.
 //

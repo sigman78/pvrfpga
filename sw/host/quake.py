@@ -30,7 +30,7 @@ level begins (things.py), and a crosshair is in the middle; --gun: the gun in it
 PAK is the game's pak0.pak: the free demo's will do. It is not in this
 repository, and neither may be a picture made of it: its licence does not allow that.
 
-The level's reader (bsp.py) and View here are the sibling's: vgafpga, sw/host/bsp.py (aa073e3) and walk.py (f4b7eb2), and so are pad.py, player.py and Visit (67ae232). joined.py, animated.py, md2.py and things.py are not.
+The level's reader (bsp.py) and View here are the sibling's: https://github.com/sigman78/fpga3d, sw/host/bsp.py (aa073e3) and walk.py (f4b7eb2), and so are pad.py, player.py and Visit (67ae232). joined.py, animated.py, md2.py and things.py are not.
 """
 
 import argparse
@@ -76,7 +76,7 @@ def view_matrix(eye, yaw, pitch):
     return out
 
 
-# How the textures are looked up: GL.texture_mode and GL.lod_bias (docs/texture-sharpness.md).
+# How the textures are looked up: GL.texture_mode and GL.lod_bias (docs/quake2.md, "Texture filters").
 FILTERS = {"game": ("linear_mipmap_nearest", 0),               # the game's own default, and the one here: as sharp as the next, and the fastest
            "sharper": ("linear_mipmap_linear", -7),            # trilinear, at OpenGL's level
            "trilinear": ("linear_mipmap_linear", 0),           # as the scenes have it: 0.41 of a level too smooth

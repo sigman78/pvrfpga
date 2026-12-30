@@ -1,6 +1,6 @@
 # Geometry set-up on the board
 
-2026-12-21. Step 2 of "Order under the cap" in `goal-10k-tri.md`: the hardware takes the
+2026-12-21. Step 2 of "Order under the cap" in `2026-12-30-performance-record.md`: the hardware takes the
 frame of `sim/ref_model/indexed.hpp` (vertices, triangles, materials, tile lists) and sets
 up the geometry itself. The binner is gone. Pass 2B is as it was and still reads a shading
 record a triangle from the SDRAM; that is step 3.
@@ -37,7 +37,7 @@ record a triangle from the SDRAM; that is step 3.
 - PC: `pvr_ref export` and `frames` write the frame and the shading records (scene file
   version 3, frames file version 2); `hostlink.py render` and `play` send them and refuse a
   bitstream of the old kind. `test_core.py` draws its rectangles as two triangles each.
-- Documents: `submission.md` (format, registers, steps, bandwidth), `plan.md`, README, the
+- Documents: `submission.md` (format, registers, steps, bandwidth), `2026-12-20-plan.md`, README, the
   architecture diagram.
 
 ## Numbers

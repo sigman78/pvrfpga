@@ -97,7 +97,7 @@ std::vector<Record> scene_looks(unsigned, World& world) {
     }
     return pb;
 }
-// For the walk by blocks (docs/step5-walk.md), what the other scenes do not have. A near layer over the
+// For the walk by blocks (docs/design.md, "The walk by blocks"), what the other scenes do not have. A near layer over the
 // whole screen, and the same layer again at the same depth (not nearer: left out block by block). Then
 // triangles without depth test that write a farther depth over parts of it, some of them thinner than a pixel
 // with depths from one end of the range to the other. Then a layer in between, which has to win exactly
@@ -770,7 +770,7 @@ std::vector<Record> scene_tilts(unsigned seed, World& world) {
     return pb;
 }
 
-// Textures with holes, drawn with an alpha test (docs/alpha-test.md).
+// Textures with holes, drawn with an alpha test (docs/design.md, "Cut-outs").
 std::vector<Record> scene_leaves(unsigned seed, World& world) {
     Rng rng(seed);
     world.fog_colour = rgb565(150, 160, 190);
@@ -1108,7 +1108,7 @@ std::vector<Record> scene_boxes(unsigned seed, World& world) { return boxes(seed
 std::vector<Record> scene_town(unsigned seed, World& world) { return boxes(seed, world, true); }
 std::vector<Record> scene_street(unsigned seed, World& world) { return boxes(seed, world, true, seed & 1 ? 6 : 7); }
 
-// The Voodoo-class project's demo (its sw/host/raster.py, demo()), at twice
+// The sibling project's demo (its sw/host/raster.py, demo()), at twice
 // its size: three lit, textured meshes turning through each other over a
 // tiled floor that slides past, a band of arrowheads at the back, all in fog.
 // `tick` is the time in sixtieths of a second: a frame for each.
@@ -1487,7 +1487,7 @@ const std::vector<Scene>& scenes() {
         {"sheet", "one layer of triangles over the whole screen, every pixel once", scene_sheet},
         {"layers", "four such layers through each other", scene_layers},
         {"switches", "the town under a sky without depth write, marks, and panels without depth test", scene_switches},
-        {"demo", "the Voodoo-class project's demo at 640x480: textured meshes turning over a floor, in fog; the seed is the frame",
+        {"demo", "the sibling project's demo at 640x480: textured meshes turning over a floor, in fog; the seed is the frame",
          scene_demo},
         {"live", "the demo with an image on the crate that is drawn into its texture before every frame, its MIP levels too",
          scene_live},

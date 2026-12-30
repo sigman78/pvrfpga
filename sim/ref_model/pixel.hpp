@@ -2,10 +2,10 @@
 // known: perspective division, choice of MIP level, the texels and their
 // bilinear blend, fog, and the way to a 16-bit colour.
 //
-// This arithmetic is the Voodoo-class project's, word for word
-// (../vgafpga/sim/models/raster_model.py, where each piece is explained at
-// length): its hardware for it is proven and has run on the board, and is to
-// be taken over as it is. `pvr_ref test` holds every function here to what
+// This arithmetic is the sibling project's, word for word
+// (https://github.com/sigman78/fpga3d, sim/models/raster_model.py, where each
+// piece is explained at length): its hardware for it is proven and has run on
+// the board, and rtl/shade/ has it as it was. `pvr_ref test` holds every function here to what
 // that model gives (golden/pixel_vectors.txt, scripts/pixel_vectors.py).
 //
 // In short:
@@ -15,10 +15,10 @@
 //       of a level; trilinear: the pixel blends its own and the next.
 //   A texture is 1 << nu by 1 << nv texels (0 .. 8 each) in Morton order,
 //       its MIP levels behind it; a texel is a 16-bit colour, or 15 or 12
-//       bits of colour and the rest alpha (not in the Voodoo-class project).
+//       bits of colour and the rest alpha (not in the sibling project).
 //   Beyond its sides a texture repeats, or its edge texels go on, or it is
 //       mirrored: that is settled for each texel looked up, in its level.
-//       (The Voodoo-class project's repeats; it keeps 12 bits of u.)
+//       (The sibling project's repeats; it keeps 12 bits of u.)
 //   Filtered (bilinear): the four texels around, blended by 4 bits of fraction each way.
 //   colour = texel * (vertex colour + 1) >> 8, or another combine mode; then fog by a table of 64
 //       amounts over the depth; then, with dithering, onto the framebuffer's
@@ -54,7 +54,7 @@ uint16_t to565(Rgb c, int x, int y, bool dither);
 //   add signed       d + s - 128, within 0 .. 255
 Rgb over(int blend, int alpha, Rgb s, Rgb d);
 
-// A texture's colour `t` and the vertex colour `c`, a channel at a time, 8 bits each; the Voodoo-class project's colour
+// A texture's colour `t` and the vertex colour `c`, a channel at a time, 8 bits each; the sibling project's colour
 // combine modes (its `lit`; golden/combine_vectors.txt), and the texture alone:
 //   modulate      t (c + 1) >> 8
 //   modulate 2x   t (c + 1) >> 7, at most 255

@@ -5,7 +5,7 @@ out lands some clocks later, or does not, and its depth goes back in.
 
 What has to come out is every pixel that went in, in order, but for those that may be left out:
 behind a depth that has landed at their place, no ALWAYS, and no triangle before them in the tile that can
-move a depth away (docs/alpha-test.md, "What must stay exact"). Which of them are left out is up to
+move a depth away (docs/design.md, "Cut-outs"). Which of them are left out is up to
 the design, but where all depths have landed long ago it has to be all of them, a quad a clock.
 """
 

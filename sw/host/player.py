@@ -10,7 +10,7 @@ for each move, and some dozens of them for each of its parts.
 
 The measures are those of the game, so that its stairs, doors and gaps are as they are meant to be.
 
-(The sibling's, unchanged above and below this note: vgafpga, sw/host/player.py, 67ae232.)
+(The sibling's, unchanged above and below this note: https://github.com/sigman78/fpga3d, sw/host/player.py, 67ae232.)
 """
 
 import collections

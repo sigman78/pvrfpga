@@ -1,5 +1,5 @@
 """sw/host/player.py: what a box runs into, how a player walks, and doors, in levels made here from boxes.
-(The sibling's, as player.py is: vgafpga 67ae232, sim/cocotb/test_player.py, but for its routes. Visit, which walks and flies, is tested in test_liveboard.py.)"""
+(The sibling's, as player.py is: https://github.com/sigman78/fpga3d, 67ae232, sim/cocotb/test_player.py, but for its routes. Visit, which walks and flies, is tested in test_liveboard.py.)"""
 
 import random
 import sys

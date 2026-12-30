@@ -1,8 +1,7 @@
 # pvrfpga GPU specification
 
-Revision of 2026-12-22, describing the hardware with the material modes
-(`hist/2026-12-21-material-modes.md`), translucent triangles (`hist/2026-12-21-translucent-triangles.md`), textures with
-alpha (`hist/2026-12-21-texture-alpha.md`) and the alpha test (`hist/2026-12-22-alpha-test.md`), as run on the board.
+Revision of 2026-12-30, frame format 10, as run on the board: two textures a pixel, vertex alpha, colour in perspective,
+frames in batches of tiles, the FT232H link, the start screen.
 
 This document specifies the GPU as a programmer or a hardware engineer needs it: numeric
 formats, limits, the order of operations on a pixel, every piece of state and what it
@@ -23,8 +22,8 @@ are right and this document has a defect. Section 14 collects every `?`.
 
 ## 1. Overview
 
-pvrfpga is a fixed-function, single-texture, tile-based deferred renderer for the ULX3S
-(ECP5-85F, 32 MB SDRAM, DVI).
+pvrfpga is a fixed-function, tile-based deferred renderer for the ULX3S
+(ECP5-85F, 32 MB SDRAM, DVI), with up to two textures a pixel.
 
 - **Retained mode.** The host writes a complete frame description into memory and starts
   it. There is no immediate drawing command, and no state changes during a frame other
@@ -54,7 +53,7 @@ coverage -> depth test -> [visible triangle per pixel] -> colour and S,T,Q plane
 | LIM-3 | Colour buffer format | RGB565; line pitch 1,024 words; base address by register | `OK` |
 | LIM-4 | Colour buffer with alpha, or 8 bits a channel | the memory word is 16 bits. Within a tile the colours have 8 bits a channel (OUT-15) | `NO?` |
 | LIM-5 | `MAX_TRIANGLES` | 4,095 a batch (12-bit tag, `0xFFF` reserved); a frame may be several batches, each a run of its tiles (CTL-11), so a frame has no limit but the time | `OK` |
-| LIM-6 | 14-bit tags (16,383 triangles) | `goal-10k-tri.md`, idea 9 | `PLAN` |
+| LIM-6 | 14-bit tags (16,383 triangles a batch) | not needed since a frame may be several batches (`goal-10k-tri.md`, idea 9) | `NO?` |
 | LIM-7 | `MAX_VERTICES` | 4,096 a batch (12-bit index), no limit for a frame of several (CTL-11). In one batch, with monsters too few for about 1% of the views of a level of Quake 2, 6,361 at most on foot (`hist/2026-12-29-monsters-counted.md`); enough for nearly all, 8 of 89,824 frames are beyond, if the PC leaves out models behind walls and nobody moves (`hist/2026-12-29-monsters-drawn.md`). 60 of 208 block RAMs are free since both passes share one copy (`hist/2026-12-29-one-copy.md`); with a smaller frame too the whole design with 6,144 vertices and triangles would take 166 of the 208 (`goal-10k-tri.md`, 29 to 31: ideas). Batches need none: 7,929 triangles with 10,542 vertices are three (`hist/2026-12-30-batches-of-tiles.md`) | `OK` |
 | LIM-8 | `MAX_MATERIALS` | 256 a batch, number 0 in each | `OK` |
 | LIM-9 | `MAX_ENTRIES` (tile list entries, summed over tiles) | 16,384 a batch; no limit per tile but that a tile cannot be divided: what one tile needs has to fit in one batch (LIM-5, 7, 8) | `OK` |
@@ -63,12 +62,12 @@ coverage -> depth test -> [visible triangle per pixel] -> colour and S,T,Q plane
 | LIM-12 | Texture dimensions | powers of two, 1 to 256, width and height independent | `OK` |
 | LIM-13 | Textures over 256 a side | 12 coordinate bits are kept per pixel | `NO?` |
 | LIM-14 | Texture memory | any address in 2^24 words that is a multiple of 64 | `OK` |
-| LIM-15 | Texture units | 1 | `OK` |
+| LIM-15 | Texture units | 2: two textures a pixel in one pass (TEX-27); more by drawing the triangle again with EQUAL | `OK` |
 | LIM-16 | Sub-pixel bits | 4 | `OK` |
 | LIM-17 | Depth bits | 16 | `OK` |
-| LIM-18 | Texture cache | 512 blocks of 64 texels: 256 sets of two, by the lowest 8 bits of the block's number. Of a set's two the one not used last is pushed out | `OK` |
-| LIM-19 | System clock | 83.33 MHz; 16 of 16 placements meet it (84.9 to 93.6 MHz) | `OK` |
-| LIM-20 | 100 MHz | the best of 16 placements has 93.6 MHz, the worst 84.9 | `?` |
+| LIM-18 | Texture cache | 512 blocks of 64 texels: 256 sets of two, by the lowest 8 bits of the block's number. Of a set's two the one that was not filled last is replaced | `OK` |
+| LIM-19 | System clock | 83.33 MHz; 15 of 16 placements meet it (80.7 to 91.6 MHz, `hist/2026-12-30-start-screen.md`) | `OK` |
+| LIM-20 | 100 MHz | the best of 16 placements has 91.6 MHz | `?` |
 
 Exceeding a limit: the host tool refuses to build the frame. The device clamps the counts
 in the header to the limits and skips list entries that name a triangle beyond the count
@@ -194,7 +193,7 @@ Mode word:
 | DEP-14 | Limit of the alpha test | a reference above 0 together with ALWAYS and depth write is not allowed; the host refuses it (`fits()`), the result on the device is not specified. ALWAYS without depth write is allowed | `OK` (`hist/2026-12-22-alpha-test.md`) |
 | DEP-15 | Order for the host (advice, not a rule) | the device draws a tile's opaque triangles first, whatever the host does. Among the translucent entries: first those with an alpha test, nearest first, then the blended ones, farthest first. Give what has no holes as opaque. The image is right in any order that is right without an alpha test; the order decides how many fragments are shaded for nothing | `OK`: fragments hidden by an alpha-tested one are left out before shading, so nearest first saves time (`hist/2026-12-22-look-before-shading.md`) |
 | DEP-11 | Early rejection of hidden work | shading is deferred: once a pixel for opaque triangles; translucent ones are tested before they are shaded | `OK` |
-| DEP-12 | Block rejection in the visibility pass (8 x 8, by edges and by depth) | `step5-walk.md`; a block's depth is lowered only by a triangle that covers it | `OK` |
+| DEP-12 | Block rejection in the visibility pass (8 x 8, by edges and by depth) | `hist/2026-12-21-plan-walk-by-blocks.md`; a block's depth is lowered only by a triangle that covers it | `OK` |
 
 ## 8. Shading
 
@@ -226,13 +225,13 @@ Mode word:
 | TEX-9 | Separate min and mag filters | none | `?` |
 | TEX-10 | MIP filter | none, NEAREST level, or LINEAR between two levels. LINEAR takes no clock more: both levels are looked up and filtered in one (`hist/2026-12-22-two-levels-a-clock.md`) | `OK` |
 | TEX-11 | Mipmapping | per material. **Enabled**, for a texture that has a mip chain: the level or levels are selected automatically, from the LOD plus the LOD bias (TEX-12). **Disabled**: a fixed level (TEX-13). A texture without a mip chain is sampled from level 0. The LOD: once a triangle from the planes' steps, then per pixel by 1/w | `OK` |
-| TEX-12 | LOD bias | per material, with mipmapping enabled: offsets the automatic LOD. The LOD itself is 0.41 above the logarithm: right for the nearest level, blurrier than OpenGL with trilinear filtering; a bias of -7/16 takes it back | `OK`; with trilinear filtering the half level should not be in it: a mistake, found 2026-12-29 (`texture-sharpness.md`) |
+| TEX-12 | LOD bias | per material, with mipmapping enabled: offsets the automatic LOD. The LOD itself is 0.41 above the logarithm: right for the nearest level, blurrier than OpenGL with trilinear filtering; a bias of -7/16 takes it back | `OK`; with trilinear filtering the half level should not be in it: a mistake, found 2026-12-29 (`hist/2026-12-29-texture-sharpness.md`) |
 | TEX-13 | Fixed level | per material, with mipmapping disabled: every pixel is sampled from that level, by default the topmost, 0 (`hist/2026-12-22-fixed-level.md`) | `OK` |
 | TEX-14 | LOD clamp (min and max level) | implicit: level 0 to the last stored | `OK`, explicit clamp `?` |
 | TEX-15 | Wrap mode | REPEAT in s and t | `OK` |
 | TEX-16 | CLAMP_TO_EDGE, MIRRORED_REPEAT, per axis | sampler word [1:0] for s, [3:2] for t: 0 REPEAT, 1 CLAMP_TO_EDGE, 2 MIRRORED_REPEAT, 3 not to be used. Applied to each of the four texels, in the level's own size | `OK` |
 | TEX-17 | Border colour | none | `NO?` |
-| TEX-18 | Anisotropic filtering | none; what it would be for: `texture-sharpness.md` | `NO?` |
+| TEX-18 | Anisotropic filtering | none; what it would be for: `hist/2026-12-29-texture-sharpness.md` | `NO?` |
 | TEX-19 | Coordinate generation and matrix | host | `NO` |
 | TEX-20 | Texture upload | the host writes memory; `CTRL` bit 1 invalidates the cache. A part of a texture (glTexSubImage2D): the host writes the words of those texels, which are not one run in Morton order (`tex_sub_image_2d` in `sw/host/gl.py`; textures without MIP levels) | `OK` |
 | TEX-21 | Partial cache invalidation | all or nothing | `?` (a texture updated every frame flushes every other texture; at most 512 blocks, about half a millisecond. A level of Quake 2 with moving lights: about ten times a second) |
@@ -294,13 +293,13 @@ Registers at `0x0400` (32 bits):
 | CTL-3 | The frame description may be overwritten once the load is over | `OK` by design, not exercised by the host tool, which writes the next frame to another place: `?` |
 | CTL-4 | Double buffering: the host selects the displayed buffer; the change takes effect at the display's next frame (no tearing) | `OK` |
 | CTL-5 | Swap by the device on frame completion; wait for vertical blank. Without it the host's round trips cost about 3 ms a frame with two framebuffers; a third hides them (`hostlink.py play`) | `?` |
-| CTL-6 | Frame rate: 112 Hz at 2,053 textured triangles, 140 Hz at 4,050 small ones, 126 Hz at 318 screen-sized ones (board) | `OK` |
+| CTL-6 | Drawing time, the display on (board, 2026-12-30): a level of Quake 2 6.9 ms in the middle, 12.3 to 14.8 with 4,017 triangles in two batches, 12.8 to 14.5 with 7,700 to 8,100 in three batches; `lagoon` 14.2 on average. The frame rates with the PC and the link: `goal-10k-tri.md` | `OK` |
 | CTL-7 | Floor: 4.6 ms a frame for the framebuffer write | `OK` |
 | CTL-8 | Interrupts | `NO?` |
 | CTL-9 | Reading a register that does not exist returns 0 | `OK` |
-| CTL-10 | After a reset the framebuffer is shown, at word `0xF80000`, with a start screen that the board draws itself (`rtl/video/start_screen.sv`), about 8 ms later | `OK` |
 | CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words; 2: translucent triangles are drawn; 3: textures with alpha; 4: an alpha test; 5: the prototype on branch `multitexture`; 6: blend functions 4 and 5; 7: mipmapping is enabled or disabled by one bit; 8: a second texture; 9: vertex alpha, colour combine modes; 10: vertex colour and vertex alpha in perspective). A device without it reads as 0 | `OK` |
 | CTL-11 | A frame in batches: each is a frame description of its own, in the same format, drawn into the same colour buffer for one run of the 300 tiles (`CTRL` bit 2, `TILES`). The other tiles keep what they show. The frame's counters are then the batch's. A device without `TILES` reads 0 there: that is how the PC finds out, `ID` is the same. A run that ends before it begins goes on to the last tile | `OK`, on the board with up to ten batches a frame |
+| CTL-12 | After a reset the framebuffer is shown, at word `0xF80000`, with a start screen that the board draws itself (`rtl/video/start_screen.sv`), about 8 ms later | `OK` |
 
 ## 12. Host interface
 
@@ -309,7 +308,7 @@ Registers at `0x0400` (32 bits):
 | HST-1 | Transport | USB serial, 3 Mbaud, and an FT232H in synchronous FIFO mode, side by side; register read and write commands | `OK` |
 | HST-2 | Memory access | a window of two registers onto the SDRAM | `OK` |
 | HST-3 | Throughput | 5,000 bytes in 1/60 s: a frame of about 100 triangles | `OK` |
-| HST-4 | Throughput for `MAX_TRIANGLES` at 60 Hz | 77,000 bytes a frame is needed. The FT232H carries about 215,000 when nothing is drawn, 53,000 to 70,000 beside a frame of `lagoon` (simulation) | enough for `lagoon`'s 1,015 triangles; for 4,095 `?`: the PC is the last at the memory |
+| HST-4 | Throughput for `MAX_TRIANGLES` at 60 Hz | 77,000 bytes a frame is needed. The FT232H carries about 215,000 when nothing is drawn, 53,000 to 70,000 beside a frame of `lagoon` (simulation) | 4,017 triangles of Quake 2 (161 kB) at 48.5 Hz, 8,000 at 30 to 32 (board). For 60 Hz `?`: the PC is the last at the memory (`goal-10k-tri.md`, idea 38) |
 | HST-5 | Preloaded frames | each started by three register writes | `OK` |
 | HST-6 | Transform, lighting, clipping, binning on the device | none | `NO?` |
 | HST-7 | 2D operations (fill, copy, outline) | none; OUT-13 covers fill | `NO` |
@@ -357,7 +356,7 @@ CTL-3. No new function: defined behaviour for bad input, stated limits.
 invalidation), OUT-14 (partial update), LIM-20 (100 MHz), TEX-3 (palettes), RAS-3 (lines
 and points).
 
-**E. Exclusions to confirm.** Every `NO?`: LIM-4, LIM-13, FMT-13, FRM-5, RAS-14, RAS-15,
+**E. Exclusions to confirm.** Every `NO?`: LIM-4, LIM-6, LIM-13, FMT-13, FRM-5, RAS-14, RAS-15,
 DEP-9, DEP-13, TEX-4, TEX-17, TEX-18, TEX-24, OUT-2, OUT-7, OUT-8, OUT-9, CTL-8, HST-6.
 
 ## 15. Revision rule
