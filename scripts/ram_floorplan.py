@@ -2,8 +2,8 @@
 # memories go, and in which part of the chip some multipliers.
 #
 # The frame's copy in block RAM (rtl/tile/tile_load.sv) is wide memories of
-# 4,096 words: the attributes are 22 block RAMs and 10 more for a second pair of texture coordinates, positions and triangles 8 to
-# 10 each, twice. Each RAM holds some bits of the word, its output is 6.2 ns
+# 4,096 words: the attributes are 22 block RAMs and 12 more for a second pair of texture coordinates and the alpha, positions 12 and
+# triangles 10. Each RAM holds some bits of the word, its output is 6.2 ns
 # after the clock, and one register follows it; so that register has to be
 # near its RAM. Left alone, the placer put these RAMs where sites were left
 # (the attributes in the two lowest rows at the left, the logic that reads
@@ -38,21 +38,25 @@ import sys
 
 KEEP_FREE = 6
 PLAN = {
-    # Pass 2A's side: the depths it tests against, the two sets of depth and tag memories, and what its set-up reads.
+    # Pass 2A's: the depths it tests against, and the depths and tags it hands on.
     0: [r"u_hsr\.g_test\[(\d+)\]\.u_ram\.mem\.0\.(\d+)$",
-        r"u_hsr\.g_set\[(\d+)\]\.g_bank\[(\d+)\]\.u_ram\.mem\.0\.(\d+)$", r"u_load\.u_tri\.mem\.0\.(\d+)$",
-        r"u_load\.u_pos\.mem\.0\.(\d+)$"],
-    # Pass 2B's side: what the shading's set-up reads.
-    1: [r"u_load\.u_tri2\.mem\.0\.(\d+)$", r"u_load\.u_att\.mem\.0\.(\d+)$", r"u_load\.u_pos2\.mem\.0\.(\d+)$"],
+        r"u_hsr\.g_bank\[(\d+)\]\.u_ram\.mem\.0\.(\d+)$"],
+    # What both passes' set-ups read, each through a port of its own, and beside it what only the shading's reads. (With the first two in row 0,
+    # where Pass 2A's copies stood when each pass had its own, 3 of 6 seeds failed: docs/hist/2026-12-29-one-copy.md.)
+    # Right of them the link's queue, near the bridge that takes its words: left alone it went up to 50 columns away.
+    1: [r"u_host\.u_fifo\.mem\.0\.(\d+)$", r"u_load\.u_tri\.mem\.0\.(\d+)$", r"u_load\.u_pos\.mem\.0\.(\d+)$",
+        r"u_load\.u_att\.mem\.0\.(\d+)$"],
     # Pass 2A's lists, right of the texture cache. (Left to the placer some went to the other end of the chip when the row's left end was given
-    # away below: 4 of 16 seeds failed, docs/hist/2026-12-22-two-textures.md.)
+    # away: 4 of 16 seeds failed, docs/hist/2026-12-22-two-textures.md.)
     2: [r"u_load\.u_list\.mem\.0\.(\d+)$"],
+    # The tile's colours, beside the blending, which always settles there. Left alone one of them went to the upper rows, 50 rows away.
+    3: [r"u_blend\.g_half\[(\d+)\]\.u_ram\.mem\.0\.(\d+)$"],
 }
-FREE = {2: 0}         # another number of sites left free at the right end
-# The same from the left. The vertices' second texture coordinates have no room left in row 1: they stand at the free end of the next
-# row, which is where the set-up that reads them is.
+FREE = {1: 4, 2: 0, 3: 7}         # another number of sites left free at the right end
+# The same from the left. The vertices' second texture coordinates have no room left in row 1: they stand at the free end of the row
+# above, which is nearest to the set-up that reads them.
 PLAN_LEFT = {
-    2: [r"u_load\.u_att2\.mem\.0\.(\d+)$"],
+    0: [r"u_load\.u_att2\.mem\.0\.(\d+)$"],
 }
 
 # The texture cache's first column, counted from the left, and the columns of a quarter: four of texels, one of tags, one free.

@@ -103,9 +103,19 @@ Which settings for what (`gpu-spec.md`, MAT-6 to MAT-8, OUT-18; the scene `fades
 the seam between its two triangles, and an alpha between two grounds slides over them as the viewer moves. It costs no clock a pixel. The vertices' q and e have to be
 there, without a texture too. Leave it off for what faces the viewer (all at one distance): nothing changes there.
 
-Limits: 4,095 triangles, 4,096 vertices, 256 materials and 16,384 list entries a frame;
+Limits: 4,095 triangles, 4,096 vertices, 256 materials and 16,384 list entries a frame, or a batch of one (below);
 textures up to 256 texels a side. A list entry that names a triangle the frame does not
 have, or an opaque one behind a translucent one, is passed over and counted in `PASSED`.
+
+### More than one frame holds: batches of tiles
+
+A picture that is beyond a limit is sent as several frame descriptions, one for each run of its 300 tiles. Each has the lists of its own tiles (those of the others are empty), and only the
+triangles, vertices and materials these name, numbered from 0 again. Material 0 stays in every batch, as a second material of 0 says that there is none. For each batch write its address into
+`FRAME_BASE` and its run into `TILES`, then 5 into `CTRL` (bits 0 and 2), and wait until it is no longer busy; show the picture after the last. All batches of a picture have the same `FB_BASE` and `BACKGROUND`.
+
+A triangle that lies in tiles of two batches is in both, and so are its vertices. **Take the tiles column after column** (bit 31): fewer triangles cross from one batch to the next, as a screen is wider than high.
+The lists are found by the tile's number in any case, so their order in the frame does not change. Fill a batch until the next tile would be too much; `cuts` in `sw/host/gl.py` does it for whole arrays,
+`cut` in `sim/ref_model/indexed.cpp` one tile at a time. (`hist/2026-12-30-batches-of-tiles.md`)
 
 ### The renderer's registers
 
@@ -113,7 +123,7 @@ Offsets from `0x0400`; all 32 bits wide.
 
 | Offset | Name | Meaning |
 | --- | --- | --- |
-| `00` | `CTRL` | write bit 0: draw a frame; bit 1: flush the texture cache (texels have changed in the SDRAM). Read bit 0: busy |
+| `00` | `CTRL` | write bit 0: draw a frame; bit 1: flush the texture cache (texels have changed in the SDRAM); bit 2, with bit 0: only the tiles of `TILES`. Read bit 0: busy |
 | `04` | `TRIANGLES` | read only: the triangles of the frame last loaded |
 | `08`, `14` | `FRAME_BASE`, `FB_BASE` | where the frame is, and where its image goes |
 | `18` | `BACKGROUND` | the colour where no triangle is |
@@ -124,6 +134,7 @@ Offsets from `0x0400`; all 32 bits wide.
 | `40` | `OVER` | of the last frame: tiles that took more than a 60th of a second's share |
 | `44` | `TARGET` | bit 8: render to texture, `2^[3:0]` wide and `2^[7:4]` high, at `FB_BASE`, written in Morton order |
 | `48` | `ID` | read only: `0x5056` in the upper half, in the lower which form of the frame the bitstream reads. The PC looks at it before it sends a frame |
+| `50` | `TILES` | a run of tiles: the first's column `[4:0]` and row `[11:8]`, the last's column `[20:16]` and row `[27:24]`; bit 31: column after column, else row after row. Reads back what was written, and 0 where the bitstream does not have it |
 
 ### A frame, step by step
 

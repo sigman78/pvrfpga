@@ -362,10 +362,9 @@ int Shade::tile(const std::vector<Record>& pb, const Hsr& hsr, const std::vector
 
 namespace {
 
-// The passes over the first tiles_x x tiles_y tiles; the rest of the frame is left as it is.
-Frame render_tiles(const std::vector<Record>& pb, const World& world, Stats* stats, int tiles_x, int tiles_y,
-                   const Lists* given = nullptr) {
-    Frame frame(SCREEN_W * SCREEN_H);
+// The passes over these tiles, in this order; the rest of the frame is left as it is.
+void render_tiles(const std::vector<Record>& pb, const World& world, Stats* stats, const std::vector<int>& tiles, Frame& frame,
+                  const Lists* given = nullptr) {
     Binner binner;
     Lists lists = given ? *given : binner.run(pb);
     Hsr hsr{};
@@ -376,52 +375,59 @@ Frame render_tiles(const std::vector<Record>& pb, const World& world, Stats* sta
     shade.look = s.shade.look;
     s.triangles = int(pb.size());
 
-    for (int ty = 0; ty < tiles_y; ty++) {
-        for (int tx = 0; tx < tiles_x; tx++) {
-            int tile = ty * TILES_X + tx;
-            const auto& list = lists.opaque[tile];
+    for (int tile : tiles) {
+        const int tx = tile % TILES_X, ty = tile / TILES_X;
+        const auto& list = lists.opaque[tile];
 
-            // Pass 2A
-            hsr.clear();
-            int clocks = CLEAR_CLOCKS;
-            for (uint16_t n : list) clocks += FETCH_CLOCKS + SETUP_CLOCKS + hsr.triangle(pb[n], n, tx, ty);
-            if (s.study) s.walk.tile(pb, list, tx, ty);
-            for (int k = 0; k < 3; k++) {
-                int before = -1;   // the display has had the memory since the last tile
-                for (uint16_t n : list) {
-                    s.hsr_row_changes[k] += (n >> (3 + k)) != before;
-                    before = n >> (3 + k);
-                }
+        // Pass 2A
+        hsr.clear();
+        int clocks = CLEAR_CLOCKS;
+        for (uint16_t n : list) clocks += FETCH_CLOCKS + SETUP_CLOCKS + hsr.triangle(pb[n], n, tx, ty);
+        if (s.study) s.walk.tile(pb, list, tx, ty);
+        for (int k = 0; k < 3; k++) {
+            int before = -1;   // the display has had the memory since the last tile
+            for (uint16_t n : list) {
+                s.hsr_row_changes[k] += (n >> (3 + k)) != before;
+                before = n >> (3 + k);
             }
-            std::vector<Fragment> fragments;
-            for (uint16_t n : lists.translucent[tile])
-                clocks += FETCH_CLOCKS + SETUP_CLOCKS + hsr.triangle(pb[n], n, tx, ty, &fragments);
-            s.list_length[tile] = int(list.size());
-            s.hsr_clocks[tile] = clocks;
+        }
+        std::vector<Fragment> fragments;
+        for (uint16_t n : lists.translucent[tile])
+            clocks += FETCH_CLOCKS + SETUP_CLOCKS + hsr.triangle(pb[n], n, tx, ty, &fragments);
+        s.list_length[tile] = int(list.size());
+        s.hsr_clocks[tile] = clocks;
 
-            // Pass 2B
-            int visible = shade.tile(pb, hsr, fragments, tx, ty, world, frame);
-            std::set<uint16_t> seen;
-            for (int y = 0; y < TILE; y++)
-                for (int x = 0; x < TILE; x++)
-                    if (hsr.tag_at(x, y) == TAG_NONE) s.pixels_background++;
-                    else seen.insert(hsr.tag_at(x, y));
-            (void)visible;
-            s.visible[tile] = int(seen.size());
-            s.seen[tile].assign(seen.begin(), seen.end());
-            s.visible_entries += seen.size();
-            for (int k = 0; k < 3; k++) {
-                int before = -1;
-                for (uint16_t n : seen) {   // in rising order
-                    s.shade_row_changes[k] += (n >> (3 + k)) != before;
-                    before = n >> (3 + k);
-                }
+        // Pass 2B
+        int visible = shade.tile(pb, hsr, fragments, tx, ty, world, frame);
+        std::set<uint16_t> seen;
+        for (int y = 0; y < TILE; y++)
+            for (int x = 0; x < TILE; x++)
+                if (hsr.tag_at(x, y) == TAG_NONE) s.pixels_background++;
+                else seen.insert(hsr.tag_at(x, y));
+        (void)visible;
+        s.visible[tile] = int(seen.size());
+        s.seen[tile].assign(seen.begin(), seen.end());
+        s.visible_entries += seen.size();
+        for (int k = 0; k < 3; k++) {
+            int before = -1;
+            for (uint16_t n : seen) {   // in rising order
+                s.shade_row_changes[k] += (n >> (3 + k)) != before;
+                before = n >> (3 + k);
             }
         }
     }
     s.binner = binner;
     s.hsr = hsr;
     s.shade = shade;
+}
+
+// The first tiles_x x tiles_y tiles, row by row, of a frame that has nothing else.
+Frame render_corner(const std::vector<Record>& pb, const World& world, Stats* stats, int tiles_x, int tiles_y, const Lists* lists) {
+    std::vector<int> tiles;
+    for (int ty = 0; ty < tiles_y; ty++)
+        for (int tx = 0; tx < tiles_x; tx++) tiles.push_back(ty * TILES_X + tx);
+    Frame frame(SCREEN_W * SCREEN_H);
+    render_tiles(pb, world, stats, tiles, frame, lists);
     return frame;
 }
 
@@ -439,14 +445,20 @@ Frame immediate_frame(const std::vector<Record>& pb, const World& world);
 
 void draw_into(const std::vector<Record>& pb, World& world, const Texture& target, Stats* stats, const Lists* lists) {
     int w = 1 << target.nu, h = 1 << target.nv;
-    into_texture(render_tiles(pb, world, stats, (w + TILE - 1) / TILE, (h + TILE - 1) / TILE, lists), world, target);
+    into_texture(render_corner(pb, world, stats, (w + TILE - 1) / TILE, (h + TILE - 1) / TILE, lists), world, target);
 }
 
 Frame render(const std::vector<Record>& pb, const World& world, Stats* stats, const Lists* lists) {
-    if (world.before.empty()) return render_tiles(pb, world, stats, TILES_X, TILES_Y, lists);
+    if (world.before.empty()) return render_corner(pb, world, stats, TILES_X, TILES_Y, lists);
     World w = world;
     for (const Pass& pass : world.before) draw_into(pass.records, w, pass.target, nullptr);
-    return render_tiles(pb, w, stats, TILES_X, TILES_Y, lists);
+    return render_corner(pb, w, stats, TILES_X, TILES_Y, lists);
+}
+
+void render_run(const std::vector<Record>& pb, const World& world, const TileRun& run, Frame& frame, Stats* stats, const Lists& lists) {
+    std::vector<int> tiles;
+    for (int at = run.begin(); at < run.end(); at++) tiles.push_back(TileRun::tile_at(at, run.columns));
+    render_tiles(pb, world, stats, tiles, frame, &lists);
 }
 
 Frame immediate(const std::vector<Record>& pb, const World& world) {

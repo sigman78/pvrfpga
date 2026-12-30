@@ -9,6 +9,8 @@ checksum of each (build/cocotb/passed.json):
     directly or through another (found by reading the import statements);
   - every source file the simulator read for it, as Verilator's own list in
     the build directory says (Vtop__ver.d): modules, test benches, models;
+  - for a test that draws on the reference model (it imports sw/host/refmodel.py)
+    that model's C++ sources;
   - this file.
 
 At the next run a test file is left out if all of those are as they were and
@@ -99,6 +101,11 @@ def python_needs(path):
             for name in names:
                 todo.extend(modules().get(name.split(".")[0], []))
     return found
+
+
+def model_sources():
+    """What the reference model's program is built from."""
+    return {path for folder in ("sim/ref_model", "sw/pvr") for path in (ROOT / folder).glob("*.[ch]pp")}
 
 
 def simulator_needs(build_dir):
@@ -212,6 +219,8 @@ class Record:
                 continue
             before.pop(name, None)
             needs = python_needs(ROOT / name) | {Path(__file__).resolve()}
+            if ROOT / "sw/host/refmodel.py" in needs:
+                needs |= model_sources()
             for build_dir in self.build_dirs[name]:
                 needs |= simulator_needs(build_dir)
             # A file changed while the tests ran: they may have read the old one.

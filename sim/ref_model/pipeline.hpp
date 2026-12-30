@@ -255,6 +255,8 @@ inline constexpr int SETUP_CLOCKS = 4;
 // its translucent ones in the order they were given.
 // With `lists`, those are used and the binner is not run (indexed.hpp: the PC's lists).
 Frame render(const std::vector<Record>& pb, const World& world, Stats* stats = nullptr, const Lists* lists = nullptr);
+// Only the tiles of `run`, in its order, into `frame`, of which the rest stays as it is.
+void render_run(const std::vector<Record>& pb, const World& world, const TileRun& run, Frame& frame, Stats* stats, const Lists& lists);
 // One of world.before's passes by itself: the triangles through the passes, into the texture in world.mem.
 void draw_into(const std::vector<Record>& pb, World& world, const Texture& target, Stats* stats = nullptr,
                const Lists* lists = nullptr);

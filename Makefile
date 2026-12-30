@@ -57,10 +57,9 @@ SDRAM_READ_DELAY ?= 6
 # reaches varies by several percent with the seed of that randomness. If a
 # build misses the clock frequency by a little, another seed may well meet it:
 #   make bit SEED=1
-# (With the FT232H link in, 7 of the first 8 meet 83.33 MHz with either set of tools: 84.9 to 93.1 those of the suite, 85.5 to 90.6 with FAST=1.
-# The eighth, 3 or 5, never finishes: a few wires change places for ever. 7 gives 93.1, and 89.6 with FAST=1.
-# docs/hist/2026-12-29-ft245-link-and-graphics-api.md.)
-SEED ?= 7
+# (With batches of tiles in, the first 16 all meet 83.33 MHz with the suite's tools, 84.9 to 93.6; 3 gives 88.6: docs/hist/2026-12-30-batches-of-tiles.md.
+# Not placed with FAST=1 since; before, 7 of 8 did, and 4 did not.)
+SEED ?= 3
 
 # Delay on the FT232H link's inputs, in steps of about 25 ps, 0 to 127 (boards/ulx3s/ft245_pads.sv).
 # On the board 0 to 96 work and 127 does not.
@@ -159,6 +158,9 @@ RENDER_SCENES ?= empty:1 blocks:1 plain:1 plain:2 small:1 town:1 street:1 street
 RENDER_LOADED ?= plain:1 demo:100 town:1 street:3 halls:4 live:7 mesh:2 glass:3 overlays:3 sprites:3 leaves:4 pairs:7 halls:44 combines:7 corners:1
 # and these with the display's reads while the PC sends the next frame, as hostlink.py live does.
 RENDER_LIVE ?= lagoon:310 lagoon:530
+# and these cut into batches of tiles, by columns with the display's reads and the PC sending, and by rows. Some begin and end in the middle of a
+# column or row, some with translucent triangles; the first has frames drawn into textures before it.
+RENDER_BATCHES ?= live:30 lagoon:310 glass:1 overlays:1 sprites:1 leaves:2 forest:1 pairs:5 town:1 mesh:1 plain:1
 RENDER_SRC := sim/verilator/tb_render.sv $(RTL) sim/models/sdram_model.sv sim/verilator/tb_render.cpp \
               $(filter-out sim/ref_model/main.cpp sim/ref_model/test.cpp,$(REF_SRC))
 
@@ -168,10 +170,18 @@ $(BUILD)/sim/render/tb_render: $(RENDER_SRC) $(REF_HDR) Makefile
 	    -Mdir $(BUILD)/sim/render -o tb_render -CFLAGS "-O2 -std=c++20 -I$(CURDIR)/sim/ref_model -I$(CURDIR)/sw/pvr" \
 	    $(abspath $(RENDER_SRC)) > $(BUILD)/sim/render/build.log 2>&1 || { tail -40 $(BUILD)/sim/render/build.log; exit 1; }
 
+# (scripts/render_parts.sh: in parts that run side by side)
+define RENDER_LINES
+$(RENDER_SCENES) -o $(BUILD)/sim/render
+$(RENDER_LOADED) -load 2
+$(RENDER_LIVE) -load 1 -upload 24000
+$(RENDER_BATCHES) -batches 700 -columns -load 1 -upload 24000
+$(RENDER_BATCHES) -batches 600
+endef
+export RENDER_LINES
+
 sim-render: $(BUILD)/sim/render/tb_render
-	$< $(RENDER_SCENES) -o $(BUILD)/sim/render
-	$< $(RENDER_LOADED) -load 2
-	$< $(RENDER_LIVE) -load 1 -upload 24000
+	@echo "$$RENDER_LINES" | scripts/render_parts.sh $< $(BUILD)/sim/render $(JOBS)
 
 view:
 	@pkg-config --exists sdl2 || \
@@ -187,8 +197,9 @@ view:
 # passed (sim/cocotb/conftest.py keeps the list); FRESH=1 runs them all.
 FRESH ?=
 
-test:
-	pytest -n $(JOBS) $(if $(FRESH),--fresh)
+# (test_gl.py draws on the reference model. worksteal: a worker that has nothing left takes from the others, or the core's parts wait behind each other.)
+test: $(BUILD)/ref/pvr_ref
+	pytest -n $(JOBS) --dist worksteal $(if $(FRESH),--fresh)
 
 # One proof job per .sby file, JOBS at a time; sby runs the tasks inside a file
 # side by side too. It is started without make's MAKEFLAGS: with them it takes

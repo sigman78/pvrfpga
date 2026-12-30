@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -433,7 +435,8 @@ IndexedVertex indexed_vertex(const FixedVertex& p, const Material& look, bool wi
     return v;
 }
 
-// The tiles' lists, once vertices, triangles and materials are there.
+}  // namespace
+
 void make_lists(IndexedFrame& f, const std::vector<bool>& translucent, bool exact) {
     // The board's own set-up says where a triangle is.
     std::array<std::vector<uint16_t>, TILES> lists;
@@ -454,8 +457,6 @@ void make_lists(IndexedFrame& f, const std::vector<bool>& translucent, bool exac
     }
     f.offset[TILES] = uint32_t(f.entries.size());
 }
-
-}  // namespace
 
 IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, const BuildOptions& options) {
     std::vector<const Source*> sources;
@@ -509,6 +510,82 @@ IndexedFrame build_indexed(const std::vector<const Source*>& sources, const Buil
         f.vertices = std::move(ordered);
     }
     return f;
+}
+
+// ---- batches -----------------------------------------------------------------------
+
+namespace {
+
+// What a batch has of the frame's vertices, triangles or materials, with their numbers in it.
+struct Taken {
+    std::vector<int> number, taken;
+    explicit Taken(size_t n) : number(n, -1) {}
+    int add(int n) {
+        if (number[size_t(n)] < 0) number[size_t(n)] = int(taken.size()), taken.push_back(n);
+        return number[size_t(n)];
+    }
+    // Without the last ones, so that `count` are left.
+    void back_to(size_t count) {
+        for (; taken.size() > count; taken.pop_back()) number[size_t(taken.back())] = -1;
+    }
+    int size() const { return int(taken.size()); }
+};
+
+}  // namespace
+
+std::vector<Batch> cut(const IndexedFrame& f, bool columns, const CutLimits& limits) {
+    std::vector<Batch> out;
+    for (int begin = 0; begin < TILES;) {
+        Taken vertices(f.vertices.size()), triangles(f.triangles.size()), materials(f.materials.size());
+        if (!f.materials.empty()) materials.add(0);        // as a second one, number 0 says that there is none
+        int entries = 0, end = begin;
+        for (; end < TILES; end++) {
+            const size_t tile = size_t(TileRun::tile_at(end, columns));
+            const int v = vertices.size(), t = triangles.size(), m = materials.size(), more = int(f.offset[tile + 1] - f.offset[tile]);
+            for (uint32_t i = f.offset[tile]; i < f.offset[tile + 1]; i++) {
+                const int n = f.entries[i] & 0xFFF;
+                triangles.add(n);
+                for (uint16_t each : f.triangles.at(size_t(n)).v) vertices.add(each);
+                const int look = f.triangles[size_t(n)].material;
+                materials.add(look);
+                materials.add(f.materials[size_t(look)].second);
+            }
+            entries += more;
+            if (vertices.size() <= limits.vertices && triangles.size() <= limits.triangles && materials.size() <= limits.materials && entries <= limits.entries) continue;
+            if (end == begin) throw std::invalid_argument("a tile alone is more than a batch can have");
+            vertices.back_to(size_t(v)), triangles.back_to(size_t(t)), materials.back_to(size_t(m)), entries -= more;
+            break;
+        }
+        // In the frame's order, not in the order of the tiles: a tile's list then still counts up.
+        std::sort(triangles.taken.begin(), triangles.taken.end());
+        for (int i = 0; i < triangles.size(); i++) triangles.number[size_t(triangles.taken[size_t(i)])] = i;
+
+        Batch b;
+        b.run = {TileRun::tile_at(begin, columns), TileRun::tile_at(end - 1, columns), columns};
+        for (int n : vertices.taken) b.frame.vertices.push_back(f.vertices[size_t(n)]);
+        for (int n : materials.taken) {
+            IndexedMaterial m = f.materials[size_t(n)];
+            m.second = m.second ? materials.number[size_t(m.second)] : 0;
+            if (m.second < 0) m.second = 0;                // (a second material's own second one means nothing)
+            b.frame.materials.push_back(m);
+        }
+        for (int n : triangles.taken) {
+            IndexedTriangle t = f.triangles[size_t(n)];
+            for (uint16_t& v : t.v) v = uint16_t(vertices.number[v]);
+            t.material = uint8_t(materials.number[t.material]);
+            b.frame.triangles.push_back(t);
+        }
+        for (int tile = 0; tile < TILES; tile++) {
+            b.frame.offset[size_t(tile)] = uint32_t(b.frame.entries.size());
+            if (!b.run.has(tile)) continue;
+            for (uint32_t i = f.offset[size_t(tile)]; i < f.offset[size_t(tile) + 1]; i++)
+                b.frame.entries.push_back(uint16_t(triangles.number[f.entries[i] & 0xFFF] | (f.entries[i] & ENTRY_TRANSLUCENT)));
+        }
+        b.frame.offset[TILES] = uint32_t(b.frame.entries.size());
+        out.push_back(std::move(b));
+        begin = end;
+    }
+    return out;
 }
 
 // ---- a frame ----------------------------------------------------------------------
@@ -585,6 +662,37 @@ std::vector<Record> board_records(const IndexedFrame& frame, Lists* lists_out, I
 
 std::vector<Record> board_records(const IndexedFrame& frame, Lists* lists, IndexedStats* stats) {
     return board_records(frame, lists, stats, nullptr);
+}
+
+FrameFile read_frame_file(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    const std::string data{std::istreambuf_iterator<char>(in), {}};
+    size_t at = 4;
+    auto take = [&](size_t bytes) {
+        if (at + bytes > data.size()) throw std::invalid_argument("the file ends too soon");
+        uint32_t v = 0;
+        for (size_t i = 0; i < bytes; i++) v |= uint32_t(uint8_t(data[at++])) << (8 * i);
+        return v;
+    };
+    if (data.compare(0, 4, "PVRF") || take(4) != 2) throw std::invalid_argument("no frame file of version 2");
+    FrameFile f;
+    f.world.background = uint16_t(take(4));
+    f.texture_base = take(4);
+    const uint32_t texture_words = take(4), batches = take(4);
+    if (f.texture_base > 1u << 24 || texture_words > (1u << 24) - f.texture_base) throw std::invalid_argument("textures beyond the memory");
+    f.world.mem.resize(f.texture_base + texture_words);
+    for (uint32_t i = 0; i < texture_words; i++) f.world.mem[f.texture_base + i] = uint16_t(take(2));
+    for (uint32_t n = 0; n < batches; n++) {
+        const uint32_t first = take(4), last = take(4), columns = take(4), words = take(4);
+        if (first >= uint32_t(TILES) || last >= uint32_t(TILES) || columns > 1) throw std::invalid_argument("a batch of tiles that are not there");
+        const TileRun run{int(first), int(last), columns == 1};
+        if (run.begin() >= run.end()) throw std::invalid_argument("a batch that ends before it begins");
+        std::vector<uint16_t> w;
+        for (uint32_t i = 0; i < words; i++) w.push_back(uint16_t(take(2)));
+        f.batches.push_back({run, std::move(w)});
+    }
+    if (at != data.size()) throw std::invalid_argument("bytes behind the frame");
+    return f;
 }
 
 Frame render_indexed_scene(const IndexedScene& scene, const World& world, IndexedStats* stats, World* after) {

@@ -573,7 +573,8 @@ class DrawingBoard:
                 at, page = self.regs[hostlink.PVR_FRAME_BASE], self.regs[hostlink.PVR_FB_BASE]
                 assert page not in (self.shown, self.regs[hostlink.FB_BASE]), "drawn into a picture that is shown, or is next"
                 self.drawn.append(self.memory[at])
-                self.in_page[page] = self.memory[at]
+                # Of a run of tiles that does not begin at the first one: another part of the picture that is there.
+                self.in_page[page] = (self.in_page[page] if value & 4 and self.regs[hostlink.PVR_TILES] & 0xFFFF else b"") + self.memory[at]
                 self.drawing = at, at + len(self.memory[at]) // 2
                 self.done_at = self.time + self.rng.uniform(0.3, self.slow)
             self.regs[addr] = value

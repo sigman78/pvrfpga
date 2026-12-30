@@ -1,6 +1,6 @@
 // The tile renderer's hardware against the reference model, frame for frame.
 //
-//   tb_render [SCENE[:SEED] ...] [-o DIR] [-load 0|1|2] [-upload WORDS]
+//   tb_render [SCENE[:SEED] | FILE.pvrf ...] [-o DIR] [-load 0|1|2] [-upload WORDS] [-batches VERTICES] [-columns]
 //
 // For each scene (default: a set that the Makefile names) the model
 // (sim/ref_model/, linked in) makes the frame of vertices, triangles and tile
@@ -16,12 +16,18 @@
 // or with -load 1 with reads like them (2: with three quarters of the
 // memory's time taken by another reader). -upload has the PC write so many words over the FT232H while the frame
 // is drawn, as `hostlink.py live` does. See tb_render.sv.
+//
+// With -batches each frame is cut into batches of tiles (indexed.hpp, cut()) with so many vertices at most, and they are drawn one
+// after the other into the framebuffer, by rows, or with -columns by columns; the picture has to be that of the frame in one piece. Each
+// batch is put into the memory while the one before is drawn. A FILE.pvrf (FrameFile) has its batches from the program that made it; there
+// the picture has to be the model's of the same batches.
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -38,7 +44,7 @@ using namespace pvr;
 
 namespace {
 
-const uint32_t FB_BASE = 0x080000, FRAME_BASE = 0x200000;
+const uint32_t FB_BASE = 0x080000, FRAME_BASE[2] = {0x200000, 0x220000}, FRAMES_END = 0x240000;
 const uint32_t STRIDE = 1024;
 
 struct Bench {
@@ -189,25 +195,53 @@ struct Bench {
     }
 };
 
-bool run(Bench& b, const std::string& name, unsigned seed, const std::string& out_dir) {
+struct Cutting {
+    int vertices = 0;         // at most so many in a batch; 0: the frame in one piece
+    bool columns = false;
+};
+
+// TILES for a run.
+uint32_t tiles_register(const TileRun& run) {
+    auto place = [](int tile) { return uint32_t(tile / TILES_X) << 8 | uint32_t(tile % TILES_X); };
+    return uint32_t(run.columns) << 31 | place(run.last) << 16 | place(run.first);
+}
+
+bool run(Bench& b, const std::string& name, unsigned seed, const std::string& out_dir, const Cutting& cutting) {
     // "odd" is the mesh with what no scene has: two of every five triangles culled by a material of their own
     // (one by each sign of the area), every seventh list entry translucent (moved behind its tile's opaque ones,
     // as the format wants it), and at the end of the last tile's list five entries to be passed over: three that
     // name no triangle, one of them translucent, and then an opaque triangle behind a translucent one. And its materials
     // have no texture, but every switch for one: MIP levels, two of them, a size.
     bool odd = name == "odd";
-    const Scene* scene = find_scene(odd ? "mesh" : name);
-    if (!scene) {
-        std::printf("no scene %s\n", name.c_str());
-        return false;
-    }
     World world;
-    SourceLog log;
-    log_sources(&log);
-    std::vector<Record> made = scene->make(seed, world);
-    log_sources(nullptr);
-    size_t made_triangles = made.size();
-    IndexedScene indexed = build_indexed_scene(made, world, log);
+    IndexedScene indexed;
+    size_t made_triangles = 0, textures_from = 0;
+    std::vector<Batch> batches;                       // what is drawn, one after the other
+    if (name.ends_with(".pvrf")) {
+        FrameFile file = read_frame_file(name);
+        world = std::move(file.world), textures_from = file.texture_base;
+        for (const auto& [run, words] : file.batches) batches.push_back({run, IndexedFrame::unpack(words)});
+        if (textures_from < FRAMES_END) {
+            std::printf("%s: textures where the frames go\n", name.c_str());
+            return false;
+        }
+    } else {
+        const Scene* scene = find_scene(odd ? "mesh" : name);
+        if (!scene) {
+            std::printf("no scene %s\n", name.c_str());
+            return false;
+        }
+        SourceLog log;
+        log_sources(&log);
+        std::vector<Record> made = scene->make(seed, world);
+        log_sources(nullptr);
+        made_triangles = made.size();
+        indexed = build_indexed_scene(made, world, log);
+        if (world.mem.size() > FB_BASE) {
+            std::printf("%s: the textures do not fit below the framebuffer\n", name.c_str());
+            return false;
+        }
+    }
     uint32_t passed_over = 0;
     if (odd) {
         IndexedFrame& f = indexed.frame;
@@ -249,25 +283,35 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
             if (!over_it[i] && f.materials[i].depth_func != DEPTH_ALWAYS) f.materials[i].alpha_ref = 255, f.materials[i].alpha = 0;
     }
 
-    // The memory, from outside.
-    if (world.mem.size() > FB_BASE) {
-        std::printf("%s: the textures do not fit below the framebuffer\n", name.c_str());
-        return false;
+    // The batches; the frame in one piece is one of all tiles, and is drawn without a word of TILES.
+    const bool whole = batches.empty() && !cutting.vertices;
+    if (batches.empty() && cutting.vertices) {
+        CutLimits limits;
+        limits.vertices = cutting.vertices;
+        try {
+            batches = cut(indexed.frame, cutting.columns, limits);
+        } catch (const std::exception& e) {
+            std::printf("%s: %s\n", name.c_str(), e.what());
+            return false;
+        }
     }
+    if (whole) batches.push_back({{}, indexed.frame});
+
+    // The memory, from outside.
     auto& mem = b.mem();
-    for (size_t a = 0; a < world.mem.size(); a++) mem[a] = world.mem[a];
+    for (size_t a = textures_from; a < world.mem.size(); a++) mem[a] = world.mem[a];
     // A frame's words into the memory; the records as the board is to set them up, and the lists as the passes
     // take them, are handed back for the model.
-    auto load = [&](const IndexedFrame& frame, Lists& lists) {
+    auto load = [&](const IndexedFrame& frame, Lists& lists, uint32_t base = FRAME_BASE[0]) {
         std::vector<uint16_t> words = frame.pack();
-        for (size_t a = 0; a < words.size(); a++) mem[FRAME_BASE + a] = words[a];
+        for (size_t a = 0; a < words.size(); a++) mem[base + a] = words[a];
         return board_records(frame, &lists);
     };
     if (b.read(0x48) != (0x50560000u | uint32_t(FRAME_FORMAT))) {
         std::printf("%s: the register ID is %08x\n", name.c_str(), b.read(0x48));
         return false;
     }
-    b.write(0x08, FRAME_BASE);
+    b.write(0x08, FRAME_BASE[0]);
     b.write(0x18, world.background);
     b.write(0x1C, world.fog_colour);
     for (unsigned i = 0; i < 64; i++) b.write(0x20, i << 8 | world.fog[i]);
@@ -287,7 +331,8 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
         b.write(0x14, pass.target.base);
         b.write(0x44, 0x100 | uint32_t(pass.target.nv) << 4 | uint32_t(pass.target.nu));
         uint32_t q0 = b.read(0x34), r0 = b.read(0x38), p0 = b.read(0x30);
-        b.write(0x00, 3);
+        if (!whole) b.write(0x50, tiles_register({21, 22, true}));     // (TILES means nothing for a texture, asked for or not)
+        b.write(0x00, whole ? 3 : 7);
         const uint64_t asked0 = b.cache.asked;
         b.draw(b.clock + 2'000'000, pass_records);
         if (b.dut->busy) {
@@ -315,44 +360,93 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
         }
     }
     // (Nothing else of the memory may have changed: the textures are compared whole.)
-    for (size_t a = 0; a < world.mem.size(); a++) passes_ok &= mem[a] == drawn.mem[a];
+    for (size_t a = textures_from; a < world.mem.size(); a++) passes_ok &= mem[a] == drawn.mem[a];
     b.write(0x44, 0);
-    Lists lists;
-    std::vector<Record> pb = load(indexed.frame, lists);
-    Stats stats;
-    Frame want = render(pb, drawn, &stats, &lists);
+    const size_t count = batches.size();
+    std::vector<Lists> lists(count);
+    std::vector<std::vector<Record>> records(count);
+    std::vector<Stats> stats(count);
+    Frame want(SCREEN_W * SCREEN_H);
+    auto prepare = [&](size_t k) { records[k] = load(batches[k].frame, lists[k], FRAME_BASE[k % 2]); };
+    prepare(0);
+    // The picture that is right is that of the frame in one piece, if there is one.
+    if (!whole && !indexed.frame.triangles.empty()) {
+        Lists all;
+        std::vector<Record> pb = board_records(indexed.frame, &all);
+        want = render(pb, drawn, nullptr, &all);
+    }
     for (int y = 0; y < SCREEN_H; y++)
         for (int x = 0; x < SCREEN_W; x++) mem[FB_BASE + STRIDE * y + x] = 0xDEAD;   // no colour of any scene's
 
     b.write(0x14, FB_BASE);
     uint32_t quads0 = b.read(0x34), records0 = b.read(0x38), passed0 = b.read(0x30);
-    const uint32_t skipped0 = b.skipped();
-    b.write(0x00, 3);   // draw, and forget the textures of the scene before
-    const uint64_t up_from = b.clock;
-    if (b.dut->up_words) b.dut->up_start = 1, b.tick(), b.dut->up_start = 0;
-    b.up_done = 0;
     long fragments0 = b.fragments, not_drawn0 = b.not_drawn;
     long setups0 = b.setups, wrong0 = b.wrong_setups, shade0 = b.shade_setups;
     long hsr0 = b.hsr_clocks, shading0 = b.shade_clocks, waiting0 = b.waiting_clocks;
     long a_idle0 = b.a_idle_clocks, b_idle0 = b.b_idle_clocks;
     const long wrong_fetches0 = b.wrong_fetches;
     const uint64_t asked0 = b.cache.asked;
-    b.draw(b.clock + 8'000'000, pb);
-    if (b.dut->busy) {
-        std::printf("%s: the frame did not finish\n", name.c_str());
-        auto* r = b.dut->rootp;
-        #define RN(x) unsigned(r->tb_render__DOT__u_render__DOT__##x)
-        std::printf("  state %u tile %u; written %u; feeder: a %u t %u w %u ok %u r %u m %u s %u px %u ready %u fill %u todo %u span %u; pipe on the way %u; "
-                    "cache busy %u, asks %u; hsr busy %u\n", RN(a_state) * 10 + RN(b_state), RN(tile), RN(written), RN(u_shade__DOT__a_valid),
-                    RN(u_shade__DOT__t_valid), RN(u_shade__DOT__w_valid), RN(u_shade__DOT__w_ok), RN(u_shade__DOT__r_valid),
-                    RN(u_shade__DOT__m_valid), RN(u_shade__DOT__s_valid), RN(px_valid), RN(px_ready), RN(u_shade__DOT__fill),
-                    RN(u_shade__DOT__todo), RN(u_shade__DOT__span), RN(u_blend__DOT__out),
-                    RN(cache_busy), RN(tex_req_valid), RN(hsr_busy));
-        return false;
+    uint64_t up_from = 0;
+
+    uint32_t clocks = 0, bin = 0, worst = 0, over = 0, skipped = 0;      // over the batches
+    uint64_t all = 0, behind = 0;                      // translucent pixels, and those that could be left out
+    size_t looked_at = 0;
+    long differ = 0;
+    std::string each;                                  // each batch's tiles and clocks
+    for (size_t k = 0; k < count; k++) {
+        const Batch& batch = batches[k];
+        // The model's part of the picture: of a cut frame only its counts are wanted, and that it has the same picture is seen on the way.
+        Frame part = want;
+        render_run(records[k], drawn, batch.run, part, &stats[k], lists[k]);
+        if (whole || indexed.frame.triangles.empty()) want = part;
+        else if (part != want) std::printf("%s: batch %zu is another picture in the model\n", name.c_str(), k), differ++;
+
+        const uint32_t skipped0 = b.skipped();
+        if (!whole) {
+            b.write(0x08, FRAME_BASE[k % 2]);
+            b.write(0x50, tiles_register(batch.run));
+            if (b.read(0x50) != tiles_register(batch.run)) std::printf("%s: TILES reads %08x\n", name.c_str(), b.read(0x50)), differ++;
+        }
+        b.write(0x00, (k ? 1 : 3) | (whole ? 0 : 4));  // draw, and forget the textures of the scene before
+        if (!k) {
+            up_from = b.clock;
+            if (b.dut->up_words) b.dut->up_start = 1, b.tick(), b.dut->up_start = 0;
+            b.up_done = 0;
+        }
+        if (k + 1 < count) prepare(k + 1);             // (into the other place, while this one is loaded and drawn)
+        b.draw(b.clock + 8'000'000, records[k]);
+        if (b.dut->busy) {
+            std::printf("%s: the frame did not finish\n", name.c_str());
+            auto* r = b.dut->rootp;
+            #define RN(x) unsigned(r->tb_render__DOT__u_render__DOT__##x)
+            std::printf("  batch %zu; state %u tile %u; written %u; feeder: a %u t %u w %u ok %u r %u m %u s %u px %u ready %u fill %u todo %u span %u; pipe on the way %u; "
+                        "cache busy %u, asks %u; hsr busy %u\n", k, RN(a_state) * 10 + RN(b_state), RN(tile), RN(written), RN(u_shade__DOT__a_valid),
+                        RN(u_shade__DOT__t_valid), RN(u_shade__DOT__w_valid), RN(u_shade__DOT__w_ok), RN(u_shade__DOT__r_valid),
+                        RN(u_shade__DOT__m_valid), RN(u_shade__DOT__s_valid), RN(px_valid), RN(px_ready), RN(u_shade__DOT__fill),
+                        RN(u_shade__DOT__todo), RN(u_shade__DOT__span), RN(u_blend__DOT__out),
+                        RN(cache_busy), RN(tex_req_valid), RN(hsr_busy));
+            return false;
+        }
+        const uint32_t took = b.read(0x24), loading = b.read(0x28);
+        clocks += took, bin += loading, worst = std::max(worst, b.read(0x2C)), over += b.read(0x40);
+        each += (each.empty() ? "" : ", ") + std::to_string(batch.run.first) + " to " + std::to_string(batch.run.last) + ": " + std::to_string(batch.frame.vertices.size()) +
+                " vertices, " + std::to_string(took) + " clocks (" + std::to_string(loading) + ")";
+        // Which translucent pixels are left out before shading is a matter of clocks. The model is told which they were and
+        // goes through the batch again: then its counts are the RTL's, and it says whether one of them should have been drawn.
+        const uint32_t left = b.skipped() - skipped0;
+        skipped += left, all += stats[k].shade.fragments, behind += stats[k].shade.fragments_behind;
+        for (const auto& t : b.left_out) looked_at += t.size();
+        if (left) {
+            Stats again;
+            again.shade.look = [&](int tile, size_t n) { return n < b.left_out[size_t(tile)].size() && b.left_out[size_t(tile)][n] ? Shade::LOOK_SKIP : Shade::LOOK_NO; };
+            Frame same = want;
+            render_run(records[k], drawn, batch.run, same, &again, lists[k]);
+            differ += same != want;
+            stats[k] = again;
+        }
     }
     for (int i = 0; i < 100; i++) b.tick();
 
-    long differ = 0;
     int first_x = -1, first_y = -1;
     Frame got(SCREEN_W * SCREEN_H);
     for (int y = 0; y < SCREEN_H; y++) {
@@ -360,13 +454,13 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
             uint16_t c = mem[FB_BASE + STRIDE * y + x];
             got[size_t(y * SCREEN_W + x)] = c;
             if (c != want[size_t(y * SCREEN_W + x)]) {
-                if (!differ) first_x = x, first_y = y;
+                if (first_x < 0) first_x = x, first_y = y;
                 differ++;
             }
         }
     }
     if (!out_dir.empty()) {
-        std::ofstream out(out_dir + "/" + name + ".ppm", std::ios::binary);
+        std::ofstream out(out_dir + "/" + name.substr(name.find_last_of('/') + 1) + ".ppm", std::ios::binary);
         out << "P6\n" << SCREEN_W << " " << SCREEN_H << "\n255\n";
         for (uint16_t c : got) {
             Rgb p = expand565(c);
@@ -374,46 +468,45 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
         }
     }
 
-    uint32_t clocks = b.read(0x24), bin = b.read(0x28), worst = b.read(0x2C), dropped = b.read(0x30) - passed0;
-    uint32_t entries = indexed.frame.offset[TILES];
+    uint32_t dropped = b.read(0x30) - passed0;
     uint32_t quads = b.read(0x34) - quads0, fetched = b.read(0x38) - records0, blocks = b.read(0x3C);   // counted from the forgetting
-    uint32_t over = b.read(0x40);
-    // Which translucent pixels are left out before shading is a matter of clocks. The model is told which they were and
-    // goes through the frame again: then its counts are the RTL's, and it says whether one of them should have been drawn.
-    uint32_t skipped = b.skipped() - skipped0;
-    const uint64_t all = stats.shade.fragments, behind = stats.shade.fragments_behind;
-    size_t looked_at = 0;
-    for (const auto& t : b.left_out) looked_at += t.size();
-    if (skipped) {
-        Stats again;
-        again.shade.look = [&](int tile, size_t n) { return n < b.left_out[size_t(tile)].size() && b.left_out[size_t(tile)][n] ? Shade::LOOK_SKIP : Shade::LOOK_NO; };
-        differ += render(pb, drawn, &again, &lists) != want;
-        stats = again;
+    // The model's counts, over the batches.
+    uint64_t want_quads = 0, want_fetches = 0, want_asked = 0, want_fragments = 0, want_skipped = 0, skipped_wrong = 0;
+    long clear = 0;
+    size_t triangles = 0, vertices = 0, entries = 0, words = 0;
+    for (size_t k = 0; k < count; k++) {
+        const Shade& sh = stats[k].shade;
+        want_quads += stats[k].hsr.quads, want_fetches += sh.hw_fetches, want_asked += sh.caches[0].asked, want_fragments += sh.fragments;
+        want_skipped += sh.fragments_skipped, skipped_wrong += sh.skipped_wrong, clear += long(sh.fragments_clear + sh.fragments_hidden);
+        triangles += records[k].size(), vertices += batches[k].frame.vertices.size(), entries += batches[k].frame.offset[TILES], words += batches[k].frame.words();
     }
-    std::printf("%s (seed %u): %zu triangles", name.c_str(), seed, pb.size());
-    if (pb.size() != made_triangles) std::printf(" of %zu (the first that fit)", made_triangles);
-    std::printf(", %zu vertices, %u list entries, %zu words; %s", indexed.frame.vertices.size(), entries, indexed.frame.words(),
-                differ ? "DIFFERS" : "the model's image");
-    if (differ) std::printf(": %ld pixels, the first at %d,%d (%04x, the model %04x)", differ, first_x, first_y,
-                            got[size_t(first_y * SCREEN_W + first_x)], want[size_t(first_y * SCREEN_W + first_x)]);
-    if (differ) {
+    std::printf("%s (seed %u): %zu triangles", name.c_str(), seed, triangles);
+    if (whole && triangles != made_triangles) std::printf(" of %zu (the first that fit)", made_triangles);
+    std::printf(", %zu vertices, %zu list entries, %zu words; %s", vertices, entries, words, differ ? "DIFFERS" : "the model's image");
+    if (differ && first_x >= 0) {
+        std::printf(": %ld pixels, the first at %d,%d (%04x, the model %04x)", differ, first_x, first_y,
+                    got[size_t(first_y * SCREEN_W + first_x)], want[size_t(first_y * SCREEN_W + first_x)]);
         // What the model has at that pixel: every triangle that covers it.
         int x = first_x, y = first_y;
-        for (size_t n = 0; n < pb.size(); n++) {
-            const Record& r = pb[n];
-            if (x < r.xmin() || x > r.xmax() || y < r.ymin() || y > r.ymax()) continue;
-            bool inside = true;
-            for (int i = 0; i < 3; i++) inside &= r.e0(i) + 16 * r.a(i) * x + 16 * r.b(i) * y >= 0;
-            if (!inside) continue;
-            uint32_t value[Record::PLANES];
-            for (int i = 0; i < Record::PLANES; i++) {
-                const uint32_t* p = &r.shade[size_t(Record::plane_at(i))];
-                value[i] = p[0] + p[1] * uint32_t(x) + p[2] * uint32_t(y);
+        for (size_t k = 0; k < count; k++) {
+            if (!batches[k].run.has(y / TILE * TILES_X + x / TILE)) continue;
+            for (size_t n = 0; n < records[k].size(); n++) {
+                const Record& r = records[k][n];
+                if (x < r.xmin() || x > r.xmax() || y < r.ymin() || y > r.ymax()) continue;
+                bool inside = true;
+                for (int i = 0; i < 3; i++) inside &= r.e0(i) + 16 * r.a(i) * x + 16 * r.b(i) * y >= 0;
+                if (!inside) continue;
+                uint32_t value[Record::PLANES];
+                for (int i = 0; i < Record::PLANES; i++) {
+                    const uint32_t* p = &r.shade[size_t(Record::plane_at(i))];
+                    value[i] = p[0] + p[1] * uint32_t(x) + p[2] * uint32_t(y);
+                }
+                int d = int((r.z0() + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
+                std::printf("\n    batch %zu, triangle %zu covers it: depth %d, colour %04x", k, n, d, shade_pixel(r, value, d, x, y, drawn));
             }
-            int d = int((r.z0() + r.dzdx() * uint32_t(x) + r.dzdy() * uint32_t(y)) >> 16);
-            std::printf("\n    triangle %zu covers it: depth %d, colour %04x", n, d, shade_pixel(r, value, d, x, y, drawn));
         }
     }
+    if (!whole) std::printf("\n  %zu batches by %s: %s", count, batches[0].run.columns ? "columns" : "rows", each.c_str());
     if (b.dut->up_words) {
         const unsigned left = b.dut->up_left;
         if (left) std::printf("\n  uploaded meanwhile: %u of %u words when the frame was done", unsigned(b.dut->up_words) - left, unsigned(b.dut->up_words));
@@ -423,17 +516,16 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     std::printf("\n  clocks %u (%.1f frames a second at 83.3 MHz, %.1f at 100): the load %u, a tile %.0f on average, %u the longest, %u of 300 over 5,600\n",
                 clocks, 5e8 / 6 / clocks, 1e8 / clocks, bin, (clocks - bin) / 300.0, worst, over);
     std::printf("  quads %u (the model %llu), shading set-ups %u (the model %llu), texture blocks %u (the model %llu), list entries passed over %u (should be %u)\n", quads,
-                (unsigned long long)stats.hsr.quads, fetched, (unsigned long long)stats.shade.hw_fetches, blocks, (unsigned long long)b.cache.fetched, dropped, passed_over);
+                (unsigned long long)want_quads, fetched, (unsigned long long)want_fetches, blocks, (unsigned long long)b.cache.fetched, dropped, passed_over);
     if (behind || skipped)
         std::printf("  translucent pixels %llu, left out before shading %u (the model %llu), at most %llu could be; of those left out %llu would have been drawn\n",
-                    (unsigned long long)all, skipped, (unsigned long long)stats.shade.fragments_skipped, (unsigned long long)behind, (unsigned long long)stats.shade.skipped_wrong);
-    bool look_ok = looked_at == all && skipped == stats.shade.fragments_skipped && skipped <= behind && !stats.shade.skipped_wrong;
+                    (unsigned long long)all, skipped, (unsigned long long)want_skipped, (unsigned long long)behind, (unsigned long long)skipped_wrong);
+    bool look_ok = looked_at == all && skipped == want_skipped && skipped <= behind && !skipped_wrong;
     // (An image does not show a look that finds nothing. Most of what can be left out has to be: 96% and more when this was written.)
     if (name == "forest" || name == "leaves") look_ok &= skipped * uint64_t(10) >= behind * 9;
-    long shaded = b.fragments - fragments0, not_drawn = b.not_drawn - not_drawn0, clear = long(stats.shade.fragments_clear + stats.shade.fragments_hidden);
-    if (stats.shade.fragments || shaded)
-        std::printf("  translucent pixels shaded %ld (the model %llu), of them not drawn %ld (the model %ld)\n", shaded, (unsigned long long)stats.shade.fragments,
-                    not_drawn, clear);
+    long shaded = b.fragments - fragments0, not_drawn = b.not_drawn - not_drawn0;
+    if (want_fragments || shaded)
+        std::printf("  translucent pixels shaded %ld (the model %llu), of them not drawn %ld (the model %ld)\n", shaded, (unsigned long long)want_fragments, not_drawn, clear);
     std::printf("  triangles set up %ld for Pass 2A, %ld for Pass 2B; %ld not as the model has them\n", b.setups - setups0,
                 b.shade_setups - shade0, b.wrong_setups - wrong0);
     std::printf("  Pass 2A %ld clocks and %ld waiting for Pass 2B to take its tile; Pass 2B %ld, of them %ld with a pixel waiting "
@@ -443,14 +535,40 @@ bool run(Bench& b, const std::string& name, unsigned seed, const std::string& ou
     if (!world.before.empty())
         std::printf("  before it %zu passes into textures: %llu clocks; %s\n", world.before.size(), (unsigned long long)pass_clocks,
                     passes_ok ? "the textures are the model's" : "NOT the model's");
-    const bool asked_ok = b.cache.asked - asked0 == stats.shade.caches[0].asked;
+    const bool asked_ok = b.cache.asked - asked0 == want_asked;
     if (!asked_ok) std::printf("  the pixels asked for other texture blocks than the model's\n");
-    bool ok = asked_ok && !differ && passes_ok && quads == stats.hsr.quads && fetched == stats.shade.hw_fetches && dropped == passed_over && b.wrong_setups == wrong0 && b.wrong_fetches == wrong_fetches0 && blocks == b.cache.fetched &&
-              look_ok && shaded == long(stats.shade.fragments) && not_drawn == clear;
+    bool ok = asked_ok && !differ && passes_ok && quads == want_quads && fetched == want_fetches && dropped == passed_over && b.wrong_setups == wrong0 && b.wrong_fetches == wrong_fetches0 && blocks == b.cache.fetched &&
+              look_ok && shaded == long(want_fragments) && not_drawn == clear;
     if (b.dut->model_errors) {
         std::printf("  the SDRAM model counted %u broken rules\n", b.dut->model_errors);
         ok = false;
     }
+    return ok;
+}
+
+// A run of tiles that is none (it ends before it begins, or begins or ends beyond the screen) has to come to an end all the same: a
+// renderer that stays busy is there for good. What it draws of the frame that is in the memory is only looked at for the tiles behind the first.
+bool runs_that_are_none(Bench& b) {
+    bool ok = true;
+    for (uint32_t tiles : {0x0000020Cu, 0x8000020Cu, 0x0F1F0F1Fu, 0x8F1F0F1Fu, 0x000A0E13u, 0x8E130F05u, 0x0E13001Fu, 0x8F000E13u}) {
+        b.write(0x50, tiles);
+        b.write(0x00, 5);
+        b.draw(b.clock + 8'000'000, {});
+        if (b.dut->busy) {
+            std::printf("a run of tiles %08x never ends\n", tiles);
+            return false;
+        }
+        for (int i = 0; i < 100; i++) b.tick();
+    }
+    // Afterwards a frame without a word of tiles is all of them.
+    auto& mem = b.mem();
+    for (int tile = 0; tile < TILES; tile++) mem[FB_BASE + STRIDE * uint32_t(tile / TILES_X * TILE) + uint32_t(tile % TILES_X * TILE)] = 0xDEAD;
+    b.write(0x18, 0x1234);
+    b.write(0x00, 1);
+    b.draw(b.clock + 8'000'000, {});
+    for (int i = 0; i < 100; i++) b.tick();
+    for (int tile = 0; tile < TILES; tile++) ok &= mem[FB_BASE + STRIDE * uint32_t(tile / TILES_X * TILE) + uint32_t(tile % TILES_X * TILE)] != 0xDEAD;
+    if (!ok) std::printf("a frame after a run of tiles is not whole\n");
     return ok;
 }
 
@@ -460,13 +578,18 @@ int main(int argc, char** argv) {
     std::vector<std::pair<std::string, unsigned>> todo;
     std::string out_dir;
     int load = 0, upload = 0;
+    Cutting cutting;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "-upload" && i + 1 < argc) {
             upload = std::atoi(argv[++i]);
             continue;
         }
-        if (a == "-load" && i + 1 < argc) {
+        if (a == "-batches" && i + 1 < argc) {
+            cutting.vertices = std::atoi(argv[++i]);
+        } else if (a == "-columns") {
+            cutting.columns = true;
+        } else if (a == "-load" && i + 1 < argc) {
             load = std::atoi(argv[++i]);
         } else if (a == "-o" && i + 1 < argc) {
             out_dir = argv[++i];
@@ -481,7 +604,8 @@ int main(int argc, char** argv) {
     b.dut->up_words = unsigned(upload);
     if (load) std::printf("another reader on the memory: load %d\n", load);
     bool ok = true;
-    for (auto& [name, seed] : todo) ok &= run(b, name, seed, out_dir);
+    for (auto& [name, seed] : todo) ok &= run(b, name, seed, out_dir, cutting);
+    if (cutting.vertices) ok &= runs_that_are_none(b);
     if (uint32_t want = b.skipped(), got = b.read(0x4C); got != want) {
         std::printf("the register SKIPPED reads %u, not %u\n", got, want);
         ok = false;

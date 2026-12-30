@@ -133,6 +133,18 @@ inline constexpr int TILES_X = SCREEN_W / TILE;      // 20
 inline constexpr int TILES_Y = SCREEN_H / TILE;      // 15
 inline constexpr int TILES = TILES_X * TILES_Y;      // 300
 
+// Which tiles are drawn, and in which order: those from `first` to `last`, by rows or by columns. (Tiles are counted by rows either way.)
+struct TileRun {
+    int first = 0, last = TILES - 1;
+    bool columns = false;
+    // The tile that is drawn as number `at` of the whole screen, and the other way round.
+    static int tile_at(int at, bool columns) { return columns ? at % TILES_Y * TILES_X + at / TILES_Y : at; }
+    static int place_of(int tile, bool columns) { return columns ? tile % TILES_X * TILES_Y + tile / TILES_X : tile; }
+    int begin() const { return place_of(first, columns); }
+    int end() const { return place_of(last, columns) + 1; }
+    bool has(int tile) const { return place_of(tile, columns) >= begin() && place_of(tile, columns) < end(); }
+};
+
 inline constexpr int MAX_TRIANGLES = 4095;           // numbers 0 .. 4094
 inline constexpr uint16_t TAG_NONE = 0xFFF;          // "no triangle here"
 inline constexpr uint16_t DEPTH_FAR = 0xFFFF;

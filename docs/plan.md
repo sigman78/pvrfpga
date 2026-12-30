@@ -15,9 +15,9 @@ SDRAM, fog, dithering. That is reached and checked on the board (table below).
 
 | Pass | Module | What it does | Speed | Where the data is |
 | --- | --- | --- | --- | --- |
-| load | `tile_load` | copies the frame's vertices, triangles, materials and tile lists into block RAM (the PC has sorted the triangles into the tiles) | a word a clock, 40,000 to 50,000 clocks for a full frame | the frame in SDRAM, its copy in block RAM (positions and triangles twice: a copy for each of the passes 2A and 2B) |
+| load | `tile_load` | copies the frame's vertices, triangles, materials and tile lists into block RAM (the PC has sorted the triangles into the tiles) | a word a clock, 40,000 to 50,000 clocks for a full frame | the frame in SDRAM, its copy in block RAM (one copy: of positions and triangles Pass 2A reads through the port that filled them, Pass 2B through the other) |
 | set-up | `tile_setup` | for each entry of a tile's list: culling, bounding box, edge functions and depth plane from the triangle's three vertices | 41 clocks a triangle, one reciprocal | block RAM |
-| 2A, hidden surfaces | `tile_hsr` | for one tile: clears depth and tag, walks the list in 2x2 quads, keeps for each pixel the nearest depth and its triangle's tag. It is at the tile after the one 2B shades | 4 pixels a clock, adders only | depth and tag in block RAM, four memories by {x[0], y[0]}, two sets of them: one is filled while 2B reads the other |
+| 2A, hidden surfaces | `tile_hsr` | for one tile: clears depth and tag, walks the list in 2x2 quads, keeps for each pixel the nearest depth and its triangle's tag. It is at the tile after the one 2B shades | 4 pixels a clock, adders only | depth and tag in block RAM, four memories by {x[0], y[0]}, each with two sets: one is filled while 2B reads the other |
 | shading set-up | `tile_attr` | for each triangle with a visible pixel: the planes of red, green, blue, S, T, Q from its three vertices, and the MIP word | 44 clocks a triangle without a texture, 70 with; one reciprocal | block RAM |
 | 2B, shading | `tile_shade`, `shade_pipe` | reads the tags up to 64 pixels ahead so that a triangle is set up before its first pixel is due; colours each of the 1,024 pixels from its triangle's planes: perspective, texture, Gouraud, fog, dither | 1 pixel a clock | colour in block RAM; textures through a cache from SDRAM |
 | 2C, flush | `tile_render` | writes the finished tile to the framebuffer, 32 runs of 32 words, while the next tile is in 2B | 1 word a clock | SDRAM |
@@ -26,7 +26,8 @@ SDRAM, fog, dithering. That is reached and checked on the board (table below).
 the one before that in 2C, so a tile costs the longest of its passes and not their sum.
 The PC does transform, clipping and the sorting into tiles, and writes a
 frame of shared vertices, triangles that name them, materials and tile lists, up to 4,095
-triangles and 4,096 vertices (`sim/ref_model/indexed.hpp`). The board sets every triangle
+triangles and 4,096 vertices (`sim/ref_model/indexed.hpp`), or several of these, each for a run of the tiles
+(`submission.md`). The board sets every triangle
 up from it, geometry and shading, and of the SDRAM the passes read only textures. What a
 set-up gives is still called a record: `sim/ref_model/format.hpp` says what is in one, and
 the model's `board_setup` is the arithmetic the hardware has, bit for bit.
@@ -98,6 +99,10 @@ The block diagram is in `README.md` beside this file.
 | --- | --- |
 | Leaves that cost less | Pixels hidden by a leaf are left out before shading (`hist/2026-12-22-look-before-shading.md`). A leaf's own holes are still shaded: their alpha is known only then |
 | How 4,095 triangles a frame reach the board | The 3 Mbaud UART carries 5,000 bytes in a 60th of a second: about 100 triangles as vertices and lists, so larger moving scenes are loaded whole and played from the board's memory. Ways out: the ESP32 over SPI, a soft processor |
+| Sharper textures | `texture-sharpness.md`: with trilinear filtering the MIP level is 0.41 too high, by mistake; a LOD bias of -7/16 puts it right. The Quake demo takes one level instead, as the game does. Open for the scenes |
+| **Is the Quake demo's picture blurred more than it has to be?** | User, 2026-12-30, to be done later: go through how the demo looks textures up (MIP level and its bias, smoothing between texels and between levels, the texel offset, how the MIP levels are made, the light maps, skins made smaller, `GAMMA`), against what the game's own renderer does, look for plain mistakes, and tune it. Begin with `texture-sharpness.md` and `FILTERS` in `quake.py`. *Counted* already: walls are at their own size but for one to five a level, only two of `demo2` smaller (320 x 128 to 256 x 128); every skin is resized to powers of two, none below 0.72 of a side |
+| What a real game needs | `quake2-list.md`. Faces share their corners since 2026-12-29 (`hist/2026-12-29-shared-corners.md`). Water and lights move since the same day (`hist/2026-12-29-water-and-lights.md`). Monsters, things and the gun are counted (`hist/2026-12-29-monsters-counted.md`): about 1% of the views are beyond 4,096 vertices. They are drawn, on the board too (`hist/2026-12-29-monsters-drawn.md`): without those behind walls 8 of 89,824 frames are too large while nobody moves, and with a frame in batches of tiles none (`hist/2026-12-30-batches-of-tiles.md`; on the board, a whole level in view at 17 to 18 frames a second). Next: the pace, that is, to begin a frame later for less lag |
+| `live` and `play` may leave pictures unseen | They hand over the next one as soon as `FRAMES` counts, 1.1 ms before the display takes the last (`hist/2026-12-29-quake-level-by-keyboard.md`). `liveboard.py` waits; or the hardware swaps, next line |
 | Double buffering: front and back buffer swapped at vsync by the hardware | The PC swaps now |
 | 100 MHz with the renderer in | Decision 1 |
 | How Pass 2A walks a triangle | By blocks of 8 x 8 pixels since 2026-12-21: a block is left out if the triangle has no pixel in it or cannot win one (`step5-walk.md`). Still to try, with their counts there: first and last quad of a row from the edges; a tile's triangles nearest first; the exact farthest depth of a block |

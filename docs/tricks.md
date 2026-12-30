@@ -13,7 +13,7 @@ block RAM placement in general is in the sibling's `docs/timing-notes.md` and is
 | 1 | Do not do work whose weight is 0 | trilinear frames 14 to 24% fewer clocks | 155 LUT4 |
 | 2 | Keep one number for many pixels, on the safe side | `large` 1,813,815 to 655,843 clocks | about 3,000 LUT4 |
 | 3 | Look early, decide late | 400 leaves nearest first: 2,072,259 to 1,184,398 clocks | 4 block RAMs, about 500 LUT4 |
-| 4 | Two stages on different tiles, two sets of memory | `town` 1,100,803 to 737,917 clocks | 24 block RAMs |
+| 4 | Two stages on different tiles, two sets of memory | `town` 1,100,803 to 737,917 clocks | 24 block RAMs; most of them saved again by 17 |
 | 5 | Give block RAMs their places | 1 of 8 seeds to 8 of 8, no RTL changed | a script |
 | 6 | Count what is on its way; do not carry "wait" back | the worst path at 51 and at 59 MHz gone, the first of the cuts that led to 84 and more | short queues |
 | 7 | Compare in one clock, decide in the next, undo what slipped through | worst seed 80.74 to 86.40 MHz, no clock more | 2 LUT4, 20 registers |
@@ -26,6 +26,9 @@ block RAM placement in general is in the sibling's `docs/timing-notes.md` and is
 | 20 | Take the input a stage earlier, and a register is free | the worst seed 81.36 to 86.01 MHz, no clock more | 2 registers more in all |
 | 11 | Make the simulation nastier than the chip | hidden dependences show at once | none |
 | 21 | A register stage on the request, and the bus answers a clock later | with a second master on the bus: 5 of 8 placements to 7 of 7, no RTL of the targets changed | two clocks an access, where the link takes 20 and more for one |
+| 22 | A stand-in is only as right as what it assumes: read the moments in the RTL | a picture could be lost, and every test passed | none |
+| 24 | Look for equal vertices in the finished words | sharing that cannot change a pixel, for all that is drawn: 16 to 27% fewer with light maps that lie together | none on the PC that could be measured |
+| 25 | A chain in place of registers that are chosen by a counter | the slowest path of 4 in 8 placements gone, no clock more | none: fewer LUTs |
 | 12 | The model says how much work, not only which picture | faults that change no pixel are caught | a counter each |
 
 ## Less work
@@ -100,6 +103,10 @@ The next level's coordinates cost nothing but a shift, since rounding down twice
 With it: **a simpler rule may be nearly as good.** "Not filled last" for "not used last" costs 2 to 3% more fetches in the worst scenes and takes the notes from four memories with a write for every hit to one
 bit a set. Count it in the model first; it took minutes.
 *Applies* to every memory that is filled in one phase and read in another: tables, the frame's copy, the tile's colours. The ECP5's block RAM has two full ports up to 18 bits wide.
+The frame's copy has it since: positions and triangles once for two passes that read at the same time, 16 block RAMs fewer. With it: **two sets of which one is only written and the other only read are one memory**, the set above the address, if a block RAM has the words: 4 fewer (`hist/2026-12-29-one-copy.md`).
+The memory then stands between its two readers, and wants its place there and not where the first copy was: 3 of 6 seeds, and 8 of 8.
+
+**25. A chain in place of registers that are chosen.** The loader put a record's word 0 to 7 each into a register of its own, by a counter. Every record has the same number of words, so when the last is there the others are so many places back in a shift register: no counter in front of any enable. It was the slowest path in 4 of 8 placements and is gone, with no clock more and fewer LUTs. *Applies* to every wide word put together from narrow ones, if its length is fixed for each kind (`rtl/tile/tile_load.sv`).
 
 **19. The plain case is the general one with a constant.** Linear colour goes through the division for perspective too, divided by 1 (shifted by 7, times 65536). So there is one way and no choice behind the
 multiplier; what is chosen is two constants, well before they are used, in registers (the sibling's, `rtl/rast/rast_persp_color.sv`). *Applies* where two kinds of items share a pipeline and one is a special case of the
@@ -109,6 +116,10 @@ textured triangle.
 
 **20. Take the input a stage earlier.** The fog's product and sum were in one clock. The depth it starts from travels with the pixel for thirty stages, so the unit got a stage more and its input from one stage before: the weight
 comes when it came. *Applies* to every side sum whose input waits in a delay line anyway: look there before adding a stage to the pipeline (`hist/2026-12-22-perspective-colour.md`).
+The same **behind a comparison**: a depth test's result went through "is the quad valid, is the pixel inside, which pass is it, which function" to the memories' write enables. All of these are known a clock before the comparison: combine them there, one bit for each use, and only gate its result. Two to three levels of logic less, no clock more (`hist/2026-12-30-batches-of-tiles.md`).
+
+**27. More than fits: cut the picture, not the list of triangles.** A frame in parts by draw order needs each tile's depth out and in again. In runs of tiles nothing is kept between the parts, each part is an ordinary frame, and all the hardware needs is a first and a last tile. What lies across a cut is sent twice: take the tiles along the screen's shorter side,
+and fill each part until the next tile does not fit; looking for better cuts saved little (`hist/2026-12-30-batches-of-tiles.md`).
 
 ## Checking
 
@@ -136,8 +147,35 @@ have a colour each, and the question which colour comes out. A fixed MIP level h
 in every frame since the PC's format changed, on the board too, and thirty lines of such a test would have shown it then. What did show it was 14: `live` should have
 stayed the same to the clock after a repair for perspective only, and did not (`hist/2026-12-22-fixed-level.md`).
 
+**22. A stand-in is only as right as what it assumes.** The board's stand-in had the display count a refresh and take the new picture in one moment. The hardware has 1.1 ms between, a picture can be lost in it, and every
+test passed. Read such moments in the RTL, both of them, before writing the stand-in (`hist/2026-12-29-quake-level-by-keyboard.md`).
+
+**23. A clock from a counter.** When something slow to ask only counts, the PC still gets its time: an answer `n` says that count `n` lies before the answer and count `n + 1` after the question. The narrowest of
+all these, let out by the crystals' drift, is within half a round trip. Ask just around the count: other answers say nothing new (`DisplayClock` in `sw/host/liveboard.py`).
+
+**24. Look for equal vertices in the finished words.** Not by place, and not by what the program knows about its corners: when a frame's vertices are ready to be sent, those with the same words are one. It cannot change a pixel, it needs no
+word from who draws, and it takes no time that shows (one 64-bit number for each row, sorted, then compared in full). What is left to do is to have neighbours come out the same: the same shift of the texture, light maps that
+lie together (`same_rows` in `sw/host/gl.py`, `sw/host/joined.py`). *Applies* to any mesh that comes as separate polygons.
+
+**25. Keep a copy of what changes, and send the difference.** A program says which rectangle of a texture is new, generously; the library compares with its copy and sends only the words that differ, and short gaps
+between them, as it knows what is in those. The program need not know the order of the texels in the memory. With what changes laid together in one corner of one page, 204 light maps went from 1,656 writes to 45
+(`tex_sub_image_2d` in `sw/host/gl.py`). *Applies* to anything that is written again and again over a link where each write has a price.
+
+**26. Where a table says maybe, ask a second time.** What a level's table lets through is all that may be seen from anywhere near by; for a model it is worth a dozen or more straight lines from the eye to its corners, through the level's own tree. 58 to 64% of the models went, none that showed a pixel in 288 tries, for about 1 ms with
+all lines in one call (`hist/2026-12-29-monsters-counted.md`; in the demo since `hist/2026-12-29-monsters-drawn.md`). Three things to get right: begin the lines at the near plane, not at the eye; rock that a line begins in hides nothing, since it has no inside that is drawn; and spread the ends over the surface, always the point farthest from those taken, so that more lines can only find more. *Applies* to what is dear to draw and cheap to test: not to single walls.
+
+**28. Threads tested on a made-up clock.** Give each thread a time of its own, which goes on when it sleeps or uses the device, and always let the one that is earliest run. What would be at the same time is at the same time, every run is the same, a wait for ever is found at once, and frame rates can be tested to a few
+percent in a second or two (`World` in `sim/cocotb/test_liveboard.py`).
+
+**29. Tell when something will be done from its own count, not from when it was found to be done.** Else looking late makes the next look later still (`hist/2026-12-30-sending-thread.md`).
+
 ## What looked good and was not
 
+- **Faults put in on purpose, and every one found.** All 36 copies failed because a program was missing in them, and no test had looked at a fault. Run one copy without a fault too, and see it pass; then 34 were found, and the other two said something (`hist/2026-12-30-walking-and-doors.md`).
+- **A test that could not fail.** The board's picture was right after textures had changed, so the cache forgets? It was right without forgetting too: the frame was large enough to push everything old out. Break on purpose what a test is for, and see it fail, before
+  believing it; here it took a view of 68 texture blocks (`hist/2026-12-29-water-and-lights.md`).
+- **A saving counted by a part of what has to be equal.** Corners at the same place: 24 to 26%. Corners with the same light too: 16 to 17%. Count with the whole condition, or call it the most there can be.
+- **"The slow path is not in what I changed, so it is bad luck."** Synthesis arranges the whole design anew: a comparison in an untouched file got a level longer, and 5 of 16 placements failed by it. Count the levels in both netlists before trying more seeds (`hist/2026-12-30-batches-of-tiles.md`).
 - **Judging by one seed, or by the count that pass.** Edits that change no logic move the slow path. 16 seeds, and the row of the register that was changed.
 - **A trial netlist that was not looked into.** What nobody uses, synthesis removes: a prototype's second read path was gone, and its 16 good placements said nothing about it. Count the registers that should be there.
 - **A placement without a time limit.** One seed that does not route holds up everything behind it, and slow routing is a result to read, not to wait for.
@@ -146,6 +184,7 @@ stayed the same to the clock after a repair for perspective only, and did not (`
 - **A checker that follows what it checks.** The bench replayed the blocks the hardware asked for, so asking for too many was right by definition. It now also adds up what each pixel should ask for, from the model.
 - **Giving away free sites on a floorplan.** Ten RAMs put into a row's free end pushed out what the placer had there, and it moved memories that have no fixed place to the other end of the chip,
   80 columns from their logic: 4 of 16 seeds failed, in paths the change had not touched. After a RAM is added, look where those without a fixed place went.
+- **Freeing sites on a floorplan** does the same. With 20 block RAMs gone, two memories without a fixed place, which had stood well while the rows above were full, went up to 50 rows or 50 columns from their logic: one seed of eight failed by it in each of two layouts. Place without routing (`--no-route --write`), and list where each group stands: minutes, and it names them.
 - **A region that nobody looked at again.** The shading set-up's multipliers were held in two rows, and their logic stood two rows higher. The slow paths' coordinates showed it at once; seeds never would have.
 - **Committing a timing change before its placements are read** (af7f763). And place exactly the source that is committed.
 - **One median of a board run, for a difference of 2%.** The same bitstream's medians of 16 frames of `halls` differ by up to 3% from load to load. Load the two in turn, several times, or take the simulation's count.

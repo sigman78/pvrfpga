@@ -14,6 +14,7 @@
 //                                        golden/pixel_vectors.txt, found by itself from the repository's top
 #include <sstream>
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -370,6 +371,53 @@ int export_frames(const Scene& scene, unsigned first, unsigned count, const std:
     return out ? 0 : 1;
 }
 
+// A picture that another program made (FrameFile), as the board would draw it: its batches one after the other into the same
+// framebuffer. Each is held to what this side would have made of its triangles: every word means something, each of its tiles'
+// lists is the one make_lists() gives, and no other tile has one. A triangle missing from a list would else be a hole in the picture and
+// no more. And the batches have to draw every tile once.
+int draw_file(const std::string& path, const std::string& image_path) {
+    const FrameFile file = read_frame_file(path);
+    std::array<int, TILES> drawn{};
+    Frame image(SCREEN_W * SCREEN_H);
+    Stats sum;
+    uint64_t setups = 0, blocks = 0, textured = 0;
+    int wrong = 0;
+    for (const auto& [run, words] : file.batches) {
+        const IndexedFrame frame = IndexedFrame::unpack(words);
+        for (const IndexedTriangle& t : frame.triangles) {
+            if (t.material >= frame.materials.size()) throw std::invalid_argument("a triangle of a material that is not there");
+            for (uint16_t v : t.v)
+                if (v >= frame.vertices.size()) throw std::invalid_argument("a triangle of a vertex that is not there");
+        }
+        if (frame.pack() != words) throw std::invalid_argument("words that mean nothing");       // pack() looks at the limits, too
+        std::vector<bool> translucent(frame.triangles.size());
+        for (uint16_t e : frame.entries) {
+            if (size_t(e & 0xFFF) >= translucent.size()) throw std::invalid_argument("a list entry of a triangle that is not there");
+            if (e & ENTRY_TRANSLUCENT) translucent[e & 0xFFF] = true;
+        }
+        IndexedFrame own = frame;
+        make_lists(own, translucent, true);
+        for (size_t tile = 0; tile < size_t(TILES); tile++) {
+            if (frame.offset[tile] > frame.offset[tile + 1] || frame.offset[tile + 1] > frame.entries.size()) throw std::invalid_argument("the lists' offsets");
+            drawn[tile] += run.has(int(tile));
+            wrong += run.has(int(tile)) ? !std::equal(frame.entries.begin() + frame.offset[tile], frame.entries.begin() + frame.offset[tile + 1],
+                                                      own.entries.begin() + own.offset[tile], own.entries.begin() + own.offset[tile + 1])
+                                        : frame.offset[tile] != frame.offset[tile + 1];
+        }
+        Stats s;
+        Lists lists;
+        const std::vector<Record> pb = board_records(frame, &lists);
+        render_run(pb, file.world, run, image, &s, lists);
+        sum.hsr.quads += s.hsr.quads, sum.pixels_background += s.pixels_background;
+        setups += s.shade.hw_fetches, blocks += s.shade.caches.front().fetched, textured += s.shade.textured_pixels;     // (the board's cache is kept from batch to batch)
+    }
+    if (std::any_of(drawn.begin(), drawn.end(), [](int times) { return times != 1; })) throw std::invalid_argument("the batches do not draw every tile once");
+    if (!image_path.empty()) write_ppm(image_path, image);
+    std::printf("lists_wrong %d\nquads %llu\nsetups %llu\nblocks %llu\ntextured %llu\nbackground %llu\n", wrong, (unsigned long long)sum.hsr.quads,
+                (unsigned long long)setups, (unsigned long long)blocks, (unsigned long long)textured, (unsigned long long)sum.pixels_background);
+    return wrong ? 1 : 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -386,6 +434,14 @@ int main(int argc, char** argv) {
             return 2;
         }
         return export_frames(*scene, unsigned(std::strtoul(argv[3], nullptr, 0)), unsigned(std::strtoul(argv[4], nullptr, 0)), argv[6]);
+    }
+    if (cmd == "draw" && (argc == 3 || (argc == 5 && std::string(argv[3]) == "-o"))) {
+        try {
+            return draw_file(argv[2], argc == 5 ? argv[4] : "");
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "draw: %s: %s\n", argv[2], e.what());
+            return 2;
+        }
     }
     if (cmd == "export" && argc > 2) {
         unsigned seed = 1;
@@ -419,6 +475,6 @@ int main(int argc, char** argv) {
         }
         return failed;
     }
-    std::fprintf(stderr, "usage: pvr_ref list | run SCENE|all [-s SEED] [-o FILE.ppm] | indexed SCENE|all [-s SEED] [-o FILE.ppm] | export SCENE [-s SEED] -o FILE | frames SCENE FIRST COUNT -o FILE | test\n");
+    std::fprintf(stderr, "usage: pvr_ref list | run SCENE|all [-s SEED] [-o FILE.ppm] | indexed SCENE|all [-s SEED] [-o FILE.ppm] | export SCENE [-s SEED] -o FILE | frames SCENE FIRST COUNT -o FILE | draw FILE [-o FILE.ppm] | test\n");
     return 2;
 }

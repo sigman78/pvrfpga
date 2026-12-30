@@ -79,7 +79,7 @@ FB_SIZE = 0x030C
 FB_STRIDE = 0x0310
 
 # The tile renderer, rtl/tile/tile_render.sv.
-PVR_CTRL = 0x0400          # write [0] draw, [1] forget the textures in the cache; read [0] busy
+PVR_CTRL = 0x0400          # write [0] draw, [1] forget the textures in the cache, [2] only the tiles of PVR_TILES; read [0] busy
 PVR_TRIANGLES = 0x0404     # read only: the triangles of the frame last loaded
 PVR_FRAME_BASE = 0x0408    # the frame's words, sim/ref_model/indexed.hpp
 PVR_FB_BASE = 0x0414
@@ -98,6 +98,7 @@ PVR_ID = 0x0448            # read only: [31:16] 0x5056, [15:0] the form of the f
 PVR_SKIPPED = 0x044C       # translucent pixels not shaded, as they were hidden by then, since reset
 PVR_FRAME_FORMAT = 10      # sim/ref_model/indexed.hpp, FRAME_FORMAT: 10 since a material can have its vertex colour in perspective
 PVR_TARGET = 0x0444        # [8] draw into a texture at FB_BASE, 2^[3:0] wide, 2^[7:4] high
+PVR_TILES = 0x0450         # a run of tiles: the first one's column [4:0] and row [11:8], the last one's [20:16] and [27:24]; [31] by columns
 # Where a scene goes in the memory (as in sim/verilator/tb_render.cpp):
 # textures from word 0, then the framebuffer, the frame.
 SCENE_FB, SCENE_FRAME = 0x080000, 0x200000

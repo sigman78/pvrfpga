@@ -23,8 +23,8 @@
 // they are drawn; one without costs nothing more.
 //
 // Otherwise the three passes are at three tiles at once: Pass 2A at the tile after the
-// one Pass 2B shades (two sets of depth and tag memories, and Pass 2B's own
-// copy of positions and triangles), Pass 2C at the one before (two memories
+// one Pass 2B shades (two sets of depths and tags, and memories of positions
+// and triangles that both can read), Pass 2C at the one before (two memories
 // of colours).
 //
 // What is drawn is sim/ref_model/ (`pvr_ref`); sim/verilator/tb_render.cpp
@@ -39,7 +39,8 @@
 // Registers (32 bits; offsets from this target's address):
 //
 //   00  CTRL        write bit 0: draw a frame; bit 1: forget the textures kept
-//                   (they have changed in the memory). read bit 0: busy
+//                   (they have changed in the memory); bit 2, with bit 0:
+//                   only the tiles that TILES names. read bit 0: busy
 //   04  TRIANGLES   read only: how many the frame loaded last has
 //   08  FRAME_BASE
 //   14  FB_BASE
@@ -62,11 +63,21 @@
 //                   and 2^[7:4] high (each up to 256), at FB_BASE, in a
 //                   texture's order (the two coordinates' bits taking turns
 //                   for as many as the shorter side has, the longer side's
-//                   others above). Only the tiles it covers are drawn.
+//                   others above). Only the tiles it covers are drawn, and
+//                   all of them: TILES is for the screen.
 //   48  ID          read only: [31:16] 0x5056 ("PV"), [15:0] which form of
 //                   the frame this renderer reads (indexed.hpp, FRAME_FORMAT)
 //   4C  SKIPPED     read only: translucent pixels left out before shading, as
 //                   they were hidden by then (rtl/tile/tile_quads.sv), since reset
+//   50  TILES       which tiles CTRL's bit 2 is about, a run of them: the
+//                   first one's column [4:0] and row [11:8], the last one's
+//                   [20:16] and [27:24]; [31] they are taken by columns and
+//                   not by rows. A picture of more triangles or vertices than
+//                   a frame can have is drawn in batches: frames with the
+//                   lists of a run of tiles each, one after the other into
+//                   the same framebuffer (indexed.hpp, Batch). The counters
+//                   "of the last frame" are then those of the last batch.
+//                   A run that ends before it begins goes to the last tile.
 module tile_render #(
     parameter int unsigned AW          = 24,
     parameter int unsigned LIST_AW     = 14,     // the tiles' lists have 2**LIST_AW entries in all
@@ -121,6 +132,10 @@ module tile_render #(
     logic [15:0]   background, fog_color;
     logic          target_on;
     logic [3:0]    target_nu, target_nv;
+    logic [4:0]    run_from_tx, run_to_tx;      // TILES
+    logic [3:0]    run_from_ty, run_to_ty;
+    logic          run_columns;
+    logic          only_run;                    // this frame is for those tiles only
     logic [31:0]   clocks, load_clocks, tile_clocks, over;
     logic [31:0]   frame_timer, tile_timer;
     logic [15:0]   passed;
@@ -162,6 +177,7 @@ module tile_render #(
             8'h44:   bus_rdata = 32'({target_on, target_nv, target_nu});
             8'h48:   bus_rdata = {16'h5056, FRAME_FORMAT};
             8'h4C:   bus_rdata = skipped;
+            8'h50:   bus_rdata = {run_columns, 3'd0, run_to_ty, 3'd0, run_to_tx, 4'd0, run_from_ty, 3'd0, run_from_tx};
             default: bus_rdata = 32'd0;
         endcase
     end
@@ -169,11 +185,17 @@ module tile_render #(
     always_ff @(posedge clk) begin
         if (write && !busy) begin
             unique case (bus_addr)
+                8'h00:   only_run   <= bus_wdata[2] && !target_on;
                 8'h08:   frame_base <= bus_wdata[AW-1:0];
                 8'h14:   fb_base    <= bus_wdata[AW-1:0];
                 8'h18:   background <= bus_wdata[15:0];
                 8'h1C:   fog_color  <= bus_wdata[15:0];
                 8'h44:   {target_on, target_nv, target_nu} <= bus_wdata[8:0];
+                8'h50: begin
+                    {run_from_ty, run_from_tx} <= {bus_wdata[11:8], bus_wdata[4:0]};
+                    {run_to_ty, run_to_tx}     <= {bus_wdata[27:24], bus_wdata[20:16]};
+                    run_columns                <= bus_wdata[31];
+                end
                 default: ;
             endcase
         end
@@ -183,6 +205,10 @@ module tile_render #(
             fb_base    <= '0;
             background <= 16'd0;
             fog_color  <= 16'd0;
+            only_run   <= 1'b0;
+            {run_from_ty, run_from_tx} <= 9'd0;
+            {run_to_ty, run_to_tx}     <= {4'd14, 5'd19};
+            run_columns                <= 1'b0;
         end
     end
 
@@ -246,7 +272,7 @@ module tile_render #(
     logic [7:0]         mat_raddr, look_raddr;
     logic [21:0]        mat_q;
     logic [105:0]        look_q;
-    // Pass 2B's own copies of the triangles and of a vertex's place.
+    // The triangles and a vertex's place for Pass 2B.
     logic [11:0]        sh_tri_raddr, sh_vtx_raddr;
     logic [43:0]        sh_tri_q;
     logic [31:0]        sh_pos_q;
@@ -265,7 +291,7 @@ module tile_render #(
         .req_valid (load_req_valid),
         .req_ready (mux_ready && in_load),
         .req_addr  (load_req_addr),
-        .rsp_valid (ans_valid && in_load),
+        .rsp_valid (ans_valid),                // (only the load asks at this port)
         .rsp_rdata (ans_rdata)
     );
 
@@ -486,7 +512,18 @@ module tile_render #(
     // (In registers: they change only between frames.)
     logic [4:0]  last_tx;
     logic [3:0]  last_ty;
+    // And where Pass 2A's walk begins and ends, and whether it is by columns.
+    logic [4:0]  from_tx, to_tx;
+    logic [3:0]  from_ty, to_ty;
+    logic [8:0]  from_tile;
+    logic        by_columns;
     always_ff @(posedge clk) begin
+        from_tx    <= only_run ? run_from_tx : 5'd0;
+        from_ty    <= only_run ? run_from_ty : 4'd0;
+        from_tile  <= {1'b0, from_ty, 4'd0} + {3'd0, from_ty, 2'd0} + 9'(from_tx);      // 20 tiles a row
+        to_tx      <= only_run ? run_to_tx : last_tx;
+        to_ty      <= only_run ? run_to_ty : last_ty;
+        by_columns <= only_run && run_columns;
         last_tx <= !target_on ? 5'd19 : (target_nu > 4'd5) ? 5'((8'd1 << (target_nu - 4'd5)) - 8'd1) : 5'd0;
         last_ty <= !target_on ? 4'd14 : (target_nv > 4'd5) ? 4'((8'd1 << (target_nv - 4'd5)) - 8'd1) : 4'd0;
     end
@@ -604,7 +641,10 @@ module tile_render #(
     // Pass 2A has a tile ready and Pass 2B is done with the one before: the
     // tile changes hands, and so do the two sets of memories.
     wire hand_over = (a_state == A_READY) && (b_state == B_TAKE);
-    wire a_at_last = (tx == last_tx) && (ty == last_ty);
+    // (The walk ends at the last tile there is, wherever the run is said to end: so it always ends.
+    // From a register, as a tile stays for many clocks: only the clock after it has changed must not count.)
+    logic a_at_last;
+    always_ff @(posedge clk) a_at_last <= (tx == to_tx && ty == to_ty) || (tx == last_tx && ty == last_ty);
     // Pass 2A is through with a tile: at the hand-over, or when its translucent triangles are walked.
     wire a_next = (hand_over && !hsr_more) || (a_state == A_OVER && !hsr_over && !hsr_busy);
 
@@ -633,9 +673,9 @@ module tile_render #(
                 if (!load_start && !load_busy) begin
                     load_clocks <= frame_timer;
                     tile_timer  <= 32'd0;
-                    tx         <= 5'd0;
-                    ty         <= 4'd0;
-                    tile       <= 9'd0;
+                    tx         <= from_tx;
+                    ty         <= from_ty;
+                    tile       <= from_tile;
                     a_state    <= A_COUNT;
                     b_state    <= B_TAKE;
                     state      <= S_TILES;
@@ -681,18 +721,24 @@ module tile_render #(
             default: a_state <= A_IDLE;
         endcase
         if (a_next) begin
-            b_over <= 1'b0;
-            if (tx != last_tx) begin
-                tx      <= tx + 5'd1;
-                tile    <= tile + 9'd1;
-                a_state <= A_COUNT;
-            end else if (ty != last_ty) begin
-                tx      <= 5'd0;
-                tile    <= tile + 9'd20 - 9'(last_tx);   // the lists are 20 tiles a row, whatever is drawn
-                ty      <= ty + 4'd1;
-                a_state <= A_COUNT;
+            b_over  <= 1'b0;
+            a_state <= a_at_last ? A_IDLE : A_COUNT;
+            if (by_columns) begin
+                if (ty != last_ty) begin
+                    ty   <= ty + 4'd1;
+                    tile <= tile + 9'd20;
+                end else begin
+                    ty   <= 4'd0;
+                    tx   <= tx + 5'd1;
+                    tile <= 9'(tx) + 9'd1;
+                end
+            end else if (tx != last_tx) begin
+                tx   <= tx + 5'd1;
+                tile <= tile + 9'd1;
             end else begin
-                a_state <= A_IDLE;
+                tx   <= 5'd0;
+                ty   <= ty + 4'd1;
+                tile <= tile + 9'd20 - 9'(last_tx);      // the lists are 20 tiles a row, whatever is drawn
             end
         end
 
