@@ -361,7 +361,7 @@ async def framebuffer_on_screen(dut):
 PVR = 0x0400      # the tile renderer's registers, rtl/tile/tile_render.sv
 PVR_CTRL, PVR_TRIANGLES, PVR_FRAME, PVR_FB, PVR_BACKGROUND = (
     PVR + 0x00, PVR + 0x04, PVR + 0x08, PVR + 0x14, PVR + 0x18)
-PVR_CLOCKS, PVR_PASSED, PVR_QUADS = PVR + 0x24, PVR + 0x30, PVR + 0x34
+PVR_CLOCKS, PVR_PASSED, PVR_QUADS, PVR_TILES = PVR + 0x24, PVR + 0x30, PVR + 0x34, PVR + 0x50
 
 
 def frame_words(boxes):
@@ -443,6 +443,23 @@ async def renderer_draws_a_frame(dut):
     assert await pc.read(PVR_TRIANGLES) == 2 * len(boxes)
     clocks = await pc.read(PVR_CLOCKS)
     assert 300_000 < clocks < 2_000_000, clocks
+
+    # The same once more over another background, but only a run of tiles: from the third of column 7 to the fifth of column 8. The rest stays.
+    other = 0xF00F
+    run = 1 << 31 | (4 << 8 | 8) << 16 | 2 << 8 | 7
+    for reg, value in ((PVR_BACKGROUND, other), (PVR_TILES, run)):
+        await pc.write(reg, value)
+    assert await pc.read(PVR_TILES) == run
+    await pc.write(PVR_CTRL, 1 | 1 << 2)
+    while await pc.read(PVR_CTRL) & 1:
+        await Timer(5, unit="us")
+    assert await pc.read(PVR_CLOCKS) < clocks / 10
+    drawn = lambda tx, ty: 7 * 15 + 2 <= 15 * tx + ty <= 8 * 15 + 4  # noqa: E731
+    for tx, ty in ((6, 14), (7, 1), (7, 2), (7, 7), (7, 14), (8, 0), (8, 4), (8, 5), (9, 0), (0, 0), (19, 14)):
+        for x, y in ((32 * tx, 32 * ty), (32 * tx + 31, 32 * ty + 31)):
+            got = (await mem_read(pc, fb + FB_STRIDE * y + x, 1))[0]
+            right = pixel_of(boxes, other if drawn(tx, ty) else background, x, y)
+            assert got == right, f"tile {tx},{ty}, pixel {x},{y}: 0x{got:04x}, should be 0x{right:04x}"
     dut._log.info(f"a frame of two rectangles with the display on: {clocks} clocks")
     assert not await pc.read(FB_STATUS) & 1, "a display line arrived too late while the frame was drawn"
     no_model_errors(dut)

@@ -262,11 +262,15 @@ class View:
 class Unsent:
     """A board that takes everything and draws nothing: for what the PC's part takes."""
 
+    batches = True
+
     def mem_write(self, addr, words):
         pass
 
     def draw_frame(self, words, background=0):
         pass
+
+    draw_batches = draw_frame
 
 
 def places(level):
@@ -288,7 +292,7 @@ def left_out(counts):
 
 def survey(view, level):
     """Four directions from each of those places: what the frames hold."""
-    names = ("triangles", "vertices", "materials", "entries", "words")
+    names = ("triangles", "vertices", "materials", "entries", "words", "batches")
     rows, beyond, fewer = [], 0, []
     for eye in places(level):
         for yaw in (0, 90, 180, 270):
@@ -611,7 +615,7 @@ def main():
         print(f"seen: {stats.polygons} polygons in {stats.calls} draw calls; in view {stats.drawn}, {stats.clipped} of them cut")
         if things:
             print("things: " + ", ".join(f"{count} {what}" for what, count in things.counts.items()) + f"; {view.models} drawn, {view.left_out} left out")
-        print("the frame: " + ", ".join(f"{getattr(stats, name)} of {most} {name}" for name, most in gl.MAX.items()) + f"; {2 * stats.words / 1000:.1f} kB")
+        print("the frame: " + ", ".join(f"{getattr(stats, name)} of {most} {name}" for name, most in gl.MAX.items()) + f"; {2 * stats.words / 1000:.1f} kB" + (f" in {stats.batches} batches" if stats.batches > 1 else ""))
         print(f"PC: {1000 * made:.1f} ms to choose, {1000 * stats.prepare:.1f} ms to make the frame")
         print("the model: " + ", ".join(f"{name} {value}" for name, value in board.counts.items()) + f"; drawn in {stats.send:.1f} s")
         if args.out:

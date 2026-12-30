@@ -16,7 +16,8 @@ Two ways to go about it (`overlap`):
           than a refresh of the screen; and each is seen later, as it waits for the one before.
 
 Three framebuffers: one on the screen, one that is shown next, one to draw into. Two places for frames, as the next
-may be sent while one is drawn. The board does not swap by itself: that a picture is done has to be asked for,
+may be sent while one is drawn. A picture that is too much for one frame comes in batches (gl.Batch): they take turns with the two
+places, so that one is sent while the one before is drawn, whether the pictures overlap or not. The board does not swap by itself: that a picture is done has to be asked for,
 and that costs about a millisecond.
 
 The display counts a refresh (FRAMES) when the vertical sync begins, and takes FB_BASE 34 lines later (TAKES). A
@@ -31,7 +32,7 @@ import numpy as np
 
 import hostlink
 from hostlink import (FB_BASE, FB_CTRL, FRAME_WORDS_MAX, FRAMES, PVR_BACKGROUND, PVR_CLOCKS, PVR_CTRL, PVR_FB_BASE, PVR_FRAME_BASE, PVR_PASSED,
-                      PVR_TARGET, HostLinkError)
+                      PVR_TARGET, PVR_TILES, HostLinkError)
 
 PAGES = [0x080000, 0x100000, 0x180000]       # framebuffers: 480 lines of 1,024 words
 SLOTS = [0x200000, 0x220000]                 # frames
@@ -41,10 +42,20 @@ LINE = 800 / 25e6                            # seconds: rtl/video/video_timing.s
 REFRESH = 525 * LINE
 TAKES = 34 * LINE                            # after FRAMES has counted (line 490) the display takes FB_BASE (line 524, fb_display.sv),
 TOP = 35 * LINE                              #   and the first line of the picture is on its way to the screen
+TILES_X, TILES = 20, 300
 
 Timing = collections.namedtuple("Timing", "number send draw frame lag words")
-Timing.__doc__ = """Of one picture, in ms. `number`: which, from 0. `send`: until its words had gone. `draw`: the board's time, by its own count. `frame`: since the one before was
+Timing.__doc__ = """Of one picture, in ms. `number`: which, from 0. `send`: until its words had gone (of batches: the sum). `draw`: the board's time, by its own count (the sum). `frame`: since the one before was
 handed over (the first: since input_at). `lag`: from input_at to when its first line went to the screen (the last one goes 16 ms later). `words`: of 16 bits."""
+
+
+Drawing = collections.namedtuple("Drawing", "number page input_at send words last")
+Drawing.__doc__ = """What the board draws now: of picture `number` a batch, and whether it is the `last`. `send` and `words`: of the picture's batches so far."""
+
+
+def tiles_register(first, last, columns):
+    """PVR_TILES for a run of tiles, which are counted by rows."""
+    return bool(columns) << 31 | (last // TILES_X << 8 | last % TILES_X) << 16 | first // TILES_X << 8 | first % TILES_X
 
 
 class DisplayClock:
@@ -78,12 +89,18 @@ class LiveBoard:
         self.input_at = time.perf_counter()
         self.timings = collections.deque(maxlen=600)
         self.display = DisplayClock()
-        self.count = 0                 # frames so far
+        self.count = 0                 # pictures so far
+        self.sent = 0                  # frames so far: a picture's batches are one each
+        self.clocks = 0                # what the batches took that are done of the picture that is drawn
         self.forget = True             # textures have changed: what the cache holds is old
-        self.drawing = None            # the picture that is being drawn: (its number, page, input_at, send, words)
+        self.drawing = None            # a Drawing
         self.seen_in = None            # the refresh in which the picture handed over last is, or will be, seen
         self.before = None             # when the one before was handed over
         self.link.write(PVR_TARGET, 0)
+        # Whether the bitstream has batches: one from before 2026-12-30 has no such register, and reads 0 there.
+        run = tiles_register(TILES - 1, 21, True)
+        self.link.write(PVR_TILES, run)
+        self.batches = self.link.read(PVR_TILES) == run
         self.passed = link.read(PVR_PASSED)
         first = self._frames()
         while self._frames() < first + 2:            # (for `display`)
@@ -99,16 +116,34 @@ class LiveBoard:
 
     def draw_frame(self, words, background=0):
         """Send a frame and have it drawn; when this returns the next one may begin."""
-        started, input_at = time.perf_counter(), self.input_at
-        slot, page = SLOTS[self.count % 2], PAGES[self.count % 3]
-        self.link.mem_write(slot, np.asarray(words).astype("<u2").tobytes())
-        self.link.flush()
-        send = time.perf_counter() - started
-        if self.drawing:
-            self._complete()
-        self.link.write_many([(PVR_BACKGROUND, background), (PVR_FRAME_BASE, slot), (PVR_FB_BASE, page), (PVR_CTRL, 3 if self.forget else 1)])
-        self.link.flush()
-        self.drawing, self.forget = (self.count, page, input_at, send, len(words)), False
+        self._draw([(0, TILES - 1, None, words)], background)
+
+    def draw_batches(self, batches, background=0):
+        """The same for a picture in batches: of each its first and its last tile, whether they are by columns, and the words of its frame."""
+        if not self.batches:
+            raise HostLinkError("this bitstream draws no batches of tiles")
+        self._draw(batches, background)
+
+    def _draw(self, batches, background):
+        input_at, page, send, sent = self.input_at, PAGES[self.count % 3], 0.0, 0
+        for n, (first, last, columns, words) in enumerate(batches, 1):
+            started = time.perf_counter()
+            slot = SLOTS[self.sent % 2]
+            self.link.mem_write(slot, np.asarray(words).astype("<u2").tobytes())
+            self.link.flush()
+            send += time.perf_counter() - started
+            sent += len(words)
+            if self.drawing:
+                self._complete()
+            writes = [(PVR_BACKGROUND, background), (PVR_FRAME_BASE, slot), (PVR_FB_BASE, page)]
+            some = 0
+            if columns is not None:
+                writes.append((PVR_TILES, tiles_register(first, last, columns)))
+                some = 1 << 2
+            self.link.write_many(writes + [(PVR_CTRL, some | (3 if self.forget else 1))])
+            self.link.flush()
+            self.drawing, self.forget = Drawing(self.count, page, input_at, send, sent, n == len(batches)), False
+            self.sent += 1
         self.count += 1
         if not self.overlap:
             self._complete()
@@ -141,8 +176,8 @@ class LiveBoard:
             time.sleep(min(left, REFRESH))
 
     def _complete(self):
-        """Wait for the picture that is drawn, and hand it to the display."""
-        number, page, input_at, send, words = self.drawing
+        """Wait for what is drawn, and if that is the end of a picture hand it to the display."""
+        number, page, input_at, send, words, last = self.drawing
         until = time.monotonic() + self.TIMEOUT
         while True:
             busy, clocks, passed = self.link.read_many([PVR_CTRL, PVR_CLOCKS, PVR_PASSED])
@@ -153,6 +188,10 @@ class LiveBoard:
         self.drawing = None
         if passed != self.passed:
             raise HostLinkError("the board passed over a list entry: the frame did not arrive as it was sent")
+        self.clocks += clocks
+        if not last:
+            return
+        clocks, self.clocks = self.clocks, 0
         # The one before has to be on the screen first: else it would never be, and the one before that would still be there when it is drawn into.
         self._wait_until_shown()
         self.link.write_many([(FB_BASE, page)] + ([(FB_CTRL, 1)] if self.seen_in is None else []))

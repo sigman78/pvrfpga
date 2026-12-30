@@ -119,6 +119,8 @@
 #include <compare>
 #include <cstdint>
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "format.hpp"
@@ -200,6 +202,18 @@ IndexedFrame build_indexed(const std::vector<Record>& pb, const SourceLog& log, 
 // The same from the triangles themselves, for who has them (sw/pvr/gpu.cpp).
 IndexedFrame build_indexed(const std::vector<const Source*>& triangles, const BuildOptions& options = {});
 
+// A frame in batches: each a frame of its own for some of the tiles, with the lists of these alone and with the vertices, triangles and
+// materials that they need. What is in tiles of two batches is in both. The tiles are taken in their order until the next would be too much.
+struct Batch {
+    TileRun run;
+    IndexedFrame frame;
+};
+struct CutLimits {
+    int vertices = MAX_VERTICES, triangles = MAX_TRIANGLES, materials = MAX_MATERIALS, entries = MAX_ENTRIES;
+};
+// Throws if a tile by itself is too much.
+std::vector<Batch> cut(const IndexedFrame& frame, bool columns, const CutLimits& limits);
+
 // The tiles' lists of a frame that has its vertices, triangles and materials. `translucent`: for each triangle.
 void make_lists(IndexedFrame& frame, const std::vector<bool>& translucent, bool exact);
 
@@ -257,6 +271,18 @@ Frame render_indexed(const IndexedFrame& frame, const World& world, IndexedStats
 // A frame's triangles set up (a triangle that is not drawn has an empty record), and its lists as the passes
 // take them. With `stats`, entries are counted.
 std::vector<Record> board_records(const IndexedFrame& frame, Lists* lists = nullptr, IndexedStats* stats = nullptr);
+
+// A picture that another program made (sw/host/refmodel.py), in one batch or more. The file, little-endian:
+//   "PVRF", u32 version (2)
+//   u32 background, address of the textures, texture words, how many batches
+//   u16 x texture words
+//   for each batch: u32 its first tile, its last tile, 1 if it goes by columns, its words; u16 x words of the frame
+struct FrameFile {
+    World world;             // the background, and the textures in its memory from texture_base on
+    uint32_t texture_base = 0;
+    std::vector<std::pair<TileRun, std::vector<uint16_t>>> batches;
+};
+FrameFile read_frame_file(const std::string& path);      // throws std::invalid_argument
 
 // The scene's passes into the textures of a copy of `world` (handed back in `after` if wanted), then its frame.
 Frame render_indexed_scene(const IndexedScene& scene, const World& world, IndexedStats* stats = nullptr, World* after = nullptr);

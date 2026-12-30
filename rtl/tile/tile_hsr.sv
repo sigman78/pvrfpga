@@ -403,14 +403,18 @@ module tile_hsr #(
     // One clock later the memories' words are there (a), another one later
     // they are compared and written (b).
     logic        b_valid;
-    logic [3:0]  b_inside;
+    // What the comparison of a pixel's depth decides, worked out the clock before, as the comparison is what is late: whether the
+    // pixel is to be written among the depths tested against, among the tile's depths and tags, or sent on (the second pass),
+    logic [3:0]  b_test, b_bank, b_send;
+    // and what makes it win: anything, a nearer depth, the same depth; and what makes it be sent all the same.
+    logic        b_always, b_less, b_same, b_less_sent;
     logic [15:0] b_depth [4];
     logic [7:0]  b_addr;
     logic [11:0] b_tag;
     logic [27:0] bank_r [4];     // the memories' words, in registers
     logic [15:0] test_r [4];
-    logic        a_no_write, b_no_write, a_nearer_too, b_nearer_too;
-    logic [1:0]  a_func, b_func;
+    logic        a_no_write, b_no_write, a_nearer_too;
+    logic [1:0]  a_func;
     logic        a_valid;
     logic [3:0]  a_inside;
     logic [15:0] a_depth [4];
@@ -430,23 +434,18 @@ module tile_hsr #(
     wire w_free  = !walking || (last && !hold);
     wire advance = !p2_valid || w_free;
 
-    function automatic logic wins(input logic [1:0] how, input logic [15:0] depth, input logic [15:0] there);
-        logic nearer, same;
-        nearer = depth < there;
-        same   = depth == there;
-        return (how == ALWAYS) || (how != EQUAL && nearer) || (how[1] && same);
-    endfunction
-
-    logic [3:0] won, sent;
+    logic [3:0] nearer, same, wins, sent;
     always_comb begin
         bank_waddr = b_addr;
         for (int k = 0; k < 4; k++) begin
-            won[k]        = b_valid && b_inside[k] && wins(b_func, b_depth[k], test_r[k]);
-            sent[k]       = won[k] || (b_valid && b_inside[k] && b_nearer_too && b_depth[k] < test_r[k]);
+            nearer[k]     = b_depth[k] < test_r[k];
+            same[k]       = b_depth[k] == test_r[k];
+            wins[k]       = b_always || (b_less && nearer[k]) || (b_same && same[k]);
+            sent[k]       = b_send[k] && (b_always || (b_less_sent && nearer[k]) || (b_same && same[k]));
             bank_wdata[k] = {b_depth[k], b_tag};
             test_wdata[k] = b_depth[k];
-            test_we[k]    = won[k] && !b_no_write;
-            bank_we[k]    = won[k] && !over;
+            test_we[k]    = b_test[k] && wins[k];
+            bank_we[k]    = b_bank[k] && wins[k];
         end
         if (wstate == W_CLEAR) begin
             bank_we    = 4'b1111;
@@ -466,11 +465,11 @@ module tile_hsr #(
         bank_r     <= bank_q;
         test_r     <= test_q;
         // The second pass's pixels.
-        qd_valid   <= over && |sent && !rst;
+        qd_valid   <= |sent && !rst;
         qd_mask    <= sent;
-        qd_won     <= won;
-        qd_always  <= (b_func == ALWAYS);
-        qd_farther <= (b_func == ALWAYS) && !b_no_write;
+        qd_won     <= b_send & wins;
+        qd_always  <= b_always;
+        qd_farther <= b_always && !b_no_write;
         qd_addr    <= b_addr;
         qd_tag     <= b_tag;
         for (int k = 0; k < 4; k++) qd_depth[k] <= b_depth[k];
@@ -485,13 +484,18 @@ module tile_hsr #(
     always_ff @(posedge clk) begin
         a_valid  <= 1'b0;
         b_valid  <= a_valid;
-        b_inside <= a_inside;
         b_depth  <= a_depth;
         b_addr  <= a_addr;
         b_tag    <= a_tag;
-        b_func     <= a_func;
         b_no_write <= a_no_write;
-        b_nearer_too <= a_nearer_too;
+        // (`over` changes only while no quad is on its way.)
+        b_test      <= a_inside & {4{a_valid && !a_no_write && !rst}};
+        b_bank      <= a_inside & {4{a_valid && !over && !rst}};
+        b_send      <= a_inside & {4{a_valid && over && !rst}};
+        b_always    <= (a_func == ALWAYS);
+        b_less      <= (a_func != EQUAL);
+        b_same      <= a_func[1];
+        b_less_sent <= (a_func != EQUAL) || a_nearer_too;
         p3_valid <= 1'b0;
 
         // P3: the block's word.
@@ -707,6 +711,7 @@ module tile_hsr #(
     // Two quads in two clocks are one triangle's: what goes along with a quad may come from the stage in front of it.
     always_ff @(posedge clk) begin
         if (!rst) assert (!(a_valid && b_valid && a_tag != b_tag)) else $error("tile_hsr: two triangles' quads without a clock between");
+        if (!rst) assert (!(b_valid && |(over ? b_bank : b_send))) else $error("tile_hsr: the pass changed with a quad on its way");
     end
 `endif
 endmodule

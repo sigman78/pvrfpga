@@ -48,7 +48,7 @@ A vertex buffer on the board would save nothing while the PC does the transform.
 - **`submit({&a, &b})`** draws the lists in that order. The order matters among translucent polygons only (and with the depth test or write off): each goes over what came before it. Opaque
   ones may come in any order and are drawn first in any case. `lagoon` has a list each for opaque things, leaves and blended things, fills them as it walks through the scene,
   and never sorts.
-- **What does not fit is an error** (`FrameTooLarge`): 4,095 triangles, 4,096 vertices, 256 materials, 16,384 list entries. Nothing is left out in silence.
+- **What does not fit is an error** (`FrameTooLarge`): 4,095 triangles, 4,096 vertices, 256 materials, 16,384 list entries. Nothing is left out in silence. (The device can draw a larger picture in batches of tiles, `submission.md`; `sw/host/gl.py` cuts it, this API does not yet.)
 
 `submit` does what a driver does: transform, clipping, culling, vertices shared again after clipping, equal materials joined, tile lists. One thing more: where two textures are mixed by the vertex alpha
 and it is 0 or 255 at all corners of a polygon, only the one that is seen is drawn, which takes the board half as long. If it is the first, no pixel changes. If it is the

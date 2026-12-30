@@ -252,9 +252,9 @@ def test_a_part_of_a_texture_only_where_it_can_be(gl):
 
 def words_drawn(gl, *what):
     draw(gl, *what)
-    words = gl.frame(gl.calls)[0]
+    (batch,), _stats = gl.frame(gl.calls)
     gl.calls = []
-    return words
+    return batch.words
 
 
 def test_a_texture_out_of_range_is_moved_by_whole_ones(gl):
@@ -579,7 +579,8 @@ def many(count, size=0.002):
     return np.concatenate([at + SQUARE * size * 4, np.zeros((count, 4, 1))], axis=2).reshape(-1, 3)
 
 
-def test_a_full_frame_is_drawn_and_one_more_polygon_is_an_error(gl):
+def test_a_full_frame_is_drawn_and_one_more_polygon_is_an_error_without_batches(gl):
+    gl.board.batches = False
     gl.multi_draw_arrays([4] * 1024, many(1024))
     assert gl.flush().vertices == 4096
     gl.multi_draw_arrays([4] * 1025, many(1025))
@@ -593,7 +594,8 @@ def test_a_full_frame_is_drawn_and_one_more_polygon_is_an_error(gl):
         gl.flush()
 
 
-def test_too_many_materials_are_an_error(gl):
+def test_too_many_materials_are_an_error_without_batches(gl):
+    gl.board.batches = False
     gl.enable("blend")
     points = many(256).reshape(-1, 4, 3)
     for n in range(256):
@@ -609,6 +611,125 @@ def test_too_many_materials_are_an_error(gl):
             draw(gl, points[n])
     with pytest.raises(FrameTooLarge, match="materials"):
         gl.flush()
+
+
+# ---- batches --------------------------------------------------------------------------
+def a_heap(gl, count=260):
+    """Rectangles all over the picture, large and small, over and behind each other: with a texture, with two, with colours, some of them translucent."""
+    rng = np.random.default_rng(11)
+    textures = [gl.tex_image_2d(noise(rng, 32, 32)) for _ in range(12)]
+    lights = [gl.tex_image_2d(noise(rng, 16, 16), mipmap=False) for _ in range(3)]
+    for n in range(count):
+        (x, y), (wide, high) = rng.uniform(-1.1, 1, 2), rng.uniform(0.02, 0.5 if n % 6 else 2, 2)
+        gl.enable("blend", n % 5 == 0)
+        gl.bind_texture(0, textures[rng.integers(12)] if n % 4 else None)
+        gl.bind_texture(1, lights[rng.integers(3)] if n % 4 > 1 else None)
+        gl.color(*rng.uniform(0.3, 1, 3), rng.choice([0.25, 0.5, 0.75]))
+        colors = np.hstack([rng.uniform(0, 1, (4, 3)), np.ones((4, 1))]) if n % 7 == 0 else None
+        draw(gl, flat(rng.uniform(-1, 1), x, x + wide, y + high, y), SQUARE_ST * rng.uniform(1, 3) if n % 4 else None, SQUARE_ST if n % 4 > 1 else None, colors)
+
+
+def fields(words):
+    """A frame's words taken apart: positions with attributes, triangles, their materials, the materials' words, offsets, entries."""
+    words = words.astype(int)
+    vertices, triangles, materials, entries = words[0] & 0x7FFF, *words[1:4]
+    size, at, out = 9 if words[0] >> 15 else 6, 4, []
+    for count, wide in ((vertices, 3), (vertices, size), (triangles, 3), (materials, 8), (301, 1), (entries, 1)):
+        out.append(words[at:at + count * wide].reshape(-1, wide))
+        at += count * wide
+    assert at == len(words)
+    positions, attributes, three, table, offsets, entries = out
+    return np.hstack([positions, attributes]), three & 0xFFF, three[:, 0] >> 12 | three[:, 1] >> 12 << 4, table, offsets.ravel(), entries.ravel()
+
+
+def needs(whole, tiles):
+    """What these tiles of a frame need, counted one by one."""
+    _vertices, triangles, look, table, offsets, entries = whole
+    mine = {int(entry) & 0xFFF for tile in tiles for entry in entries[offsets[tile]:offsets[tile + 1]]}
+    looks = {int(look[n]) for n in mine}
+    return {"triangles": len(mine), "vertices": len({int(v) for n in mine for v in triangles[n]}),
+            "materials": len({0} | looks | {int(table[n, 7]) >> 8 for n in looks}), "entries": int(sum(offsets[tile + 1] - offsets[tile] for tile in tiles))}
+
+
+COLUMNS = [20 * ty + tx for tx in range(20) for ty in range(15)]
+
+
+@pytest.mark.parametrize("name, most", [("vertices", 300), ("triangles", 160), ("materials", 60), ("entries", 700)])
+def test_a_picture_in_batches_is_the_picture_in_one(gl, monkeypatch, name, most):
+    a_heap(gl)
+    (one,), whole_stats = gl.frame(gl.calls)
+    calls = gl.calls
+    whole = picture(gl)
+    assert one[:3] == (0, 299, False) and whole_stats.batches == 1
+    monkeypatch.setitem(opengl.MAX, name, most)
+    gl.calls = calls
+    batches, stats = gl.frame(calls)
+    assert np.array_equal(picture(gl), whole)
+    assert stats.batches == len(batches) >= 3 and stats.words == sum(len(batch.words) for batch in batches)
+    assert stats[:8] == whole_stats[:8]                        # (the picture's, whatever it is cut into)
+    begin = 0
+    for batch in batches:
+        assert batch.columns and batch.first == COLUMNS[begin]
+        end = COLUMNS.index(batch.last) + 1
+        has = needs(fields(one.words), COLUMNS[begin:end])
+        assert dict(zip(("vertices", "triangles", "materials", "entries"), map(int, batch.words[:4] & 0x7FFF))) == has     # what they need and no more,
+        assert all(has[each] <= opengl.MAX[each] for each in has)
+        if end < 300:                                                                                       # and the next tile would be too much
+            assert any(count > opengl.MAX[each] for each, count in needs(fields(one.words), COLUMNS[begin:end + 1]).items())
+        begin = end
+    assert begin == 300
+
+
+def test_a_batch_that_needs_no_long_vertices_has_short_ones(gl, monkeypatch):
+    light = gl.tex_image_2d(noise(np.random.default_rng(3), 16, 16), mipmap=False)
+    gl.bind_texture(0, light)
+    for n in range(40):                                         # the right half has light maps, the left has not
+        gl.bind_texture(1, light if n >= 20 else None)
+        x = n / 20 - 1
+        draw(gl, flat(0, x, x + 0.05, 0.5, -0.5), SQUARE_ST, SQUARE_ST if n >= 20 else None)
+    calls, whole = gl.calls, picture(gl)
+    monkeypatch.setitem(opengl.MAX, "vertices", 30)
+    gl.calls = calls
+    longer = [int(batch.words[0]) >> 15 for batch in gl.frame(calls)[0]]
+    assert longer == sorted(longer) and 0 < sum(longer) < len(longer)
+    assert np.array_equal(picture(gl), whole)
+
+
+def test_a_really_large_picture(gl):
+    """Beyond every limit at once, and beyond 15 bits of triangles."""
+    rng = np.random.default_rng(13)
+    at = rng.uniform(-0.99, 0.97, (17000, 1, 2))
+    points = np.concatenate([at + (SQUARE + 1) * 0.008, np.repeat(rng.uniform(-1, 1, (17000, 1, 1)), 4, axis=1)], axis=2)
+    colors = np.repeat(np.hstack([rng.uniform(0, 1, (17000, 3)), np.ones((17000, 1))]), 4, axis=0)
+    gl.multi_draw_arrays([4] * 17000, points.reshape(-1, 3), None, None, colors)
+    stats = gl.flush()
+    assert stats.triangles > 1 << 15 and stats.vertices > 1 << 16 and stats.batches >= 17
+    # In front at each pixel: the nearest rectangle that has its middle, painted one after the other from the back.
+    image = np.zeros((HEIGHT, WIDTH, 3), int)
+    sides = np.stack([points[:, :, 0].min(1), points[:, :, 0].max(1), -points[:, :, 1].max(1), -points[:, :, 1].min(1)], axis=1)
+    sides = np.rint((sides + 1) * (WIDTH * 8, WIDTH * 8, HEIGHT * 8, HEIGHT * 8)) / 16
+    for n in np.argsort(-points[:, 0, 2], kind="stable"):
+        left, right, top, bottom = np.ceil(sides[n] - 0.5).astype(int)
+        image[top:bottom, left:right] = as565(np.rint(colors[4 * n, :3] * 255)[None])[0]
+    assert (np.abs(gl.board.image.astype(int) - image).max(axis=2) > 8).mean() < 0.002          # (at the same depth, to 16 bits, another may be in front)
+
+
+def test_a_tile_that_is_too_much_by_itself_is_an_error(gl):
+    gl.multi_draw_arrays([4] * 2100, np.tile(flat(0) / 100, (2100, 1)))
+    with pytest.raises(FrameTooLarge, match="tile 9, 7, alone a frame of 4200 triangles") as error:
+        gl.flush()
+    assert error.value.counts == {"triangles": 4200, "vertices": 4, "materials": 1, "entries": 4200}
+    draw(gl, flat(0))
+    assert gl.flush().triangles == 2                            # the next is none the worse for it
+
+
+def test_the_model_wants_every_tile_in_one_batch(gl):
+    draw(gl, flat(0))
+    words = gl.frame(gl.calls)[0][0].words
+    with pytest.raises(RuntimeError, match="every tile once"):
+        gl.board.draw_batches([(0, 150, False, words)])
+    with pytest.raises(RuntimeError, match="tiles' lists"):
+        gl.board.draw_batches([(0, 149, False, words), (150, 299, False, words)])           # lists of tiles that are not the batch's
 
 
 def test_each_of_many_materials_is_its_own(gl):
@@ -644,7 +765,7 @@ def test_what_is_missing_says_so(gl):
 def test_the_model_finds_a_triangle_missing_from_a_list(gl):
     """The check that every picture here leans on."""
     draw(gl, flat(0, -0.5, 0.5, 0.5, -0.5))
-    words, stats = gl.frame(gl.calls)
+    ((*_all, words),), stats = gl.frame(gl.calls)
     gl.board.draw_frame(words)
     lists = len(words) - stats.entries - 301
     broken = np.delete(words, len(words) - 5)

@@ -1136,6 +1136,55 @@ void test_glass() {
 }
 
 // Texels with alpha (docs/gpu-spec.md, TEX-2 and OUT-16).
+// A frame cut into batches of tiles is the picture of the whole.
+void test_batches() {
+    for (bool columns : {false, true})
+        for (int tile = 0; tile < TILES; tile++) CHECK(TileRun::tile_at(TileRun::place_of(tile, columns), columns) == tile, "tile %d has another place", tile);
+    CHECK((TileRun{20, 1, true}.has(280) && !TileRun{20, 1, true}.has(0) && !TileRun{20, 1, true}.has(21)), "from the second tile of a column to the first of the next");
+
+    struct Case { const char* scene; unsigned seed; CutLimits limits; size_t at_least; };
+    CutLimits few_vertices, few_triangles, few_materials, few_entries;
+    few_vertices.vertices = 420, few_triangles.triangles = 150, few_materials.materials = 40, few_entries.entries = 300;
+    for (const Case& c : {Case{"town", 1, few_vertices, 5}, Case{"glass", 1, few_triangles, 2}, Case{"sprites", 1, few_vertices, 3}, Case{"overlays", 1, few_entries, 3},
+                          Case{"pairs", 1, few_materials, 3}, Case{"mesh", 1, few_entries, 10}, Case{"plain", 1, {}, 1}}) {
+        World world;
+        SourceLog log;
+        log_sources(&log);
+        auto pb = find_scene(c.scene)->make(c.seed, world);
+        log_sources(nullptr);
+        IndexedScene scene = build_indexed_scene(pb, world, log);
+        const IndexedFrame& f = scene.frame;
+        const Frame whole = render_indexed(f, world);
+        for (bool columns : {false, true}) {
+            const std::vector<Batch> batches = cut(f, columns, c.limits);
+            CHECK(batches.size() >= c.at_least, "%s: %zu batches", c.scene, batches.size());
+            Frame joined(whole.size());
+            int at = 0;
+            for (const Batch& b : batches) {
+                CHECK(b.run.columns == columns && b.run.begin() == at && b.run.end() > at, "%s: a batch begins at %d, not %d", c.scene, b.run.begin(), at);
+                at = b.run.end();
+                CHECK(b.frame.fits() && int(b.frame.vertices.size()) <= c.limits.vertices && int(b.frame.triangles.size()) <= c.limits.triangles &&
+                      int(b.frame.materials.size()) <= c.limits.materials && int(b.frame.entries.size()) <= c.limits.entries, "%s: a batch is too much", c.scene);
+                const IndexedFrame sent = IndexedFrame::unpack(b.frame.pack());
+                std::vector<bool> used(sent.vertices.size());
+                for (const IndexedTriangle& t : sent.triangles) for (uint16_t v : t.v) used.at(v) = true;
+                CHECK(std::find(used.begin(), used.end(), false) == used.end(), "%s: a vertex that no triangle has", c.scene);
+                Lists lists;
+                const std::vector<Record> records = board_records(sent, &lists);
+                render_run(records, world, b.run, joined, nullptr, lists);
+            }
+            CHECK(at == TILES, "%s: the batches end at tile %d", c.scene, at);
+            CHECK(joined == whole, "%s in %zu batches %s is another picture", c.scene, batches.size(), columns ? "by columns" : "by rows");
+        }
+        bool threw = false;
+        CutLimits none;
+        none.triangles = 0;
+        try { cut(f, false, none); } catch (const std::invalid_argument&) { threw = true; }
+        CHECK(threw, "%s: a tile that is too much by itself was cut", c.scene);
+    }
+    std::printf("batches: 7 scenes cut by each of the limits, by rows and by columns, the picture of the whole\n");
+}
+
 void test_texture_alpha() {
     // 1. Every word, read as each format, by the specification: which bits, and widened by repeating the upper ones.
     auto widen = [](int value, int bits) {
@@ -1560,6 +1609,7 @@ int run_tests(const std::string& golden) {
     test_combine();
     test_perspective_colour();
     test_glass();
+    test_batches();
     test_texture_alpha();
     test_alpha_test();
     test_cache();

@@ -16,8 +16,11 @@ What is behind them is not: the sibling's FPGA is told each draw call, this one 
 whole frame (sim/ref_model/indexed.hpp) of vertices, triangles, materials and a list of triangles for each
 tile. So flush() is once a frame, and clear() costs nothing.
 
-What is not there raises Missing, a frame beyond the format's limits FrameTooLarge:
-nothing is left out silently.
+A picture with more than a frame can hold is cut into batches: runs of tiles, column after column, each a frame of its own with
+what its tiles need. The board draws them one after the other into the same framebuffer.
+
+What is not there raises Missing, a picture that cannot be drawn FrameTooLarge (one tile alone is beyond a frame's limits,
+or the board has no batches): nothing is left out silently.
 """
 
 import collections
@@ -27,7 +30,8 @@ import numpy as np
 
 WIDTH, HEIGHT, TILE = 640, 480, 32
 TILES_X, TILES_Y = WIDTH // TILE, HEIGHT // TILE
-MAX = {"vertices": 4096, "triangles": 4095, "materials": 256, "entries": 16384}
+TILES = TILES_X * TILES_Y
+MAX = {"vertices": 4096, "triangles": 4095, "materials": 256, "entries": 16384}         # of a frame
 MEMORY = 1 << 24                   # words
 TEXTURES = 0x400000                # where they begin: behind the framebuffers and frames
 TEXELS = 2047                      # how far from 0 a texture coordinate can be, in texels
@@ -52,20 +56,22 @@ class Missing(NotImplementedError):
 
 
 class FrameTooLarge(ValueError):
-    """More than a frame can hold. `counts` says how much of each it would have been."""
+    """More than a frame can hold. `counts` says how much of each it would have been: the frame, or a `tile` that is too much by itself."""
 
-    def __init__(self, counts):
+    def __init__(self, counts, tile=None):
         self.counts = counts
-        super().__init__("a frame of " + ", ".join(f"{counts[name]} {name} (at most {most})" for name, most in MAX.items() if counts[name] > most))
+        super().__init__(("a frame of " if tile is None else f"tile {tile % TILES_X}, {tile // TILES_X}, alone a frame of ") + ", ".join(f"{counts[name]} {name} (at most {most})" for name, most in MAX.items() if counts[name] > most))
 
 
 # The state that a draw call is made in. (Not the matrices: those are kept beside it.)
 State = collections.namedtuple("State", "texture0 texture1 combine blend blend_func depth_test depth_mask depth_func color depth_range", defaults=((0.0, 1.0),))
 TextureImage = collections.namedtuple("TextureImage", "base width height mipmap clamp")
-Stats = collections.namedtuple("Stats", "calls polygons drawn clipped triangles vertices materials entries words prepare send texels")
+Batch = collections.namedtuple("Batch", "first last columns words")
+Batch.__doc__ = """A frame, and which tiles it is for: from `first` to `last`, by columns or by rows. (Tiles are counted by rows either way.)"""
+Stats = collections.namedtuple("Stats", "calls polygons drawn clipped triangles vertices materials entries words prepare send texels batches")
 Stats.__doc__ = """What a flush() did. `calls` and `polygons`: given to it. `drawn`: the polygons of them that were in
 view, and `clipped`: those of the drawn that reached beyond it. `triangles`, `vertices`, `materials`, `entries` (of the tiles' lists)
-and `words` (of 16 bits): of the frame. `prepare` and `send`: seconds, to make it, and to hand it over and have it drawn. `texels`: written by
+and `words` (of 16 bits): of the frame; if it was cut, into `batches`, what they have in common is counted once but for the words. `prepare` and `send`: seconds, to make it, and to hand it over and have it drawn. `texels`: written by
 tex_sub_image_2d() since the frame before."""
 
 
@@ -213,7 +219,7 @@ def same_rows(rows):
 def tile_lists(xy, triangles, translucent):
     """Which triangles are to be drawn at all, and the tiles' lists of them. `xy`: the vertices in
     sixteenths of a pixel. Returns the numbers of those triangles, and the lists' 301 offsets and entries, which count
-    them anew. A triangle is in a tile's list if its edge functions allow a pixel there: as make_lists() in indexed.cpp, and
+    them anew, and for each entry whether it is translucent (0 or 1). A triangle is in a tile's list if its edge functions allow a pixel there: as make_lists() in indexed.cpp, and
     `pvr_ref draw` compares the two."""
     corners = xy[triangles]
     a, b, c = corners[:, 0], corners[:, 1], corners[:, 2]
@@ -244,13 +250,86 @@ def tile_lists(xy, triangles, translucent):
     behind = translucent[drawn][of].astype(int)
     order = np.argsort(tile * 2 + behind, kind="stable")          # in a tile the opaque ones first, else as given
     offsets = np.append(0, np.cumsum(np.bincount(tile, minlength=TILES_X * TILES_Y)))
-    return drawn, offsets, of[order] | behind[order] << 15
+    return drawn, offsets, of[order], behind[order]
+
+
+# ---- batches -----------------------------------------------------------------------
+COLUMN_PLACE = np.arange(TILES) % TILES_X * TILES_Y + np.arange(TILES) // TILES_X          # which one each tile is, column after column
+AT_PLACE = np.argsort(COLUMN_PLACE)
+
+
+def cuts(triangles, look, seconds, offsets, entries):
+    """Where to cut a picture that is too much for one frame: the tiles are taken column after column until the next would be too much. Returns the
+    places where the batches begin, and TILES. `triangles`: each one's vertices; `look`: its material; `seconds`: each material's second one."""
+    tile = np.repeat(np.arange(TILES), np.diff(offsets))
+    order = np.argsort(COLUMN_PLACE[tile], kind="stable")
+    at, entries = COLUMN_PLACE[tile][order], entries[order]
+    both = np.stack([look[entries], seconds[look[entries]]], axis=1).ravel()
+    uses = []
+    # Number 0 is in every batch: as a second material it says that there is none.
+    for name, ids, places in (("triangles", entries, at), ("vertices", triangles[entries].ravel(), np.repeat(at, 3)),
+                              ("materials", both[both > 0], np.repeat(at, 2)[both > 0])):
+        # For each use of a thing, the place of the use before it. It is new in a batch if that lies before the batch.
+        by_id = np.argsort(ids, kind="stable")
+        same = ids[by_id][1:] == ids[by_id][:-1]
+        before = np.full(len(ids), -1)
+        before[by_id[1:][same]] = places[by_id[:-1][same]]
+        uses.append((name, places, before, MAX[name] - (name == "materials")))
+    listed = np.append(0, np.cumsum(np.bincount(at, minlength=TILES)))
+    begins = [0]
+    while begins[-1] < TILES:
+        begin = begins[-1]
+        most = {"entries": listed[begin + 1:] - listed[begin]}
+        end = begin + int(np.searchsorted(most["entries"], MAX["entries"], side="right"))
+        for name, places, before, limit in uses:
+            rest = slice(np.searchsorted(places, begin), None)
+            most[name] = np.cumsum(np.bincount(places[rest][before[rest] < begin] - begin, minlength=TILES - begin))
+            end = min(end, begin + int(np.searchsorted(most[name], limit, side="right")))
+        if end == begin:
+            raise FrameTooLarge({name: int(count[0]) + (name == "materials") for name, count in most.items()}, int(AT_PLACE[begin]))
+        begins.append(end)
+    return begins
+
+
+PLAIN = 0, 0, 0xFF00               # the last three of a vertex's 9 words of attributes, if it has no second coordinates and no alpha: then 6 do
+
+
+def frame_words(positions, attributes, triangles, look, materials, offsets, entries, behind):
+    """A frame's words, as sim/ref_model/indexed.hpp has them."""
+    longer = attributes.shape[1] > 6 and bool((attributes[:, 6:] != PLAIN).any())
+    return np.concatenate([
+        np.array([len(positions) | longer << 15, len(triangles), len(materials), len(entries)]),
+        positions.ravel(), attributes[:, :9 if longer else 6].ravel(),
+        (triangles | np.stack([look & 15, look >> 4, 0 * look], axis=1) << 12).ravel(),
+        materials.ravel(), offsets, entries | behind << 15]).astype("<u2")
+
+
+def cut(positions, attributes, triangles, look, materials, offsets, entries, behind):
+    """The same as batches, each with what its tiles need and no more."""
+    seconds = materials[:, 7] >> 8
+    places = COLUMN_PLACE[np.repeat(np.arange(TILES), np.diff(offsets))]
+    begins = cuts(triangles, look, seconds, offsets, entries)
+    out = []
+    for begin, end in zip(begins, begins[1:]):
+        mine = (places >= begin) & (places < end)
+        its_triangles, its_entries = np.unique(entries[mine], return_inverse=True)
+        its_vertices, corners = np.unique(triangles[its_triangles], return_inverse=True)
+        looks = look[its_triangles]
+        its_materials = np.unique(np.concatenate([[0], looks, seconds[looks]]))
+        table = materials[its_materials]
+        table[:, 7] = table[:, 7] & 0xFF | np.searchsorted(its_materials, seconds[its_materials]) << 8
+        lengths = np.bincount(AT_PLACE[places[mine]], minlength=TILES)
+        out.append(Batch(int(AT_PLACE[begin]), int(AT_PLACE[end - 1]), True, frame_words(
+            positions[its_vertices], attributes[its_vertices], corners.reshape(-1, 3), np.searchsorted(its_materials, looks), table,
+            np.append(0, np.cumsum(lengths)), its_entries, behind[mine])))
+    return out
 
 
 # ---- the context -------------------------------------------------------------------
 class GL:
     def __init__(self, board, textures=TEXTURES):
-        """`board` has mem_write(address, words) and draw_frame(words, background). Its memory from word address `textures` on is for textures."""
+        """`board` has mem_write(address, words) and draw_frame(words, background); and if its `batches` is true, draw_batches(batches, background).
+        Its memory from word address `textures` on is for textures."""
         self.board, self.width, self.height = board, WIDTH, HEIGHT
         self.next = textures
         self.kept = {}                     # what is in the memory of the textures that can be changed later, by their base
@@ -385,14 +464,17 @@ class GL:
         """Make the frame of everything drawn since the last time, hand it over and have it drawn. Returns the Stats."""
         calls, self.calls = self.calls, []
         started = time.perf_counter()
-        words, stats = self.frame(calls)
+        batches, stats = self.frame(calls)
         made = time.perf_counter()
-        self.board.draw_frame(words, self.background)
+        if len(batches) == 1 and batches[0][:3] == (0, TILES - 1, False):
+            self.board.draw_frame(batches[0].words, self.background)
+        else:
+            self.board.draw_batches(batches, self.background)
         texels, self.texels = self.texels, 0
         return stats._replace(prepare=made - started, send=time.perf_counter() - made, texels=texels)
 
     def frame(self, calls):
-        """The words of a frame of these draw calls, and its Stats."""
+        """The frame of these draw calls, a list of one Batch or more, and its Stats."""
         rows = [len(call[3]) for call in calls]
         counts = np.concatenate([call[2] for call in calls] + [[]]).astype(int)
         call_of = np.repeat(np.arange(len(calls)), [len(call[2]) for call in calls])     # each polygon's draw call
@@ -427,29 +509,30 @@ class GL:
         xy = np.stack([np.rint((corners[:, 0] / w + 1) * WIDTH * 8), np.rint((1 - corners[:, 1] / w) * HEIGHT * 8)], axis=1)
         xy = np.clip(xy, 0, (WIDTH * 16, HEIGHT * 16)).astype(np.int64)
         look, translucent = looks[call_of[polygon]].T
-        kept, offsets, entries = tile_lists(xy, triangles, translucent != 0)
+        kept, offsets, entries, behind = tile_lists(xy, triangles, translucent != 0)
         triangles, look = triangles[kept], look[kept]
         # Without the vertices that no triangle has any more.
         used = np.zeros(len(corners), bool)
         used[triangles] = True
         triangles = (np.cumsum(used) - 1)[triangles]
         # Those that are the same in every word are one.
-        positions, attributes, longer = self._vertices(calls, corners, counts, call_of, xy, used)
+        positions, attributes = self._vertices(calls, corners, counts, call_of, xy, used)
         first, like = same_rows(np.concatenate([positions, attributes], axis=1))
         positions, attributes, triangles = positions[first], attributes[first], like[triangles]
 
         have = {"vertices": len(first), "triangles": len(triangles), "materials": len(materials.words), "entries": len(entries)}
-        if any(have[name] > most for name, most in MAX.items()):
+        parts = positions, attributes, triangles, look, np.array(materials.words, int).reshape(-1, 8), offsets, entries, behind
+        if all(have[name] <= most for name, most in MAX.items()):
+            batches = [Batch(0, TILES - 1, False, frame_words(*parts))]
+        elif getattr(self.board, "batches", False):
+            batches = cut(*parts)
+        else:
             raise FrameTooLarge(have)
-        words = np.concatenate([
-            np.array([have["vertices"] | longer << 15, have["triangles"], have["materials"], have["entries"]]),
-            positions.ravel(), attributes.ravel(),
-            (triangles | np.stack([look & 15, look >> 4, 0 * look], axis=1) << 12).ravel(),
-            np.array(materials.words, int).ravel(), offsets, entries]).astype("<u2")
-        return words, Stats(len(calls), polygons, drawn, clipped, have["triangles"], have["vertices"], have["materials"], have["entries"], len(words), 0.0, 0.0, 0)
+        return batches, Stats(len(calls), polygons, drawn, clipped, have["triangles"], have["vertices"], have["materials"], have["entries"],
+                              sum(len(batch.words) for batch in batches), 0.0, 0.0, 0, len(batches))
 
     def _vertices(self, calls, corners, counts, call_of, xy, used):
-        """The words of the vertices: their positions, their attributes, and whether they are of 12 words, not 9."""
+        """The words of the vertices: their positions, and their attributes, 9 words, or 6 if no vertex has second coordinates or an alpha."""
         starts = np.cumsum(counts) - counts
         textures = [(state.texture0, state.texture1 if state.texture0 else None) for state, *_ in calls]
         sizes = np.array([[side for image in pair for side in ((image.width, image.height) if image else (1, 1))] for pair in textures], float).reshape(-1, 4)
@@ -487,7 +570,7 @@ class GL:
         longer = bool(st[:, 2:].any() or (alpha != 255).any())
         if longer:
             parts.append(words_of((st[:, 2], 20), (st[:, 3], 20), (alpha, 8)))
-        return positions, np.concatenate(parts, axis=1), longer
+        return positions, np.concatenate(parts, axis=1)
 
     def _transform(self, calls, rows, corners):
         """The places in clip space, into `corners`: once for each run of calls with the same matrices."""

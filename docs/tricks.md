@@ -116,6 +116,10 @@ textured triangle.
 
 **20. Take the input a stage earlier.** The fog's product and sum were in one clock. The depth it starts from travels with the pixel for thirty stages, so the unit got a stage more and its input from one stage before: the weight
 comes when it came. *Applies* to every side sum whose input waits in a delay line anyway: look there before adding a stage to the pipeline (`hist/2026-12-22-perspective-colour.md`).
+The same **behind a comparison**: a depth test's result went through "is the quad valid, is the pixel inside, which pass is it, which function" to the memories' write enables. All of these are known a clock before the comparison: combine them there, one bit for each use, and only gate its result. Two to three levels of logic less, no clock more (`hist/2026-12-30-batches-of-tiles.md`).
+
+**27. More than fits: cut the picture, not the list of triangles.** A frame in parts by draw order needs each tile's depth out and in again. In runs of tiles nothing is kept between the parts, each part is an ordinary frame, and all the hardware needs is a first and a last tile. What lies across a cut is sent twice: take the tiles along the screen's shorter side,
+and fill each part until the next tile does not fit; looking for better cuts saved little (`hist/2026-12-30-batches-of-tiles.md`).
 
 ## Checking
 
@@ -165,6 +169,7 @@ all lines in one call (`hist/2026-12-29-monsters-counted.md`; in the demo since 
 - **A test that could not fail.** The board's picture was right after textures had changed, so the cache forgets? It was right without forgetting too: the frame was large enough to push everything old out. Break on purpose what a test is for, and see it fail, before
   believing it; here it took a view of 68 texture blocks (`hist/2026-12-29-water-and-lights.md`).
 - **A saving counted by a part of what has to be equal.** Corners at the same place: 24 to 26%. Corners with the same light too: 16 to 17%. Count with the whole condition, or call it the most there can be.
+- **"The slow path is not in what I changed, so it is bad luck."** Synthesis arranges the whole design anew: a comparison in an untouched file got a level longer, and 5 of 16 placements failed by it. Count the levels in both netlists before trying more seeds (`hist/2026-12-30-batches-of-tiles.md`).
 - **Judging by one seed, or by the count that pass.** Edits that change no logic move the slow path. 16 seeds, and the row of the register that was changed.
 - **A trial netlist that was not looked into.** What nobody uses, synthesis removes: a prototype's second read path was gone, and its 16 good placements said nothing about it. Count the registers that should be there.
 - **A placement without a time limit.** One seed that does not route holds up everything behind it, and slow routing is a result to read, not to wait for.

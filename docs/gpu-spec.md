@@ -53,11 +53,11 @@ coverage -> depth test -> [visible triangle per pixel] -> colour and S,T,Q plane
 | LIM-2 | Other display modes | fixed: 300 tiles in the format and the tile loop | `NO` |
 | LIM-3 | Colour buffer format | RGB565; line pitch 1,024 words; base address by register | `OK` |
 | LIM-4 | Colour buffer with alpha, or 8 bits a channel | the memory word is 16 bits. Within a tile the colours have 8 bits a channel (OUT-15) | `NO?` |
-| LIM-5 | `MAX_TRIANGLES` | 4,095 a frame (12-bit tag, `0xFFF` reserved) | `OK` |
+| LIM-5 | `MAX_TRIANGLES` | 4,095 a batch (12-bit tag, `0xFFF` reserved); a frame may be several batches, each a run of its tiles (CTL-11), so a frame has no limit but the time | `OK`, in simulation; one batch a frame on the board |
 | LIM-6 | 14-bit tags (16,383 triangles) | `goal-10k-tri.md`, idea 9 | `PLAN` |
-| LIM-7 | `MAX_VERTICES` | 4,096 a frame (12-bit index). With monsters too few for about 1% of the views of a level of Quake 2, 6,361 at most on foot (`hist/2026-12-29-monsters-counted.md`); enough for nearly all, 8 of 89,824 frames are beyond, if the PC leaves out models behind walls and nobody moves (`hist/2026-12-29-monsters-drawn.md`). 60 of 208 block RAMs are free since both passes share one copy (`hist/2026-12-29-one-copy.md`); with a smaller frame too the whole design with 6,144 vertices and triangles would take 166 of the 208, and a frame in batches of tiles would need none, with no limit on its vertices: the way recommended for 8,000 triangles, which are about 10,500 vertices in a level (`goal-10k-tri.md`, 29 to 31 and 24: ideas; `hist/2026-12-30-eight-thousand-triangles.md`) | `OK`; more: `?` |
-| LIM-8 | `MAX_MATERIALS` | 256 a frame | `OK` |
-| LIM-9 | `MAX_ENTRIES` (tile list entries, summed over tiles) | 16,384; no limit per tile | `OK` |
+| LIM-7 | `MAX_VERTICES` | 4,096 a batch (12-bit index), no limit for a frame of several (CTL-11). In one batch, with monsters too few for about 1% of the views of a level of Quake 2, 6,361 at most on foot (`hist/2026-12-29-monsters-counted.md`); enough for nearly all, 8 of 89,824 frames are beyond, if the PC leaves out models behind walls and nobody moves (`hist/2026-12-29-monsters-drawn.md`). 60 of 208 block RAMs are free since both passes share one copy (`hist/2026-12-29-one-copy.md`); with a smaller frame too the whole design with 6,144 vertices and triangles would take 166 of the 208 (`goal-10k-tri.md`, 29 to 31: ideas). Batches need none: 7,929 triangles with 10,542 vertices are three (`hist/2026-12-30-batches-of-tiles.md`) | `OK`; several batches in simulation |
+| LIM-8 | `MAX_MATERIALS` | 256 a batch, number 0 in each | `OK` |
+| LIM-9 | `MAX_ENTRIES` (tile list entries, summed over tiles) | 16,384 a batch; no limit per tile but that a tile cannot be divided: what one tile needs has to fit in one batch (LIM-5, 7, 8) | `OK` |
 | LIM-10 | Tile size | 32 x 32 pixels | `OK` |
 | LIM-11 | `MAX_TEXTURE_SIZE` | 256 texels a side | `OK` |
 | LIM-12 | Texture dimensions | powers of two, 1 to 256, width and height independent | `OK` |
@@ -67,8 +67,8 @@ coverage -> depth test -> [visible triangle per pixel] -> colour and S,T,Q plane
 | LIM-16 | Sub-pixel bits | 4 | `OK` |
 | LIM-17 | Depth bits | 16 | `OK` |
 | LIM-18 | Texture cache | 512 blocks of 64 texels: 256 sets of two, by the lowest 8 bits of the block's number. Of a set's two the one not used last is pushed out | `OK` |
-| LIM-19 | System clock | 83.33 MHz; 8 of 8 placements meet it (87 to 94 MHz) | `OK` |
-| LIM-20 | 100 MHz | worst placement is 87 MHz | `?` |
+| LIM-19 | System clock | 83.33 MHz; 16 of 16 placements meet it (84.9 to 93.6 MHz) | `OK` |
+| LIM-20 | 100 MHz | the best of 16 placements has 93.6 MHz, the worst 84.9 | `?` |
 
 Exceeding a limit: the host tool refuses to build the frame. The device clamps the counts
 in the header to the limits and skips list entries that name a triangle beyond the count
@@ -272,7 +272,7 @@ Registers at `0x0400` (32 bits):
 
 | Offset | Name | Access | Function |
 | --- | --- | --- | --- |
-| `00` | `CTRL` | RW | W bit 0: start a frame. W bit 1: invalidate the texture cache. R bit 0: busy |
+| `00` | `CTRL` | RW | W bit 0: start a frame. W bit 1: invalidate the texture cache. W bit 2, with bit 0: only the tiles of `TILES` (CTL-11); not for a render target. R bit 0: busy |
 | `04` | `TRIANGLES` | R | triangle count of the last frame loaded |
 | `08` | `FRAME_BASE` | RW | address of the frame description |
 | `14` | `FB_BASE` | RW | address of the colour buffer or render target |
@@ -285,6 +285,7 @@ Registers at `0x0400` (32 bits):
 | `44` | `TARGET` | RW | [8] render to texture, [3:0] log2 width, [7:4] log2 height |
 | `48` | `ID` | R | CTL-10 |
 | `4C` | `SKIPPED` | R | translucent pixels left out before shading, as they were hidden by then (DEP-15); counter since reset. |
+| `50` | `TILES` | RW | a run of tiles for `CTRL` bit 2: the first's column [4:0] and row [11:8], the last's column [20:16] and row [27:24]; [31] column after column, else row after row |
 
 | ID | Item | Status |
 | --- | --- | --- |
@@ -298,6 +299,7 @@ Registers at `0x0400` (32 bits):
 | CTL-8 | Interrupts | `NO?` |
 | CTL-9 | Reading a register that does not exist returns 0 | `OK` |
 | CTL-10 | `ID`: [31:16] 0x5056, [15:0] the frame format the device reads (1: material of 8 words; 2: translucent triangles are drawn; 3: textures with alpha; 4: an alpha test; 5: the prototype on branch `multitexture`; 6: blend functions 4 and 5; 7: mipmapping is enabled or disabled by one bit; 8: a second texture; 9: vertex alpha, colour combine modes; 10: vertex colour and vertex alpha in perspective). A device without it reads as 0 | `OK` |
+| CTL-11 | A frame in batches: each is a frame description of its own, in the same format, drawn into the same colour buffer for one run of the 300 tiles (`CTRL` bit 2, `TILES`). The other tiles keep what they show. The frame's counters are then the batch's. A device without `TILES` reads 0 there: that is how the PC finds out, `ID` is the same. A run that ends before it begins goes on to the last tile | `OK`, in simulation; not on the board yet |
 
 ## 12. Host interface
 

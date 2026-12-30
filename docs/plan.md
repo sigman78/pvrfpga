@@ -26,7 +26,8 @@ SDRAM, fog, dithering. That is reached and checked on the board (table below).
 the one before that in 2C, so a tile costs the longest of its passes and not their sum.
 The PC does transform, clipping and the sorting into tiles, and writes a
 frame of shared vertices, triangles that name them, materials and tile lists, up to 4,095
-triangles and 4,096 vertices (`sim/ref_model/indexed.hpp`). The board sets every triangle
+triangles and 4,096 vertices (`sim/ref_model/indexed.hpp`), or several of these, each for a run of the tiles
+(`submission.md`). The board sets every triangle
 up from it, geometry and shading, and of the SDRAM the passes read only textures. What a
 set-up gives is still called a record: `sim/ref_model/format.hpp` says what is in one, and
 the model's `board_setup` is the arithmetic the hardware has, bit for bit.
@@ -99,7 +100,7 @@ The block diagram is in `README.md` beside this file.
 | Leaves that cost less | Pixels hidden by a leaf are left out before shading (`hist/2026-12-22-look-before-shading.md`). A leaf's own holes are still shaded: their alpha is known only then |
 | How 4,095 triangles a frame reach the board | The 3 Mbaud UART carries 5,000 bytes in a 60th of a second: about 100 triangles as vertices and lists, so larger moving scenes are loaded whole and played from the board's memory. Ways out: the ESP32 over SPI, a soft processor |
 | Sharper textures | `texture-sharpness.md`: with trilinear filtering the MIP level is 0.41 too high, by mistake; a LOD bias of -7/16 puts it right. The Quake demo takes one level instead, as the game does. Open for the scenes |
-| What a real game needs | `quake2-list.md`. Faces share their corners since 2026-12-29 (`hist/2026-12-29-shared-corners.md`). Water and lights move since the same day (`hist/2026-12-29-water-and-lights.md`). Monsters, things and the gun are counted (`hist/2026-12-29-monsters-counted.md`): about 1% of the views are beyond 4,096 vertices. They are drawn, on the board too (`hist/2026-12-29-monsters-drawn.md`): without those behind walls 8 of 89,824 frames are too large while nobody moves, so I would not make a new bitstream for that now (open: the user's to decide). Next: the pace, that is, to begin a frame later for less lag |
+| What a real game needs | `quake2-list.md`. Faces share their corners since 2026-12-29 (`hist/2026-12-29-shared-corners.md`). Water and lights move since the same day (`hist/2026-12-29-water-and-lights.md`). Monsters, things and the gun are counted (`hist/2026-12-29-monsters-counted.md`): about 1% of the views are beyond 4,096 vertices. They are drawn, on the board too (`hist/2026-12-29-monsters-drawn.md`): without those behind walls 8 of 89,824 frames are too large while nobody moves, and with a frame in batches of tiles none (`hist/2026-12-30-batches-of-tiles.md`; not on the board yet). Next: the pace, that is, to begin a frame later for less lag |
 | `live` and `play` may leave pictures unseen | They hand over the next one as soon as `FRAMES` counts, 1.1 ms before the display takes the last (`hist/2026-12-29-quake-level-by-keyboard.md`). `liveboard.py` waits; or the hardware swaps, next line |
 | Double buffering: front and back buffer swapped at vsync by the hardware | The PC swaps now |
 | 100 MHz with the renderer in | Decision 1 |

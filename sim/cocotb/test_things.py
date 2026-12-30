@@ -287,8 +287,9 @@ def test_lines_go_to_all_parts_of_a_surface():
 
 
 # ---- in the picture ----------------------------------------------------------------------
-def view_of(them, board=None, gamma=1.0, crosshair=False):
+def view_of(them, board=None, gamma=1.0, crosshair=False, batches=True):
     view = quake.View(gl.GL(board or refmodel.ModelBoard()), them.level, gamma, them)
+    view.gl.board.batches = batches
     assert view.crosshair == (them.gun is None)
     view.gl.dither, view.crosshair = False, crosshair
     return view
@@ -371,24 +372,24 @@ def a_crowd(made, gun=things.GUN):
     return made(*[thing("item_health", f"{x} {y} 24") for x, y in ((184, 0), (160, 40), (142, -35), (165, -10), (130, 20))], gun=gun)
 
 
-def test_the_farthest_are_left_out_when_a_frame_is_too_large(made, monkeypatch):
+def test_the_farthest_are_left_out_when_a_frame_is_too_large_and_there_are_no_batches(made, monkeypatch):
     them = a_crowd(made)
     eye = np.array([75.0, 0, 30])
     order = chosen(them, eye, 0)
     assert order == sorted(range(5), key=lambda n: np.linalg.norm(them.middles[n] - eye))
     counts = {}
-    whole = view_of(them)
+    whole = view_of(them, batches=False)
     whole.draw(eye, 0)
     assert (whole.models, whole.left_out) == (5, 0)
     for keep in range(5, -1, -1):                                            # how large the frame is with the `keep` nearest
-        few = view_of(them)
+        few = view_of(them, batches=False)
         them.choose, choose = lambda *args, keep=keep: choose(*args)[:keep], them.choose
         counts[keep] = few.draw(eye, 0)[0].vertices, few.gl.board.image.copy()
         them.choose = choose
     assert np.diff([counts[n][0] for n in range(6)]).min() > 3
     for keep in range(5, -1, -1):
         monkeypatch.setitem(gl.MAX, "vertices", counts[keep][0])
-        view = view_of(them)
+        view = view_of(them, batches=False)
         stats, _made = view.draw(eye, 0)
         assert (view.models, view.left_out, stats.vertices) == (keep, 5 - keep, counts[keep][0]) and np.array_equal(view.gl.board.image, counts[keep][1]), keep
     # Without any it is still too large: that is said, and the next frame is none the worse for it.
@@ -402,11 +403,22 @@ def test_the_farthest_are_left_out_when_a_frame_is_too_large(made, monkeypatch):
 def test_too_many_triangles_leave_things_out_too(made, monkeypatch):
     them = a_crowd(made)
     eye = np.array([75.0, 0, 30])
-    whole = view_of(them, quake.Unsent())
+    whole = view_of(them, quake.Unsent(), batches=False)
     most = whole.draw(eye, 0)[0].triangles
     monkeypatch.setitem(gl.MAX, "triangles", most - 1)
     stats, _made = whole.draw(eye, 0)
     assert whole.left_out == 1 and stats.triangles < most
+
+
+def test_nothing_is_left_out_with_batches(made, monkeypatch):
+    them = a_crowd(made)
+    eye = np.array([75.0, 0, 30])
+    view = view_of(them)
+    stats, _made = view.draw(eye, 0)
+    whole = view.gl.board.image.copy()
+    monkeypatch.setitem(gl.MAX, "vertices", stats.vertices * 2 // 3)
+    again, _made = view.draw(eye, 0)
+    assert again.batches > 1 and (view.models, view.left_out, again.vertices) == (5, 0, stats.vertices) and np.array_equal(view.gl.board.image, whole)
 
 
 def test_left_out_in_words():

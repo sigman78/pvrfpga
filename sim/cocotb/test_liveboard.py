@@ -115,6 +115,71 @@ def test_every_frame_is_drawn_once_and_shown_and_the_lag_is_right(clock, overlap
     assert [timing.words for timing in board.timings] == [len(words) for words in frames]
 
 
+def in_batches(rng, count):
+    """Pictures of one to four batches each: (first, last, by columns, words), the runs one after the other."""
+    out = []
+    for n, words in enumerate(some_frames(rng, 4 * count)):
+        if n % 4 == 0:
+            cuts = np.unique(np.append(rng.integers(1, 300, rng.integers(0, 4)), (0, 300)))
+            out.append([])
+        if n % 4 < len(cuts) - 1:
+            out[-1].append((int(gl.AT_PLACE[cuts[n % 4]]), int(gl.AT_PLACE[cuts[n % 4 + 1] - 1]), True, words))
+    return out
+
+
+@pytest.mark.parametrize("overlap", [False, True])
+@pytest.mark.parametrize("slow", [0.1, 0.8, 3.0])
+def test_a_picture_in_batches_is_shown_whole(clock, overlap, slow):
+    link = Link(21, slow)
+    clock.append(link)
+    board = LiveBoard(link, overlap=overlap)
+    assert board.batches
+    said, write = [], link.write_many
+    link.write_many = lambda pairs: (said.append(dict(pairs)), write(pairs))
+    pictures = in_batches(np.random.default_rng(4), 80)
+    for n, batches in enumerate(pictures):
+        board.input_at = liveboard.time.perf_counter()
+        if n == 40:
+            board.mem_write(gl.TEXTURES, [1])
+        if n % 9 == 5:
+            pictures[n] = batches = batches[:1]
+            board.draw_frame(batches[0][3])                   # one in one piece between them
+        else:
+            board.draw_batches(batches)
+    board.finish()
+    sent = [[words.astype("<u2").tobytes() for *_, words in batches] for batches in pictures]
+    assert link.drawn == [each for batches in sent for each in batches] and link.pictures == [b"".join(batches) for batches in sent]
+    assert [timing.words for timing in board.timings] == [sum(len(words) for *_, words in batches) for batches in pictures]
+    assert np.allclose([timing.draw for timing in board.timings], [len(batches) * 1000 / board.clock_mhz / 1000 for batches in pictures])
+    draws = [each for each in said if hostlink.PVR_CTRL in each]
+    begins = np.cumsum([0] + [len(batches) for batches in pictures])
+    for n, batches in enumerate(pictures):
+        for k, (first, last, _columns, _words) in enumerate(batches):
+            each = draws[begins[n] + k]
+            assert each[hostlink.PVR_CTRL] == (3 if n in (0, 40) and k == 0 else 1) + (0 if n % 9 == 5 else 4)
+            assert n % 9 == 5 or each[hostlink.PVR_TILES] == 1 << 31 | (last // 20 << 8 | last % 20) << 16 | first // 20 << 8 | first % 20
+            assert each[hostlink.PVR_FB_BASE] == draws[begins[n]][hostlink.PVR_FB_BASE]
+    slots = [each[hostlink.PVR_FRAME_BASE] for each in draws]
+    assert all(a != b for a, b in zip(slots, slots[1:]))
+
+
+def test_a_bitstream_without_batches_is_known(clock):
+    link = Link(22, 0.5)
+    clock.append(link)
+    write = link.write_many
+    link.write_many = lambda pairs: write([(addr, value) for addr, value in pairs if addr != hostlink.PVR_TILES])          # (it has no such register)
+    board = LiveBoard(link)
+    assert not board.batches
+    with pytest.raises(hostlink.HostLinkError, match="no batches"):
+        board.draw_batches([(0, 299, True, np.zeros(400, np.uint16))])
+    board.draw_frame(np.zeros(400, np.uint16))
+    context = gl.GL(board)
+    points = np.random.default_rng(5).uniform(-1, 1, (6000, 3))
+    context.multi_draw_arrays([3] * 2000, points)
+    with pytest.raises(gl.FrameTooLarge, match="a frame of .* vertices"):
+        context.flush()
+
+
 def test_quick_frames_come_one_refresh_after_the_other_and_are_seen_at_the_next(clock):
     link = Link(2, 0.1)
     clock.append(link)
@@ -250,7 +315,7 @@ def test_flying_by_the_keys(clock, monkeypatch, capsys):
     # The level's time is the clock's, from 0 on.
     assert room.times[0] < 0.1 and (np.diff(room.times) > 0).all() and 50 * REFRESH < room.times[-1] < 300 * REFRESH
     said = capsys.readouterr().out
-    assert "not drawn" in said and "entries" in said and "keys to screen" in said
+    assert "not drawn" in said and "4200 triangles" in said and "keys to screen" in said
 
 
 # ---- the program as it is started, on a board that draws ---------------------------------
@@ -263,6 +328,7 @@ class DrawsAsTheModel(test_hostlink.Board):
         self.words = np.zeros(1 << 24, np.uint16)
         self.mem, self.began, self.taken, self.drawn = self, time.perf_counter(), 0, 0
         self.wrong_pixel = False
+        self.batches = []             # of the picture that is drawn, so far
 
     def get(self, at, _none):
         return int(self.words[at])
@@ -283,17 +349,24 @@ class DrawsAsTheModel(test_hostlink.Board):
             if addr == hostlink.PVR_CTRL:
                 return 0
         elif addr == hostlink.PVR_CTRL:
-            self.draw()
+            self.draw(value & 4)
         elif addr == hostlink.FB_STATUS:
             return None
         return super().access(addr, value)
 
-    def draw(self):
+    def draw(self, some):
         model, at = refmodel.ModelBoard(), self.regs[hostlink.PVR_FRAME_BASE]
         model.mem_write(gl.TEXTURES, self.words[gl.TEXTURES:gl.TEXTURES + (1 << 18)])
         vertices, triangles, materials, entries = map(int, self.words[at:at + 4])
         count = 305 + (vertices & 0x7FFF) * (12 if vertices >> 15 else 9) + 3 * triangles + 8 * materials + entries
-        model.draw_frame(self.words[at:at + count], self.regs[hostlink.PVR_BACKGROUND])
+        run = self.regs[hostlink.PVR_TILES]
+        tile = lambda place: 20 * (place >> 8 & 15) + (place & 31)  # noqa: E731
+        self.batches.append((tile(run), tile(run >> 16), run >> 31, self.words[at:at + count].copy()) if some else (0, 299, 0, self.words[at:at + count]))
+        if self.batches[-1][1] != 299:
+            return
+        self.most_batches = max(getattr(self, "most_batches", 0), len(self.batches))
+        model.draw_batches(self.batches, self.regs[hostlink.PVR_BACKGROUND])
+        self.batches = []
         red, green, blue = np.moveaxis(model.image.astype(int), 2, 0)
         picture = red >> 3 << 11 | green >> 2 << 5 | blue >> 3
         if self.wrong_pixel:
@@ -515,6 +588,13 @@ def test_compare_finds_the_model_s_picture_and_a_wrong_pixel(started, capsys, tm
     board.wrong_pixel = True
     assert start("--compare", "--yaw", "200") == 1
     assert "1 of 307200 pixels DIFFER" in capsys.readouterr().out
+
+
+def test_compare_with_a_picture_in_batches(started, capsys, monkeypatch):
+    board, start = started
+    monkeypatch.setitem(gl.MAX, "entries", 40)
+    assert start("--compare", "--yaw", "200") == 0
+    assert "every pixel" in capsys.readouterr().out and board.most_batches >= 2
 
 
 def test_compare_draws_the_moments_before_on_the_board_only(started, capsys):

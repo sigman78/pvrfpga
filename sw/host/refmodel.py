@@ -7,8 +7,8 @@
     board.image               # height x width x 3 bytes: the picture the board would show
     board.counts              # what the drawing took: quads, setups, blocks ...
 
-Every frame's tile lists are compared with those the model makes itself. If
-one is not the same, or the frame is none, that is an error.
+A picture may come in batches (gl.Batch), which are drawn one after the other. Every frame's tile lists are compared with those the
+model makes itself. If one is not the same, or the frame is none, or a tile is in no batch or in two, that is an error.
 """
 
 import struct
@@ -20,9 +20,12 @@ import numpy as np
 
 PVR_REF = Path(__file__).resolve().parents[2] / "build/ref/pvr_ref"        # make ref builds it
 MEMORY = 1 << 24       # words
+TILES = 300
 
 
 class ModelBoard:
+    batches = True         # there is draw_batches()
+
     def __init__(self, program=PVR_REF):
         self.program = Path(program)
         if not self.program.exists():
@@ -40,12 +43,17 @@ class ModelBoard:
 
     def draw_frame(self, words, background=0):
         """Draw the frame of these words, over a background of this RGB565 colour."""
-        words = np.asarray(words, "<u2")
+        self.draw_batches([(0, TILES - 1, False, words)], background)
+
+    def draw_batches(self, batches, background=0):
+        """The same in batches: of each its first and its last tile, whether they are by columns, and the words of its frame."""
         first = min(self.first, self.end)
         with tempfile.TemporaryDirectory() as folder:
             frame, picture = Path(folder) / "frame", Path(folder) / "picture.ppm"
-            frame.write_bytes(b"PVRF" + struct.pack("<5I", 1, background, first, self.end - first, len(words))
-                              + self.memory[first:self.end].tobytes() + words.tobytes())
+            parts = [b"PVRF" + struct.pack("<5I", 2, background, first, self.end - first, len(batches)), self.memory[first:self.end].tobytes()]
+            for start, last, columns, words in batches:
+                parts += [struct.pack("<4I", start, last, columns, len(words)), np.asarray(words, "<u2").tobytes()]
+            frame.write_bytes(b"".join(parts))
             done = subprocess.run([self.program, "draw", frame, "-o", picture], capture_output=True, text=True)
             self.counts = {name: int(value) for name, value in (line.split() for line in done.stdout.splitlines())}
             if done.returncode:

@@ -7,7 +7,7 @@ Step 3 of the demo to walk through (steps 1 and 2: `hist/2026-12-29-quake-level-
 
 - **The board is fast enough** for the levels: 6.9 ms of drawing in the middle and 9.4 at most with the game's own filter (`--bench`), of 16.8. (With trilinear filtering 8.1 and 11.7, and 15.2 at most in a flight.)
 - **No drawing function of the game is missing in the gateware.** What is missing is in `gl.py`, or is a limit.
-- **The first wall is the number of vertices**, 4,096 a frame. One level went beyond it by itself in one place, until faces shared their corners: 3,508 at most then, and 3,742 with water that moves. With monsters all three do, in about one view of 100 before a shot is fired; without the monsters behind walls, 8 of 89,824 frames. The most that one view needs then: 5,026 vertices and 4,069 triangles.
+- **The first wall is the number of vertices**, 4,096 a frame. One level went beyond it by itself in one place, until faces shared their corners: 3,508 at most then, and 3,742 with water that moves. With monsters all three do, in about one view of 100 before a shot is fired; without the monsters behind walls, 8 of 89,824 frames. The most that one view needs then: 5,026 vertices and 4,069 triangles. **Since 2026-12-30 such a frame is cut into batches of tiles** and drawn, in simulation; the board needs the new bitstream for it (`hist/2026-12-30-batches-of-tiles.md`).
 
 ## Limits
 
@@ -33,7 +33,7 @@ What helps:
 | Things behind a shut door left out, as the game does | in one of the three fullest places more than half of the things' vertices, in the others a tenth and none; and what of the level is there | PC | no |
 | **6,144 vertices** | enough for all that was counted, and for the fight in all random views, if models behind walls are left out; not for a fight at the fullest place of `demo1` (about 6,400, *estimate*) | frame format, 30 of the 40 block RAMs that are free, *estimate*. As many triangles as well: 43, do not fit as they are laid out | yes |
 | 8,192 vertices | more than needed | 56 block RAMs: do not fit | yes |
-| Two frames for one picture | any | the depths would have to outlast a frame: they are in the tile only (OUT-12) | no way today |
+| **Two frames for one picture: done**, each for a run of the tiles, so that no depth has to outlast a frame (`hist/2026-12-30-batches-of-tiles.md`) | any | PC and gateware | yes; not on the board yet |
 
 ## Slow
 
