@@ -39,13 +39,17 @@ In the order in which I would take them.
 |---|---|---|---|---|
 | 38 | **A better place at the memory for the PC** while the board draws: a turn now and then, or before the renderer's passes as long as those have work in hand | sending 165 kB takes 18.5 ms beside a drawing and 11.2 without (*measured*). At the full rate the fullest view would be at some 60 a second, all of a level at 40 (*estimate*) | a change in `mem_arbiter`, no block RAM; the drawing gets longer, by how much is to be simulated. The display stays first | the first to try |
 | 29 | A smaller vertex. **a, 10 words, nothing lost:** the second pair of coordinates, or colour and alpha, in the same 40 bits. **b, 8 words, rounded** | with 30 and 31, 23% (a) or 33% (b) fewer bytes, *counted* over 750 views; 6 or 14 block RAMs fewer | a vertex that has both takes two places; b: up to 12 products a triangle more. A new frame format | after 38 |
-| 30 | Indices as distances from the next new vertex, a byte each; the material once for a run of triangles | 3 bytes a triangle and not 6; no longer tied to 4,096 vertices | a counter and a subtraction in `tile_load` | with 29, one new format |
+| 30 | Indices as distances from the vertex that came last, a byte each, three for a far one; in places of the store if the PC picks them (40); the material once for a run of triangles | 3 bytes a triangle and not 6; no longer tied to 4,096 vertices | a counter and a subtraction in `tile_load` | with 29, one new format |
 | 31 | A tile's list as steps from one entry to the next | 8 block RAMs and not 13, a third fewer bytes | an adder where Pass 2A reads the list; 20% more places used | with 29 |
 | 35 | Long and short vertices in one frame | 35 to 50% of the vertices would do with 6 words and not 9: 10 to 32 kB of a large frame (*counted*) | how many are short, in the header | with 29. Built between batches: one without long vertices has 6 words each |
 | 36 | The light map page in the triangle and not in the material | `demo3`, all in view: 118 materials and not 249 | one look-up more in `tile_attr` | only with a new format; 256 a frame are plenty for now (the user, 2026-12-30) |
+| 40 | **A store in block RAM that is filled while the frame is drawn, the PC picks the places** (from the user's wish to give the PC more of the work): `flexible-render-buf.md`, with the format | a quarter fewer bytes with 29a, 30 and 31 in it, about 43 block RAMs fewer, 0.3 to 1.7 ms less on the board (*counted* and *estimate*) | a new frame format, a new loader, picking on the PC in C++ | proposed, 2026-12-30; whether and when is the user's to decide |
+| 42 | The board begins with a frame while its last tiles are still on the link | the picture is there sooner, by up to the time on the link; no more frames a second | a register that says how far the words are there | only with 40 |
+| 41 | A vertex without a texture in 5 words, position and colour | 8 bytes of 18 for each | a layout more in 40's format | not counted |
+| 39 | A gather unit (the user's, 2026-12-30): the frame stays in the SDRAM, each tile's things are fetched from there ahead of the passes | block RAM, no limit a frame | each vertex is read 1.6 to 2.7 times, and a jump to another row costs 8 clocks (*counted*, `flexible-render-buf.md`, "The ways that were compared") | 40 gives the same without it |
 | 25 | A queue of draw commands on the board, 4 to 8 deep, "show it when done" among them (CTL-5) | no answer to wait for between batches or frames, about 1 ms each | some 300 LUTs (*estimate*) | worth less since 37 |
 | 27 | Triangles that touch no pixel's centre left out by the PC, and their vertices | 57 to 110 vertices of the fullest frames (*counted*) | some lines in `gl.py` | PC only |
-| 16 | Geometry set-up faster than a triangle every 46 clocks | a quarter of `mesh`, where triangles are small | multipliers no longer shared, or edges kept for the next tile | not needed for the target |
+| 16 | Geometry set-up faster than a triangle every 46 clocks | a quarter of `mesh`, where triangles are small | multipliers no longer shared, or edges kept for the next tile | not needed for the target; with large triangles over one another it is as long as the link, 21 to 25 ms (*estimate*, made scenes) |
 | 17 | Shading set-up that overlaps triangles | 6% in `town`, 20% in `mesh`, a third in `fine` (*measured*, 2026-12-21) | what a triangle holds, kept once a stage group | not needed for the target |
 | 23 | 32 shading set-ups kept, not 16 | 7.5% in the fine corridor, under 1% elsewhere (*measured*) | 26 block RAMs | tried in a copy |
 | 10 | The rest of the walk: a row's first and last quad from the edges; nearest first within a tile; a block's exact farthest depth | nearest first: `large` 19% to 8% of the first walk's quads (*counted*). Only `large` waits for Pass 2A | `sim/ref_model/walk.hpp` counts all three | open since the blocks are built |
@@ -83,6 +87,8 @@ By the user:
 - 2026-12-21: one number names a vertex, for position and attributes alike.
 - 2026-12-30: 8,000 triangles at 30 to 40 frames a second is the target for now, the link comes later. Then batches of tiles were built (24).
 - 2026-12-30: 256 materials a frame are plenty for now.
+- 2026-12-30: a tile is drawn at most once. What one tile may use is a limit of the board.
+- 2026-12-30: the target is general 3D, any reasonable workload; Quake's frames are examples, not what sizes are made for.
 
 My recommendations, not decided:
 
@@ -93,3 +99,6 @@ My recommendations, not decided:
 ## Log
 
 New entries go here, newest last. Before 2026-12-31: `hist/2026-12-30-performance-record.md`, "Log".
+
+- 2026-12-30: User: more vertices through the tile unit, the data in the SDRAM or more of the work on the PC, for general 3D and not for Quake's frames. Compared by counting: a gather unit (39), batches, two halves, a ring, and a store whose places the PC picks (40). The last one is proposed, with a format that was tried on 22 scenes: `flexible-render-buf.md`. None of them makes the set-up faster (16), and the link stays the limit (38).
+  What limits 14 made scenes in today's format (*estimate*): the link, 7 to 148 ms a frame, most where no vertex is shared; the set-up, 2 to 25 ms.

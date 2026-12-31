@@ -11,6 +11,7 @@ How it is now:
 | [quake2.md](quake2.md) | The Quake 2 walk demo: how to run it, how fast it is, what is missing |
 | [ft232h-link.md](ft232h-link.md) | The fast link: wiring, set-up, test, timing |
 | [goal-10k-tri.md](goal-10k-tri.md) | Performance: the target, where the time goes, the ideas by number |
+| [flexible-render-buf.md](flexible-render-buf.md) | A proposal, not built: block RAM filled while the frame is drawn, and the frame format for it |
 | [open.md](open.md) | What is open, in one list |
 | [tricks.md](tricks.md) | What worked surprisingly well, in the design and in how it is checked, and where it could be used next |
 
